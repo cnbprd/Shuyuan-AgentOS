@@ -27,10 +27,12 @@
         },
         "build": {
             "sub_component": [
-                "//foundation/shuyuan/init:shuyuan_boot_cfg"
+                "//foundation/shuyuan/init:shuyuan_boot_cfg",
+                "//foundation/shuyuan/init:shuyuan_token_init_cfg"
             ],
             "inner_kits": [],
             "test": []
         }
     }
 }
+

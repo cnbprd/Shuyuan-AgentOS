@@ -14,3 +14,17 @@ ohos_prebuilt_etc("shuyuan_boot_cfg") {
         "system",
     ]
 }
+
+if (!defined(global_parts_info) || !defined(global_parts_info.bundle_framework)) {
+    ohos_prebuilt_etc("shuyuan_token_init_cfg") {
+        source = "shuyuan_token_init.cfg"
+        relative_install_dir = "init"
+        part_name = "shuyuan_init"
+        install_images = [
+            "system",
+        ]
+    }
+} else {
+    group("shuyuan_token_init_cfg") {
+    }
+}
