@@ -2,7 +2,7 @@
 
 本目录镜像 OpenHarmony 源码树中的部件布局。五个部件骨架均已落地，结构同构；`lingtai/` 为参照样板，其余四层按相同骨架替换了 SA ID、进程名与接口。
 
-公共错误码集中在 `interfaces/innerkits/include/shuyuan_common.h`（`SHUYUAN_OK` 及三个错误码），各层接口头经 `#include` 引用，不在层内重复定义；串通测试客户端位于 `tools/shuyuan_demo_client/`。
+公共错误码集中在 `interfaces/innerkits/include/shuyuan_common.h`（`SHUYUAN_OK` 及三个错误码），各层接口头经 `#include` 引用，不在层内重复定义；串通测试客户端位于 `tools/shuyuan_demo_client/`，五层状态查询工具位于 `tools/shuyuan_status/`。
 
 ## 部件与 SA 分配
 
@@ -69,6 +69,7 @@ init/shuyuan_boot.cfg                           # 子系统级统一启动时序
 init/BUILD.gn                                   # 统一时序 cfg 安装目标
 sepolicy/                                       # SELinux 策略（五域 sadomain + sa_<层> 标签 + 9901–9905 映射）
 tools/shuyuan_demo_client/                      # 跨 SA 串通测试客户端
+tools/shuyuan_status/                           # 五层 SA 状态查询（最小产品替代 hidumper）
 ```
 
 > 骨架中的 GN 依赖目标名、Parcel 序列化 API、系统属性写入接口等，需在真实源码树中核对（见 `07-阶段一自研手册.md` 的待核实项）。

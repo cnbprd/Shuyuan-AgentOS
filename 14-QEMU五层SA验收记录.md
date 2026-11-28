@@ -21,7 +21,7 @@
 | QEMU | `qemu-system-x86_64` 6.2.0，`-machine q35 -smp 2 -m 1024 -nographic -no-reboot` |
 | 镜像目录 | `/root/oh/out/qemu-x86_64-linux/packages/phone/images/` |
 | `system.img` | 104,857,600 B；含五层 service/interface、五份 profile、五份 cfg、`param_watcher.cfg`、`shuyuan_token_init.cfg`；不含 `foundation.cfg`、`access_token.cfg` |
-| 关键二进制 | `system/bin/sa_main`、`system/bin/samgr`、`system/bin/shuyuan_demo_client`；`system/lib64/liblingtai_service.z.so` 等五层库 |
+| 关键二进制 | `system/bin/sa_main`、`system/bin/samgr`、`system/bin/shuyuan_demo_client`、`system/bin/shuyuan_status`；`system/lib64/liblingtai_service.z.so` 等五层库 |
 
 ## 3. 启动参数
 
@@ -99,13 +99,36 @@ pwsh -File scripts/qemu-smoke-test.ps1 -Demo
 - demo 模式：五层 + `cross-SA demo completed` 全部通过。
 - 注意：WSL 无 `/dev/kvm`，QEMU 走 TCG；本次冒烟启动较慢（9901 发布时间约 70.5s），脚本默认超时 120s，demo 建议 150s。早期 `qemu_boot_fullton_demo.log` 在 8.5s 发布，是另一轮运行，说明耗时受宿主负载影响，不是配置回退。
 
+## 6.1 五层状态查询工具 `shuyuan_status`
+
+最小产品没有构建 `hidumper`，因此新增一个只读状态工具，作为等价的可观测入口：
+
+- 源码：`src/foundation/shuyuan/tools/shuyuan_status/`
+- 构建目标：`foundation/shuyuan/tools/shuyuan_status:shuyuan_status`
+- 产物：`system/bin/shuyuan_status`（24,872 B，stripped ELF PIE）
+- 依赖：五层 interfaces、`samgr_proxy`、`ipc_core`、`c_utils`；不依赖 `hiview`、`hdf_core`、`bundle_framework`
+
+实测输出（`/data/shuyuan_status.log`）：
+
+```text
+[shuyuan-status] samgr=ready
+[shuyuan-status] sa=9901 name=lingtai present=1 ready=1 ret=0
+[shuyuan-status] sa=9902 name=jianguan present=1 ready=1 ret=0
+[shuyuan-status] sa=9903 name=heming present=1 ready=1 ret=0
+[shuyuan-status] sa=9904 name=lingzhong present=1 ready=1 ret=0
+[shuyuan-status] sa=9905 name=jingzhi present=1 ready=1 ret=0
+[shuyuan-status] summary=5/5 ready
+```
+
+2026-11-29 06:31 在最终全量镜像的测试副本 `system_status2.img` 中启动，`shuyuan_status_test` 在 18.0s 输出上述结果并正常退出（uid 1000，status 0）。该工具已随全量构建安装到 `system/bin/shuyuan_status`；产品配置与 `compile_standard_whitelist.json` 的 WSL 侧登记见 `wsl/validation/README.md`。
+
 ## 7. 仍存在的边界
 
 1. `watchdog_service` 每约 10 秒退出并重启（status 256），不触发 critical panic；`ueventd`、`watchdog_service` 仍有 `failed to set access token`，发生在 pre-init token 生成前。
 2. `load_access_token_id` 被 startup_guard 标记 `[NOT ALLOWED] ... timeout command`，实际执行约 1721ms 成功；正式认证前需处理该规则。
 3. 真正的 `access_token` 服务未构建；最小产品用 init 本地 token 文件满足 `samgr` 的 `AddSystemProcess`。若启用 `accesstoken_manager_service`，会因 `relational_store` 拉入 `file_api:securitylabel`，GN 报 `runtime_core:ani` 缺失。
 4. `foundation.cfg` 仅在 `bundle_framework` 存在时安装；本产品无 app framework，因此 foundation 服务不启动。
-5. `hidumper` 未安装，`hidumper -s 9901` 三验尚未做；当前以 demo client 的跨 SA 输出作为验收判据。
+5. `hidumper` 未安装；本产品用 `shuyuan_status` 提供五层 SA 的 `IsReady` 状态查询，`hidumper -s 9901` 三验仍未做。
 6. `qemu-system-x86` 的 dpkg 状态可能仍为 `iU`，但 QEMU 二进制可正常使用。
 
 ## 8. 证据路径
@@ -114,6 +137,7 @@ pwsh -File scripts/qemu-smoke-test.ps1 -Demo
 - 启动日志：`wsl/validation/logs/qemu_boot_fullton_demo.log`
 - 无 demo 启动日志：`wsl/validation/logs/qemu_boot_fullton.log`
 - demo 输出：`wsl/validation/logs/shuyuan_demo_fulltoken.log`
-- 全量构建日志：`wsl/validation/logs/build_full_tokeninit.log`
+- 全量构建日志：`wsl/validation/logs/build_full_tokeninit.log`、`wsl/validation/logs/build_status_full.log`
+- 状态查询启动日志：`wsl/validation/logs/qemu_status2.log`；输出：`wsl/validation/logs/shuyuan_status.log`
 - 本次冒烟日志：`wsl/validation/logs/qemu-smoke-*.log`、`qemu-smoke-demo-*.log`
 - WSL 源码：`/root/oh/foundation/shuyuan`；产物：`/root/oh/out/qemu-x86_64-linux/packages/phone/images/`

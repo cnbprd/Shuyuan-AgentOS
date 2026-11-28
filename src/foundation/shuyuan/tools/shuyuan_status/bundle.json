@@ -1,0 +1,45 @@
+{
+    "name": "@ohos/shuyuan_status",
+    "description": "Shuyuan AgentOS - five-layer SA status query tool",
+    "version": "5.1.0",
+    "license": "Apache-2.0",
+    "publishAs": "code-segment",
+    "segment": {
+        "destPath": "foundation/shuyuan/tools/shuyuan_status"
+    },
+    "dirs": {},
+    "scripts": {},
+    "component": {
+        "name": "shuyuan_status",
+        "subsystem": "shuyuan",
+        "syscap": [],
+        "features": [],
+        "adapted_system_type": [
+            "standard"
+        ],
+        "rom": "1MB",
+        "ram": "2MB",
+        "deps": {
+            "components": [
+                "lingtai",
+                "jianguan",
+                "heming",
+                "lingzhong",
+                "jingzhi",
+                "safwk",
+                "samgr",
+                "ipc",
+                "c_utils",
+                "hilog"
+            ],
+            "third_party": []
+        },
+        "build": {
+            "sub_component": [
+                "//foundation/shuyuan/tools/shuyuan_status:shuyuan_status"
+            ],
+            "inner_kits": [],
+            "test": []
+        }
+    }
+}
