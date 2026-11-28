@@ -2,6 +2,8 @@
 
 > 目标：把灵台 9901 从「文档样板」推进到「在 `qemu-loongarch64-linux-min` 里被 `samgr` 注册、`hidumper` 可查、IPC 能往返」。
 > 边界：真机 SELinux enforcing、性能基线、LASX / GPU / DRM、长时间稳定性，全部留到板子到货后的 B 线，不在本阶段下结论。
+>
+> **2026-11-29 实际状态**：本线已在 `qemu-x86_64-linux-min` 上完成五层 SA 全量镜像验证（五层 `Publish`、`param_watcher`、跨 SA demo）；下文 loongarch/9901 单点计划保留为历史草案。实际口径、命令与证据见 [`14-QEMU五层SA验收记录.md`](14-QEMU五层SA验收记录.md)。
 
 ## 1. 对上传草案的五处修正（均已实证）
 
@@ -11,7 +13,7 @@
 | 2 | `wsl --import ... F:\WSL\...` | 环境已迁到项目内 `F:\ShuyuanAgent OS\wsl` | 路径不存在，导入失败 |
 | 3 | 阶段 3 失败「优先查 SELinux」；阶段 5 做 permissive 调试 | `build/config/BUILDCONFIG.gn:194-197` 未声明即 `build_selinux=false`；`qemu_loongarch64_linux_min/config.json` 未声明，且 `subsystems` 里**没有 `selinux_adapter`** | QEMU 镜像根本没有策略：`hidumper` 失败不能归因 SELinux；阶段 5 的 permissive 也无从执行 |
 | 4 | 阶段 2 只做 8 项代码/配置核对 | 还缺**产品登记**：qemu 产品 `subsystems` 现有 13 项，无 `shuyuan` | 部件不进编译/安装，产物不会出现在镜像 |
-| 5 | 期望 `liblingtai.z.so`、profile 安装成 `/system/profile/9901.json` | 目标是 `liblingtai_service.z.so`；profile 安装保持源文件名 `990X.json`（`sa_profile.gni` 按 basename 归档） | 核对判据写错会误判；cfg 路径错会让 `init` 找不到 profile |
+| 5 | 期望 `liblingtai.z.so`、profile 安装成 `/system/profile/9901.json` | 目标是 `liblingtai_service.z.so`；profile 按进程名归档为 `<process>.json`，实际为 `lingtai_service.json` 等五份 | 核对判据写错会误判；cfg 路径错会让 `init` 找不到 profile |
 
 ## 2. 时间线（约 6–10 个工作日，从重启后起算）
 

@@ -11,6 +11,7 @@
 | 1 | `00-prepare-env.sh` | 安装编译基础依赖、git-lfs | 有 sudo 权限 |
 | 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、下载预编译 | 已完成步骤 1 |
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件 | 已完成步骤 2 |
+| 4 | `qemu-smoke-test.ps1` | QEMU 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 
 示例（WSL2 内）：
 
@@ -19,14 +20,26 @@ chmod +x scripts/*.sh
 ./scripts/00-prepare-env.sh
 ./scripts/01-sync-source.sh ~/openharmony_loongarch
 cd ~/openharmony_loongarch
-./scripts/02-build.sh qemu-loongarch64-linux-min
+./scripts/02-build.sh qemu-x86_64-linux-min
 ```
 
-## 产品选择（2026-11-27 已实证）
+## 产品选择（2026-11-29 已实证）
 
-- `qemu-loongarch64-linux-min`：最小虚拟机镜像（`vendor/ohemu`），**先在其上验证五层 SA 软件逻辑贯通**。
+- `qemu-x86_64-linux-min`：**当前已实证**的最小虚拟机镜像（`vendor/ohemu`），五层 SA 全量镜像与跨 SA demo 已跑通；`02-build.sh` 默认产品。
+- `qemu-loongarch64-linux-min`：龙芯目标最小虚拟机镜像（`vendor/ohemu`），保留用于 3A6000 移植验证。
 - `ls3a5000@loongson`：3A5000/3A6000 7A 系列主板 PC 镜像（`vendor/loongson`，`product_name=ls3a5000`），硬件调试阶段使用。
 - **不存在 `loongpc` 产品**，公开仓也没有 3A6000 独立板级目录。
+
+## QEMU 五层 SA 冒烟
+
+全量镜像构建完成后，在 Windows 侧执行：
+
+```powershell
+pwsh -File scripts/qemu-smoke-test.ps1          # 只查五层发布、param_watcher、无 panic
+pwsh -File scripts/qemu-smoke-test.ps1 -Demo    # 额外查跨 SA demo 完整链路
+```
+
+WSL 无 `/dev/kvm` 时 QEMU 走 TCG，启动可能到 70s 以上；脚本默认超时 120s，demo 模式建议 `-TimeoutSec 150`。详细记录见 [`14-QEMU五层SA验收记录.md`](14-QEMU五层SA验收记录.md)。
 
 ## 构建环境位置
 

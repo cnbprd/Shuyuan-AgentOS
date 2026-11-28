@@ -1,0 +1,119 @@
+# QEMU 五层 SA 验收记录（x86_64 实测）
+
+> 本文记录 2026-11-29 在 `qemu-x86_64-linux-min` 产品上完成的全量镜像启动、五层 SA 发布与跨 SA 调用链验证。
+> 早期 loongarch/9901 单点验证计划见 [`12-QEMU验证线.md`](12-QEMU验证线.md)；本文是当前实际口径。
+
+## 1. 结论
+
+- 完整 `system.img` 在 q35 QEMU 中启动成功，无 `Kernel panic`。
+- 五层 SA 全部发布：灵台 9901、监观 9902、和鸣 9903、令终 9904、敬止 9905。
+- `param_watcher` 正常启动并写出 `bootevent.param_watcher.started`；`samgr` 的临时 uid 放行补丁已撤销。
+- 跨 SA demo 跑通 Agent 注册、任务创建、授权、协作派发、任务关闭与五层 `IsReady` 查询。
+- 启动时序采用 `start-mode: condition` + `param:bootevent.samgr.ready=true` job，避免五层在 `samgr` 就绪前被拉起。
+
+## 2. 验收环境与产物
+
+| 项 | 值 |
+| :--- | :--- |
+| 产品 | `qemu-x86_64-linux-min`（`vendor/ohemu/qemu_x86_64_linux_min`） |
+| 架构 | x86_64，standard |
+| 内核 | Linux 5.10.210（`bzImage` 11,823,744 B） |
+| QEMU | `qemu-system-x86_64` 6.2.0，`-machine q35 -smp 2 -m 1024 -nographic -no-reboot` |
+| 镜像目录 | `/root/oh/out/qemu-x86_64-linux/packages/phone/images/` |
+| `system.img` | 104,857,600 B；含五层 service/interface、五份 profile、五份 cfg、`param_watcher.cfg`、`shuyuan_token_init.cfg`；不含 `foundation.cfg`、`access_token.cfg` |
+| 关键二进制 | `system/bin/sa_main`、`system/bin/samgr`、`system/bin/shuyuan_demo_client`；`system/lib64/liblingtai_service.z.so` 等五层库 |
+
+## 3. 启动参数
+
+`build.sh` 命令：
+
+```bash
+./build.sh --product-name qemu-x86_64-linux-min \
+  --no-prebuilt-sdk --load-test-config false \
+  --gn-args linux_kernel_version="linux-5.10"
+```
+
+QEMU 必需 bootargs：
+
+```text
+console=ttyS0,115200 init=/bin/init hardware=qemu.x86_64.linux
+default_boot_device=a003e00.virtio_mmio root=/dev/ram0 rw
+ohos.required_mount.system=/dev/block/vdb@/usr@ext4@ro,barrier=1@wait,required
+ohos.required_mount.vendor=/dev/block/vdc@/vendor@ext4@ro,barrier=1@wait,required
+sn=0023456789
+```
+
+设备顺序：`updater.img`=vda(d0)、`system.img`=vdb(d1)、`vendor.img`=vdc(d2)、`userdata.img`=vdd(d3)。
+
+## 4. 五层 SA 实测结果
+
+| SA | 进程 | profile | 实测日志 | 结果 |
+| :--- | :--- | :--- | :--- | :--- |
+| 9905 敬止 | `jingzhi_service` | `/system/profile/jingzhi_service.json` | `Publish SA:9905 result:0` | 通过 |
+| 9901 灵台 | `lingtai_service` | `/system/profile/lingtai_service.json` | `Publish SA:9901 result:0` | 通过 |
+| 9902 监观 | `jianguan_service` | `/system/profile/jianguan_service.json` | `Publish SA:9902 result:0` | 通过 |
+| 9904 令终 | `lingzhong_service` | `/system/profile/lingzhong_service.json` | `Publish SA:9904 result:0` | 通过 |
+| 9903 和鸣 | `heming_service` | `/system/profile/heming_service.json` | `Publish SA:9903 result:0` | 通过 |
+
+启动日志 `qemu_boot_fullton_demo.log` 中的行号：9905 为 1161、9901 为 1165、9902 为 1170、9904 为 1176、9903 为 1183；`param_watcher` 在 943/944 行启动，1138 行写出 `bootevent.param_watcher.started`。
+
+## 5. 跨 SA demo 输出
+
+`/data/shuyuan_demo.log`（15 行，611 B）核心内容：
+
+```text
+[shuyuan-demo] snapshot: {"layer":"jianguan","samples":1}
+[shuyuan-demo] agent registered: A-1001
+[shuyuan-demo] task created: T-2001
+[shuyuan-demo] authorize verdict=0 reason=explicit allow rule
+[shuyuan-demo] collab dispatched: C-3001
+[shuyuan-demo] task closed, final=done
+[shuyuan-demo] task result=demo result
+[shuyuan-demo] collab C-3001 status=dispatched
+[shuyuan-demo] task T-2001 status=done final=done
+[shuyuan-demo] lingtai ready=1
+[shuyuan-demo] boot status: lingtai:ready
+[shuyuan-demo] jianguan ready=1
+[shuyuan-demo] jingzhi ready=1
+[shuyuan-demo] heming ready=1
+[shuyuan-demo] lingzhong ready=1
+```
+
+说明五层 SA 的注册、Proxy 转换、跨 SA 调用、任务闭环和 `IsReady` 均已实际验证，不是仅编译通过。
+
+## 6. 一键冒烟
+
+新增两个入口，便于后续回归：
+
+```powershell
+# 普通启动：只检查五层发布、param_watcher、无 panic
+pwsh -File scripts/qemu-smoke-test.ps1
+
+# demo 模式：额外检查跨 SA demo 完整链路
+pwsh -File scripts/qemu-smoke-test.ps1 -Demo
+```
+
+脚本实际内容在 `scripts/qemu-smoke-test.sh`；Windows 入口只负责调 WSL。2026-11-29 实测结果：
+
+- 普通启动：五层 `Publish`、`param_watcher`、无 `Kernel panic` 全部通过。
+- demo 模式：五层 + `cross-SA demo completed` 全部通过。
+- 注意：WSL 无 `/dev/kvm`，QEMU 走 TCG；本次冒烟启动较慢（9901 发布时间约 70.5s），脚本默认超时 120s，demo 建议 150s。早期 `qemu_boot_fullton_demo.log` 在 8.5s 发布，是另一轮运行，说明耗时受宿主负载影响，不是配置回退。
+
+## 7. 仍存在的边界
+
+1. `watchdog_service` 每约 10 秒退出并重启（status 256），不触发 critical panic；`ueventd`、`watchdog_service` 仍有 `failed to set access token`，发生在 pre-init token 生成前。
+2. `load_access_token_id` 被 startup_guard 标记 `[NOT ALLOWED] ... timeout command`，实际执行约 1721ms 成功；正式认证前需处理该规则。
+3. 真正的 `access_token` 服务未构建；最小产品用 init 本地 token 文件满足 `samgr` 的 `AddSystemProcess`。若启用 `accesstoken_manager_service`，会因 `relational_store` 拉入 `file_api:securitylabel`，GN 报 `runtime_core:ani` 缺失。
+4. `foundation.cfg` 仅在 `bundle_framework` 存在时安装；本产品无 app framework，因此 foundation 服务不启动。
+5. `hidumper` 未安装，`hidumper -s 9901` 三验尚未做；当前以 demo client 的跨 SA 输出作为验收判据。
+6. `qemu-system-x86` 的 dpkg 状态可能仍为 `iU`，但 QEMU 二进制可正常使用。
+
+## 8. 证据路径
+
+- 项目内验证记录：`wsl/validation/README.md`
+- 启动日志：`wsl/validation/logs/qemu_boot_fullton_demo.log`
+- 无 demo 启动日志：`wsl/validation/logs/qemu_boot_fullton.log`
+- demo 输出：`wsl/validation/logs/shuyuan_demo_fulltoken.log`
+- 全量构建日志：`wsl/validation/logs/build_full_tokeninit.log`
+- 本次冒烟日志：`wsl/validation/logs/qemu-smoke-*.log`、`qemu-smoke-demo-*.log`
+- WSL 源码：`/root/oh/foundation/shuyuan`；产物：`/root/oh/out/qemu-x86_64-linux/packages/phone/images/`
