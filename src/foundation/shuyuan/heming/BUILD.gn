@@ -27,7 +27,6 @@ ohos_shared_library("heming_service") {
 
     part_name = "heming"
     install_enable = true
-    relative_install_dir = "lib64"
 }
 
 # 对外接口库：公开接口头 + Proxy 实现，供客户端 iface_cast 使用。
@@ -60,5 +59,4 @@ ohos_shared_library("heming_interfaces") {
 
     part_name = "heming"
     install_enable = true
-    relative_install_dir = "lib64"
 }

@@ -27,7 +27,6 @@ ohos_shared_library("lingtai_service") {
 
     part_name = "lingtai"
     install_enable = true
-    relative_install_dir = "lib64"
 }
 
 # 对外接口库：公开接口头 + Proxy 实现，供客户端 iface_cast 使用。
@@ -59,5 +58,4 @@ ohos_shared_library("lingtai_interfaces") {
 
     part_name = "lingtai"
     install_enable = true
-    relative_install_dir = "lib64"
 }
