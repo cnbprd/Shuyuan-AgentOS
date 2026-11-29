@@ -1,0 +1,164 @@
+# 枢元 AgentOS · 漏洞与 Bug 审计（阶段一收口后）
+
+> 审计时间：2026-11-29
+> 范围：LoongArch64 QEMU 阶段一产物、五层 SA 源码、IPC/授权链、SELinux 策略接线、构建脚本与冒烟判定。
+> 方法：源码静态审查 + 构建日志核对 + 镜像内容检查 + QEMU 严格冒烟复跑。只记录能定位到文件/日志的问题；推断项单独标注。
+
+## 0. 结论
+
+阶段一的“能跑通”成立，但“可验收、可复现、可安全上线”还不成立。
+
+最严重的不是业务代码，而是三个基础问题：
+
+1. **SELinux 策略根本没有进入产品构建**。仓库里的 `.te` / `service_contexts` 是死文件，镜像里没有策略；阶段三如果直接切 enforcing，大概率不是“补几条 avc”，而是系统起不来或 SA 全部无标签。
+2. **授权层目前不是安全边界**。`allow:` 前缀由调用方自己填写，和鸣/令终也没有强制校验；任何能发起 binder 调用的进程都可以绕过敬止，或直接把任务标记完成。
+3. **原来的冒烟判定存在假通过**。旧 demo 在授权拒绝、派发失败、灵台通知失败时仍返回 0，旧脚本又只检查 `final=done`；这些已在本次修掉，并用严格冒烟复跑通过。
+
+## 1. P0：阶段三门禁
+
+### 1.1 SELinux 策略未构建、未安装
+
+证据：
+
+- `vendor/loongson/ls3a5000/config.json`：`"build_selinux": false`。
+- `vendor/ohemu/qemu_loongarch64_linux_min/config.json`：security 子系统只有 `huks`、`access_token`，没有 `selinux_adapter`，也没有 `build_selinux`。
+- `base/security/selinux_adapter/selinux.gni`：`selinux_adapter_build_path` 默认只包含默认策略目录和产品目录，没有 `foundation/shuyuan/sepolicy`。
+- 在现有产品配置、`foundation/shuyuan` 与 `selinux_adapter` 的构建路径中未发现对 `foundation/shuyuan/sepolicy` 的引用；`service_contexts` 只出现在文档里。未做全树穷举，结论以“当前构建路径未接线”为准。
+- 实测镜像：`grep -ra "sa_lingtai" /mnt/loongsys/system` 无结果；`/system` 下没有 `selinux` 策略或 `config` 文件。
+
+后果：
+
+- 当前 QEMU 能跑，是因为 `build_selinux=false`，不是策略正确。
+- 阶段三把 `SELINUX` 改成 `permissive`/`enforcing` 之前，必须先让产品构建 SELinux、把五层策略放进实际扫描路径；否则 `secon` 里的域和 `service_contexts` 里的标签都不存在。
+- 这不是“补 avc”能解决的，是构建接线缺失。
+
+### 1.2 授权可被调用方自证
+
+证据：
+
+- `jingzhi/services/src/jingzhi_service.cpp`：`PreAuthorize()` 只检查 `subject` 非空、`action` 是否以 `allow:` / `deny:` / `pending:` 开头；没有调用方 UID、Agent 归属、能力或令牌校验。
+- `heming/services/src/heming_service.cpp`：`DispatchPlan()` 没有授权参数，任何客户端可直接调用。
+- `lingtai/services/src/lingtai_service.cpp`：`UpdateTaskStatus()` 对任意 taskId 接受任意状态；`UnregisterAgent()` 不校验归属。
+- `lingzhong/services/src/lingzhong_service.cpp`：`AttachTask()` 可为任意 taskId 建状态，`FinishTask()` 不校验调用方是否拥有该任务。
+- 五层 Stub 的 `OnRemoteRequest()` 只校验接口 token，没有 caller UID / access token 校验。
+
+后果：
+
+- “敬止放行”只是 demo 客户端自愿遵守的约定，不是强制边界；直接调 `DispatchPlan` 或 `UpdateTaskStatus("T-2001","done")` 即可绕过。
+- 审计记录 `Audit()` 也接受任意字符串，无法防伪造/防抵赖。
+- 这属于第一版占位设计，代码注释已承认；但在阶段二真机、阶段三 SELinux 之前必须明确：**当前不能把它当安全边界**。
+
+### 1.3 冒烟假通过（已修）
+
+旧行为：
+
+- `demo_client.cpp` 在敬止拒绝、和鸣派发失败、令终失败时仍继续执行，最后无条件 `return 0`。
+- `FinishTask()` 在灵台通知失败时仍返回 `SHUYUAN_OK`。
+- `status_client.cpp` 只看 `ready`，不看 `IsReady` 的返回码。
+- 冒烟脚本只检查 `final=done`，且不清除 `userdata` 里的旧日志。
+
+已修：
+
+- demo 现在要求快照、注册、提交、授权 `verdict=0`、审计、派发、挂接、收口、结果回读、协作状态、灵台任务状态、五层 `IsReady` 全部成功，任一失败返回非 0。
+- `FinishTask()` 在灵台通知失败时返回错误码，不再“本地 done、对外成功”。
+- `status_client.cpp` 要求 `ret == SHUYUAN_OK && ready`。
+- 冒烟脚本启动前删除旧 `shuyuan_status.log` / `shuyuan_demo.log`，并校验每层 `ret=0`、`status_rc=0`、`demo_rc=0`、授权/派发/收口/任务状态全部出现。
+
+验证：2026-11-29 11:47 构建成功（4:08），严格冒烟 `nK1wjt`、`IfZjxf` 连续两次全部 OK；状态日志和 demo 日志均带 `rc=0`。
+
+## 2. P1：高优先级缺陷
+
+### 2.1 跨 SA SELinux 规则缺失（已在源码补，但尚未生效）
+
+`lingzhong_service` 收口后要调用灵台 `UpdateTaskStatus`，但原 `.te` 只允许 `sa_lingzhong` 和 `samgr`：
+
+```text
+allow lingzhong_service sa_lingzhong:samgr_class { get add };
+```
+
+没有：
+
+```text
+allow lingzhong_service sa_lingtai:samgr_class get;
+allow lingzhong_service lingtai_service:binder { call transfer };
+```
+
+enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“令终本地 done、灵台仍 pending”。已在 `lingzhong_service.te` 补上这两条，但因 1.1 策略未构建，当前仍不生效。
+
+### 2.2 构建不可复现
+
+- `/root/oh` 不是 git 仓库；musl、kernel、dsoftbus、Rust libc、`build/rust/BUILD.gn` 的修改没有 patch 文件、没有提交基线。
+- Rust 工具链是手工把 `current-20240813` 改名为 `current`，并手工建 `libstd.dylib.so` / `libtest.dylib.so` 符号链接；这些不在任何构建脚本里。
+- `build/rust/BUILD.gn` 硬编码哈希 `libstd-f1636c2f209c4a8e.so`；工具链一换，哈希名变化，构建会失败或运行期再次缺库。
+- `libtest` 的哈希文件没有对应的 `libtest-hash` 目标；root variant 构建可能重演同一问题。
+- `16-LoongArch64移植记录.md` 只有修复表，没有可 apply 的 diff。
+
+结论：当前 WSL 目录可用，但换机、清空 WSL 或 `repo sync` 后不能保证重建出同一镜像。
+
+### 2.3 构建告警中的真实隐患
+
+来自 `build_loong_fix1.log`：
+
+- 五层 SA 库均告警：`sa module lib*.z.so has no shlib_type="sa"`。SAMgr 目前能加载，但元数据不完整，真机打包/扫描行为未验证。
+- 五层 `start-mode: condition` 服务被 `shuyuan_boot.cfg` 用 `start` 命令拉起，startup_guard 告警 `cannot be started in conditional mode`；QEMU 运行时能起，但这是“运行时容忍”，不是正确语义。
+- `lingzhong_service is not in start cmd list` 与 cfg 中明明有 `start lingzhong_service` 矛盾，说明静态 guard 解析与实际 init 解析不一致，不能把 guard 结果当可靠验收。
+- `device/qemu/loongarch64_virt/linux/ohos.build` 的 subsystem 名与产品配置不一致，构建只告警未失败。
+
+### 2.4 资源耗尽面
+
+- `Lingtai` 的 `agentRegistry_`、`taskStatus_`，`Heming` 的 `collabStatus_`，`Lingzhong` 的 `taskState_`/`taskResult_` 都是无上限 `std::map`。
+- `RegisterAgent` 的 `capabilities`、`FinishTask` 的 `result` 都是任意长度字符串；没有配额、TTL、淘汰。
+- `Jingzhi` 审计队列上限 1024，但满了直接丢最旧记录，且只在内存；审计可丢失。
+
+一个能反复调用 binder 的进程可以持续分配内存，或让审计丢失关键记录。真机上应加每调用方配额、总容量上限和持久化审计。
+
+### 2.5 状态一致性
+
+- `FinishTask()` 现在会把灵台通知失败返回给调用方，但本地 `taskState_` 已经是 `done`；调用方重试会看到本地 done，无法自动回滚/对账。
+- `Heming.DispatchPlan()` 只登记 `dispatched`，不绑定 taskId 的完成状态；令终失败时协作记录会悬挂。
+- `agentSeq_`/`taskSeq_`/`collabSeq_` 都是进程内计数器，SA 重启后从 0 开始，ID 会复用；旧客户端持有的 ID 可能指向新对象。
+- `AttachTask()` 不验证 task 是否真实存在，任意 ID 都能建立终态记录。
+
+## 3. P2：中优先级
+
+### 3.1 IPC 输入硬化不足
+
+- Stub 里 `data.ReadString()` 的返回值没有检查；截断/畸形 parcel 会得到空串，至少是错误参数，最坏取决于 Parcel 实现。
+- 没有字符串长度上限；`RegisterAgent`、`FinishTask` 可传超大字符串。
+- 客户端 `SendRequest` 没有超时；某个 SA 的 `OnRemoteRequest` 卡住，`shuyuan_status` / demo 会一直等。
+- `OnRemoteRequest()` 对已处理请求统一返回 `SHUYUAN_OK`，真实错误只在 reply 里；调用方必须每次检查 reply err，漏检就会把失败当成功。
+
+### 3.2 QEMU 冒烟工具本身
+
+- `debugfs` 直接读 ext4 镜像，不重放 journal；QEMU 被 `timeout` 杀死后立刻读，存在读到旧数据/空文件的可能。清旧日志解决了假通过，但没有完全解决“真写入读不到”的假失败。
+- `shuyuan_verify.sh` 仍是固定 `sleep 25`，没有轮询 `summary=5/5 ready`；宿主负载高或启动变慢时会假失败。
+- `shuyuan_verify` 测试服务没有 `secon`，在 SELinux enforcing 下会被拦；它只适合当前无策略的 QEMU。
+- 官方 `vendor/ohemu/.../qemu_run.sh` 的磁盘添加顺序/索引与项目脚本不同；只有项目脚本经过验证，直接跑 vendor 脚本仍可能盘符错位。
+- `debugfs` 注入路径含空格曾导致静默失败，已修；init 单参数长度上限曾导致 cfg 解析失败，已改为注入 `shuyuan_verify.sh`。
+
+### 3.3 架构相关遗留
+
+- `softbus_adapter_cpu.h` 只补了 `DMB()` 的 `dbar 0`；同文件的 `DSB()` 仍是 ARM `dsb`，`ISB()` 仍是 ARM `isb`。当前代码没实例化，但一旦被使用就是编译错误。
+- `libstd.dylib.so` 和 `libstd-f163...so` 在镜像里是两份独立文件，且都没有 SONAME；如果同时存在依赖稳定名和哈希名的消费者，可能加载两份 Rust std，造成重复全局状态。当前镜像中 `grep` 未发现稳定名消费者，属于潜在风险，未做全量 DT_NEEDED 穷举。
+- `device/board/loongson/3a6000` 目录不存在；实际板级目录是 `ls3a5000`。阶段二计划里的 `device_build_path: device/board/loongson/3a6000` 不能直接照抄。
+
+## 4. 建议修复顺序
+
+1. **阶段三前必须做**：给产品加 `selinux_adapter`、`build_selinux=true`，把 `foundation/shuyuan/sepolicy` 放进实际策略扫描路径；先 permissive 起，再收集 avc。否则不要切 enforcing。
+2. **阶段二前必须做**：确定 caller 身份/令牌模型；至少让 `DispatchPlan`、`UpdateTaskStatus`、`FinishTask` 校验调用方与任务归属；否则真机上的“授权”仍是装饰。
+3. **阶段二并行做**：把 WSL 里的移植修改导出成 patch 集，补 `libtest-hash` 或去掉硬编码哈希；在干净源码树上重跑一次构建。
+4. **低风险先做**：给五层库补 `shlib_type="sa"`；把 `start-mode: condition` 改成与启动方式一致的语义；清掉构建告警。
+5. **验收工具再加固**：QEMU 冒烟改为轮询就绪 + `e2fsck`/journal replay 后再读日志；增加授权拒绝、派发失败、灵台通知失败的负向用例。
+
+## 5. 本次已落地的代码/脚本改动
+
+- `src/foundation/shuyuan/tools/shuyuan_demo_client/demo_client.cpp`：严格断言全链路，失败返回非 0。
+- `src/foundation/shuyuan/tools/shuyuan_status/status_client.cpp`：校验 `IsReady` 返回码。
+- `src/foundation/shuyuan/lingzhong/services/src/lingzhong_service.cpp`：灵台通知失败返回错误。
+- `src/foundation/shuyuan/sepolicy/te/lingzhong_service.te`：补 `sa_lingtai` get 与 `lingtai_service` binder call（待策略接线后生效）。
+- `scripts/loongarch/shuyuan_verify.sh`：把验证命令从 init cfg 挪到脚本，规避 init 参数长度上限。
+- `scripts/loongarch/shuyuan_verify.cfg`：改为调用验证脚本；保留 `once`。
+- `scripts/qemu-smoke-test-loongarch.sh`：清除旧日志、校验每层 `ret=0`、`status_rc`/`demo_rc` 与完整链路标记。
+- `scripts/README.md`、`16-LoongArch64移植记录.md`：同步说明。
+
+复跑证据：`/root/oh/out/loong-smoke.nK1wjt`、`/root/oh/out/loong-smoke.IfZjxf`（严格冒烟两次全部 OK）。

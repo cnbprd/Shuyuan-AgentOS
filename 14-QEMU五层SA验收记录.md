@@ -1,7 +1,7 @@
-# QEMU 五层 SA 验收记录（x86_64 实测）
+# QEMU 五层 SA 验收记录（x86_64 与 LoongArch64 实测）
 
-> 本文记录 2026-11-29 在 `qemu-x86_64-linux-min` 产品上完成的全量镜像启动、五层 SA 发布与跨 SA 调用链验证。
-> 早期 loongarch/9901 单点验证计划见 [`12-QEMU验证线.md`](12-QEMU验证线.md)；本文是当前实际口径。
+> 本文记录 2026-11-29 在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 两个产品上完成的全量镜像启动、五层 SA 发布与跨 SA 调用链验证。
+> 早期 loongarch/9901 单点验证计划见 [`12-QEMU验证线.md`](12-QEMU验证线.md)；本文是当前实际口径。LoongArch 移植细节另见 [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md)。
 
 ## 1. 结论
 
@@ -141,3 +141,36 @@ pwsh -File scripts/qemu-smoke-test.ps1 -Demo
 - 状态查询启动日志：`wsl/validation/logs/qemu_status2.log`；输出：`wsl/validation/logs/shuyuan_status.log`
 - 本次冒烟日志：`wsl/validation/logs/qemu-smoke-*.log`、`qemu-smoke-demo-*.log`
 - WSL 源码：`/root/oh/foundation/shuyuan`；产物：`/root/oh/out/qemu-x86_64-linux/packages/phone/images/`
+
+## 9. LoongArch64 复测（2026-11-29）
+
+产品：`qemu-loongarch64-linux-min`；内核 Linux 5.10.210；QEMU 8.1.5（`-M virt -cpu la464-loongarch-cpu -smp 4 -m 1024`）；EFI 固件 `QEMU_EFI.fd`。
+
+构建：
+
+```text
+[OHOS INFO]  qemu-loongarch64-linux-min build success
+[OHOS INFO]  Cost Time:  0:04:13
+=====build  successful=====
+2026-11-29 09:03:01
+```
+
+五层发布（同一轮启动，11.8–12.5s）：
+
+```text
+SAFWK: Publish SA:9905 result:0,spend:13ms
+SAFWK: Publish SA:9902 result:0,spend:8ms
+SAFWK: Publish SA:9904 result:0,spend:5ms
+SAFWK: Publish SA:9903 result:0,spend:5ms
+SAFWK: Publish SA:9901 result:0,spend:16ms
+```
+
+`shuyuan_status` 与 demo 的输出与 x86_64 同构：`summary=5/5 ready`、`agent registered: A-1002`、`task created: T-2002`、`collab dispatched: C-3002`、`task closed, final=done`，五层 `ready=1` 全部返回。
+
+架构差异与移植修复（musl、kernel、dsoftbus、Rust libc、Rust std 哈希库、QEMU 盘序）见 [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md)。一键复测入口：
+
+```powershell
+pwsh -File scripts/qemu-smoke-test-loongarch.ps1
+```
+
+正式冒烟已连续两次通过（`/root/oh/out/loong-smoke.mD0aLn`、`TvthZk`），五项判定全 OK。严格冒烟改造后再次连续两次通过（`/root/oh/out/loong-smoke.nK1wjt`、`IfZjxf`）：每层 `ret=0`、`status_rc=0`、`demo_rc=0`、`authorize verdict=0`、`collab dispatched`、`task closed, final=done`、`status=done final=done` 全部校验。审计结论见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md)。

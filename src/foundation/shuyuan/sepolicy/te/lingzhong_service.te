@@ -10,5 +10,10 @@ allow lingzhong_service samain_exec:file { entrypoint execute map read };
 allow lingzhong_service samgr:binder { call transfer };
 allow lingzhong_service sa_lingzhong:samgr_class { get add };
 
+# 令终收口后要通知灵台更新任务状态：跨 SA 的 samgr 查询 + binder 调用缺一不可。
+# 缺这条时 permissive 下只记 avc，enforcing 下通知会失败，表现为“本地 done、灵台 pending”。
+allow lingzhong_service sa_lingtai:samgr_class get;
+allow lingzhong_service lingtai_service:binder { call transfer };
+
 allow sh sa_lingzhong:samgr_class get;
 allow sh lingzhong_service:binder { call transfer };

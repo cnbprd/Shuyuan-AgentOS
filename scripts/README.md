@@ -11,7 +11,8 @@
 | 1 | `00-prepare-env.sh` | 安装编译基础依赖、git-lfs | 有 sudo 权限 |
 | 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、下载预编译 | 已完成步骤 1 |
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件 | 已完成步骤 2 |
-| 4 | `qemu-smoke-test.ps1` | QEMU 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
+| 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
+| 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
 
 示例（WSL2 内）：
 
@@ -25,8 +26,8 @@ cd ~/openharmony_loongarch
 
 ## 产品选择（2026-11-29 已实证）
 
-- `qemu-x86_64-linux-min`：**当前已实证**的最小虚拟机镜像（`vendor/ohemu`），五层 SA 全量镜像与跨 SA demo 已跑通；`02-build.sh` 默认产品。
-- `qemu-loongarch64-linux-min`：龙芯目标最小虚拟机镜像（`vendor/ohemu`），保留用于 3A6000 移植验证。
+- `qemu-x86_64-linux-min`：**已实证**的最小虚拟机镜像（`vendor/ohemu`），五层 SA 全量镜像与跨 SA demo 已跑通；`02-build.sh` 默认产品。
+- `qemu-loongarch64-linux-min`：**2026-11-29 已实证**的 LoongArch64 最小虚拟机镜像；五层发布、`shuyuan_status` 与跨 SA demo 全部通过，作为 3A6000 真机移植的架构基线。
 - `ls3a5000@loongson`：3A5000/3A6000 7A 系列主板 PC 镜像（`vendor/loongson`，`product_name=ls3a5000`），硬件调试阶段使用。
 - **不存在 `loongpc` 产品**，公开仓也没有 3A6000 独立板级目录。
 
@@ -40,6 +41,14 @@ pwsh -File scripts/qemu-smoke-test.ps1 -Demo    # 额外查跨 SA demo 完整链
 ```
 
 WSL 无 `/dev/kvm` 时 QEMU 走 TCG，启动可能到 70s 以上；脚本默认超时 120s，demo 模式建议 `-TimeoutSec 150`。详细记录见 [`14-QEMU五层SA验收记录.md`](14-QEMU五层SA验收记录.md)。
+
+LoongArch64 冒烟走独立入口：
+
+```powershell
+pwsh -File scripts/qemu-smoke-test-loongarch.ps1
+```
+
+脚本会复制镜像、注入一次性的 `shuyuan_verify` 服务与 `shuyuan_verify.sh`，按正确盘序 `updater → system → vendor → userdata` 启动，并从 `userdata` 镜像读回 `shuyuan_status.log` 与 `shuyuan_demo.log`。判定不只查 `final=done`，还要求每层 `ret=0`、`status_rc=0`、`demo_rc=0`、授权 `verdict=0`、协作派发与任务收口状态一致。要求 QEMU 8.1+（`qemu-system-loongarch64`）与 `/usr/share/edk2/loongarch64/QEMU_EFI.fd`。详细移植记录见 [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md)，缺陷清单见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md)。
 
 ## 构建环境位置
 

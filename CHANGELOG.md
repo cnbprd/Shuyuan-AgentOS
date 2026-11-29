@@ -8,6 +8,16 @@
 
 - 工程命名空间统一为 `shuyuan`：源码目录、C++ 命名空间、接口描述符、日志标签、参数前缀、`bundle.json` 的 `subsystem`、`destPath`、`inner_kits` 与 init/客户端目标全部同步；中文名保持「枢元智能体操作系统」，英文名保持「Shuyuan AgentOS」。
 
+### 新增
+
+- LoongArch64 `qemu-loongarch64-linux-min` 全量镜像实测通过：五层 SA `Publish result:0`、`shuyuan_status` 5/5 ready、跨 SA demo `final=done`。
+- 新增 `16-LoongArch64移植记录.md`：记录 QEMU 8.1.5、LoongArch EFI、Rust 工具链、盘序、Rust std 哈希库与移植补丁。
+- 新增 `scripts/qemu-smoke-test-loongarch.sh` / `.ps1`、`scripts/loongarch/shuyuan_verify.cfg`、`shuyuan_verify.sh`：可重复的 LoongArch 严格冒烟。
+- 新增 `17-漏洞与Bug审计.md`：P0/P1 缺陷、证据路径与阶段门禁建议。
+- 社区健康文件：`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`SECURITY.md`、`DCO`、Issue/PR 模板。
+- 合规检查脚本：`scripts/check-compliance.sh` / `scripts/check-compliance.ps1`，并接入 GitHub Actions。
+- `CITATION.cff`、`AUTHORS`、`CHANGELOG.md`。
+
 ### 修复
 
 - 五层 SA profile 由 XML 改为 JSON（`990X.json`），同步 cfg/rc、`sa_profile/BUILD.gn`、接口注释与 03/07/10/12 文档。
@@ -15,12 +25,16 @@
 - Proxy 头与实现从 `services/` 移到 `interfaces/innerkits/`，客户端显式包含 Proxy 头并链接 `*_interfaces`，修复 `iface_cast` 无 creator 的根因。
 - 五层 `OnStop` 补 `ready_ = false`；灵台增加 `UpdateTaskStatus`，令终保存 result、提供 `GetTaskResult` 并在收口后回写灵台状态。
 - 敬止改为显式前缀 + 默认拒绝，审计队列与单条记录加容量上限；接口注释明确当前不构成安全边界。
+- 跨 SA 验收改为强断言：demo 在授权拒绝、派发失败、灵台通知失败时返回非 0；`FinishTask` 通知失败返回错误；`shuyuan_status` 校验 `IsReady` 返回码。
+- LoongArch 冒烟清除旧日志，校验每层 `ret=0`、`status_rc`、`demo_rc`、授权、派发、收口与任务状态；验证命令移入脚本，规避 init 参数长度上限。
+- `lingzhong_service.te` 补 `sa_lingtai` 的 `samgr_class get` 与 `lingtai_service` binder call；策略尚未接入产品构建，见审计文档。
 
-### 新增
+### 已知问题
 
-- 社区健康文件：`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`SECURITY.md`、`DCO`、Issue/PR 模板。
-- 合规检查脚本：`scripts/check-compliance.sh` / `scripts/check-compliance.ps1`，并接入 GitHub Actions。
-- `CITATION.cff`、`AUTHORS`、`CHANGELOG.md`。
+- 当前 QEMU 产品与 `ls3a5000` 产品均未真正构建 SELinux 策略；`src/foundation/shuyuan/sepolicy` 尚未进入实际扫描路径。
+- 敬止授权仍是客户端自证前缀，没有调用方身份/令牌；和鸣、令终、灵台的状态更新缺少任务归属校验。
+- LoongArch 移植补丁、Rust 工具链替换与 `libstd` 哈希符号链接仍只在 WSL 源码树中，尚未封装为可复现 patch。
+
 
 ## [0.1.0-dev] - 2026-11-27
 

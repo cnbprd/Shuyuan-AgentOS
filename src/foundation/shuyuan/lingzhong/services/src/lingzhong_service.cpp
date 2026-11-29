@@ -77,8 +77,14 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
     }
 
     // 不持锁发 IPC：先把本地终态与结果落内存，再通知灵台更新调度视图。
-    // 通知失败不回滚终态，但会在日志中留下不一致告警。
+    // 通知失败时本地终态保留，但必须把错误返回给调用方，避免“本地 done、灵台仍 pending”
+    // 却对外宣告成功；调用方应据此重试或进入对账流程。
     int32_t notifyRet = NotifyLingtaiStatus(taskId, finalState);
+    if (notifyRet != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "Task %{public}s finished locally but lingtai notify failed: %{public}d.",
+            taskId.c_str(), notifyRet);
+        return notifyRet;
+    }
     HiLog::Info(LABEL, "Task %{public}s finished, result length=%{public}zu, notify=%{public}d.",
         taskId.c_str(), result.size(), notifyRet);
     return SHUYUAN_OK;

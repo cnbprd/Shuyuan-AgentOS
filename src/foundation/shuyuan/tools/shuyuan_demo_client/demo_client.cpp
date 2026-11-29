@@ -11,8 +11,8 @@
  *   敬止(9905) 授权并审计 → 放行后和鸣(9903) 下发规划 →
  *   令终(9904) 挂接并收口 → 回读各层状态。
  *
- * 说明：本进程为测试工具，不承担业务逻辑；错误处理与日志为占位实现，
- * 正式验证时按目标源码树的日志与异常规范补齐。
+ * 注意：这是验收工具，不是演示脚本。任一关键步骤失败必须返回非 0，
+ * 否则上层冒烟会无法区分“链路打通”和“只打印了最后一行”。
  */
 
 #include "i_lingtai_service.h"
@@ -48,20 +48,35 @@ sptr<IRemoteObject> GetRemote(int32_t saId)
     return samgr->GetSystemAbility(saId);
 }
 
+template<typename Proxy>
+bool QueryReady(const char *name, const sptr<Proxy> &proxy, bool &ready)
+{
+    if (proxy == nullptr) {
+        std::printf("[shuyuan-demo] %s proxy null\n", name);
+        return false;
+    }
+    ready = false;
+    auto ret = proxy->IsReady(ready);
+    std::printf("[shuyuan-demo] %s ready=%d ret=%d\n", name, ready ? 1 : 0, static_cast<int>(ret));
+    return ret == SHUYUAN_OK && ready;
+}
+
 } // namespace
 
 int main()
 {
     // 1. 监观：读取环境与任务状态快照（只读）。
     auto jianguanProxy = iface_cast<IJianguanService>(GetRemote(JIANGUAN_SA_ID));
-    if (jianguanProxy != nullptr) {
-        std::string snapshot;
-        if (jianguanProxy->GetSnapshot(snapshot) == SHUYUAN_OK) {
-            std::printf("[shuyuan-demo] snapshot: %s\n", snapshot.c_str());
-        }
-    } else {
-        std::printf("[shuyuan-demo] jianguan proxy null\n");
+    if (jianguanProxy == nullptr) {
+        std::printf("[shuyuan-demo] jianguan proxy null, abort\n");
+        return 1;
     }
+    std::string snapshot;
+    if (jianguanProxy->GetSnapshot(snapshot) != SHUYUAN_OK) {
+        std::printf("[shuyuan-demo] GetSnapshot failed, abort\n");
+        return 1;
+    }
+    std::printf("[shuyuan-demo] snapshot: %s\n", snapshot.c_str());
 
     // 2. 灵台：注册一个可被调度的 Agent。
     auto lingtaiProxy = iface_cast<ILingtaiService>(GetRemote(LINGTAI_SA_ID));
@@ -87,81 +102,98 @@ int main()
 
     // 4. 敬止：动作出口前授权校验，并写审计。
     auto jingzhiProxy = iface_cast<IJingzhiService>(GetRemote(JINGZHI_SA_ID));
+    if (jingzhiProxy == nullptr) {
+        std::printf("[shuyuan-demo] jingzhi proxy null, abort\n");
+        return 1;
+    }
     int32_t verdict = VERDICT_DENY;
     std::string reason;
-    if (jingzhiProxy != nullptr) {
-        if (jingzhiProxy->PreAuthorize(agentId, "allow:query:demo", verdict, reason) == SHUYUAN_OK) {
-            std::printf("[shuyuan-demo] authorize verdict=%d reason=%s\n", verdict, reason.c_str());
-            jingzhiProxy->Audit(agentId + " allow:query:demo verdict=" + std::to_string(verdict));
-        }
-    } else {
-        std::printf("[shuyuan-demo] jingzhi proxy null\n");
+    if (jingzhiProxy->PreAuthorize(agentId, "allow:query:demo", verdict, reason) != SHUYUAN_OK) {
+        std::printf("[shuyuan-demo] PreAuthorize failed, abort\n");
+        return 1;
+    }
+    std::printf("[shuyuan-demo] authorize verdict=%d reason=%s\n", verdict, reason.c_str());
+    if (verdict != VERDICT_ALLOW) {
+        std::printf("[shuyuan-demo] authorization not allowed, abort\n");
+        return 1;
+    }
+    if (jingzhiProxy->Audit(agentId + " allow:query:demo verdict=" + std::to_string(verdict)) != SHUYUAN_OK) {
+        std::printf("[shuyuan-demo] Audit failed, abort\n");
+        return 1;
     }
 
     // 5. 和鸣：仅在授权放行后下发协作规划。
-    std::string collabId;
-    sptr<IHemingService> hemingProxy;
-    if (verdict == VERDICT_ALLOW) {
-        hemingProxy = iface_cast<IHemingService>(GetRemote(HEMING_SA_ID));
-        if (hemingProxy != nullptr) {
-            if (hemingProxy->DispatchPlan(taskId, "step1,step2", collabId) == SHUYUAN_OK) {
-                std::printf("[shuyuan-demo] collab dispatched: %s\n", collabId.c_str());
-            }
-        } else {
-            std::printf("[shuyuan-demo] heming proxy null\n");
-        }
+    auto hemingProxy = iface_cast<IHemingService>(GetRemote(HEMING_SA_ID));
+    if (hemingProxy == nullptr) {
+        std::printf("[shuyuan-demo] heming proxy null, abort\n");
+        return 1;
     }
+    std::string collabId;
+    if (hemingProxy->DispatchPlan(taskId, "step1,step2", collabId) != SHUYUAN_OK ||
+        collabId.empty()) {
+        std::printf("[shuyuan-demo] DispatchPlan failed, abort\n");
+        return 1;
+    }
+    std::printf("[shuyuan-demo] collab dispatched: %s\n", collabId.c_str());
 
     // 6. 令终：挂接任务并收口，写入结果。
     auto lingzhongProxy = iface_cast<ILingzhongService>(GetRemote(LINGZHONG_SA_ID));
-    std::string finalState;
-    if (lingzhongProxy != nullptr) {
-        lingzhongProxy->AttachTask(taskId);
-        if (lingzhongProxy->FinishTask(taskId, "demo result", finalState) == SHUYUAN_OK) {
-            std::printf("[shuyuan-demo] task closed, final=%s\n", finalState.c_str());
-            std::string result;
-            if (lingzhongProxy->GetTaskResult(taskId, result) == SHUYUAN_OK) {
-                std::printf("[shuyuan-demo] task result=%s\n", result.c_str());
-            }
-        }
-    } else {
-        std::printf("[shuyuan-demo] lingzhong proxy null\n");
+    if (lingzhongProxy == nullptr) {
+        std::printf("[shuyuan-demo] lingzhong proxy null, abort\n");
+        return 1;
     }
+    if (lingzhongProxy->AttachTask(taskId) != SHUYUAN_OK) {
+        std::printf("[shuyuan-demo] AttachTask failed, abort\n");
+        return 1;
+    }
+    std::string finalState;
+    if (lingzhongProxy->FinishTask(taskId, "demo result", finalState) != SHUYUAN_OK ||
+        finalState != "done") {
+        std::printf("[shuyuan-demo] FinishTask failed, abort\n");
+        return 1;
+    }
+    std::printf("[shuyuan-demo] task closed, final=%s\n", finalState.c_str());
+
+    std::string result;
+    if (lingzhongProxy->GetTaskResult(taskId, result) != SHUYUAN_OK) {
+        std::printf("[shuyuan-demo] GetTaskResult failed, abort\n");
+        return 1;
+    }
+    std::printf("[shuyuan-demo] task result=%s\n", result.c_str());
 
     // 7. 回读和鸣协作状态与灵台任务状态，作为贯通验证终点。
-    if (hemingProxy != nullptr && !collabId.empty()) {
-        std::string collabStatus;
-        if (hemingProxy->GetCollabStatus(collabId, collabStatus) == SHUYUAN_OK) {
-            std::printf("[shuyuan-demo] collab %s status=%s\n", collabId.c_str(), collabStatus.c_str());
-        }
+    std::string collabStatus;
+    if (hemingProxy->GetCollabStatus(collabId, collabStatus) != SHUYUAN_OK ||
+        collabStatus != "dispatched") {
+        std::printf("[shuyuan-demo] collab status check failed, abort\n");
+        return 1;
     }
+    std::printf("[shuyuan-demo] collab %s status=%s\n", collabId.c_str(), collabStatus.c_str());
 
     std::string status;
-    if (lingtaiProxy->GetTaskStatus(taskId, status) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] task %s status=%s final=%s\n",
-            taskId.c_str(), status.c_str(), finalState.c_str());
+    if (lingtaiProxy->GetTaskStatus(taskId, status) != SHUYUAN_OK || status != "done") {
+        std::printf("[shuyuan-demo] task status check failed, abort\n");
+        return 1;
     }
+    std::printf("[shuyuan-demo] task %s status=%s final=%s\n",
+        taskId.c_str(), status.c_str(), finalState.c_str());
 
-    // 8. 就绪查询：各层 IsReady；灵台另取启动汇总状态。
+    // 8. 就绪查询：五层 IsReady 必须全部为真；灵台另取启动汇总状态。
     bool ready = false;
-    if (lingtaiProxy->IsReady(ready) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] lingtai ready=%d\n", ready);
+    if (!QueryReady("lingtai", lingtaiProxy, ready)) {
+        return 1;
     }
     std::string bootStatus;
-    if (lingtaiProxy->GetBootStatus(bootStatus) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] boot status: %s\n", bootStatus.c_str());
+    if (lingtaiProxy->GetBootStatus(bootStatus) != SHUYUAN_OK || bootStatus != "lingtai:ready") {
+        std::printf("[shuyuan-demo] boot status check failed, abort\n");
+        return 1;
     }
-    if (jianguanProxy != nullptr && jianguanProxy->IsReady(ready) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] jianguan ready=%d\n", ready);
-    }
-    if (jingzhiProxy != nullptr && jingzhiProxy->IsReady(ready) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] jingzhi ready=%d\n", ready);
-    }
-    if (hemingProxy != nullptr && hemingProxy->IsReady(ready) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] heming ready=%d\n", ready);
-    }
-    if (lingzhongProxy != nullptr && lingzhongProxy->IsReady(ready) == SHUYUAN_OK) {
-        std::printf("[shuyuan-demo] lingzhong ready=%d\n", ready);
+    std::printf("[shuyuan-demo] boot status: %s\n", bootStatus.c_str());
+    if (!QueryReady("jianguan", jianguanProxy, ready) ||
+        !QueryReady("jingzhi", jingzhiProxy, ready) ||
+        !QueryReady("heming", hemingProxy, ready) ||
+        !QueryReady("lingzhong", lingzhongProxy, ready)) {
+        return 1;
     }
 
     return 0;

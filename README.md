@@ -17,7 +17,7 @@
 | 核心工程对象 | 一个或多个自定义 SA，与 `samgr`、`installs` 同级，由 `init` 经 `sa_main` 拉起 |
 | 第一版边界 | SA 只做路由、注册、编排与治理；推理循环（ReAct 等）由独立的 Agent 运行时进程承载，不在 SA 内实现 |
 | 核心定义 | 目标是**可靠地组织智能**，不是让系统自身推理；智能成为底座能力，而非外挂应用（见 `08-设计基线-组织智能.md`） |
-| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 全量镜像中实际启动，五层 `Publish` 与跨 SA demo 均通过；真实 3A6000 移植、正式 `access_token` 服务与 `hidumper` 三验待后续 |
+| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；真实 3A6000 移植、SELinux 策略接线与 `hidumper` 三验仍待后续（见 `17-漏洞与Bug审计.md`） |
 
 **不做什么**：第一版不替代 OpenHarmony 原生 `AgentManagerService`（二者并行，原生服务面向通用应用接口，枢元 SA 作为底层专属调度中枢）；不追求完整发行版功能，按阶段三的裁剪清单收敛到最小必要组件集。
 
@@ -75,7 +75,9 @@
 | [`10-进树核对清单.md`](10-进树核对清单.md) | 阶段零上机逐项打勾清单：配置一致性、构建登记、IPC 序列化、属性、板级、观测判据 |
 | [`12-QEMU验证线.md`](12-QEMU验证线.md) | QEMU 最小闭环验证计划：启动、9901 注册、hidumper 与 IPC 三验 |
 | [`13-认证与合规清单.md`](13-认证与合规清单.md) | 已完成的开源合规项、外部兼容性认证、可选提交签名 |
-| [`14-QEMU五层SA验收记录.md`](14-QEMU五层SA验收记录.md) | x86_64 全量镜像实测：五层 SA 发布、跨 SA demo、冒烟脚本与边界 |
+| [`14-QEMU五层SA验收记录.md`](14-QEMU五层SA验收记录.md) | x86_64 与 LoongArch64 全量镜像实测：五层 SA 发布、跨 SA demo、严格冒烟脚本与边界 |
+| [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md) | LoongArch64 构建、QEMU/EFI 环境、移植补丁、盘序与 Rust std 哈希库问题、复现命令 |
+| [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) | 阶段一收口后的 P0/P1 缺陷：SELinux 未构建、授权边界、冒烟假通过、构建可复现性与资源上限 |
 
 ## 4.1 源码骨架
 
@@ -88,8 +90,10 @@ src/foundation/shuyuan/
 ├── lingzhong/         # 令终 9904 任务闭环
 ├── jingzhi/            # 敬止 9905 治理审批
 ├── init/              # 子系统级统一启动时序 cfg（载阳）
-├── sepolicy/          # SELinux 策略（五域 sadomain、sa_<层> 服务标签、9901–9905 数字映射）
-└── tools/shuyuan_demo_client/   # 跨 SA 串通测试客户端（可执行）
+├── sepolicy/          # SELinux 策略骨架（五域 sadomain、sa_<层> 服务标签、9901–9905 数字映射；当前产品未接线）
+└── tools/
+    ├── shuyuan_demo_client/   # 跨 SA 串通验收客户端（失败返回非 0）
+    └── shuyuan_status/        # 五层 SA 存在性 + IsReady 查询工具
 ```
 
 五个部件骨架均已落地（接口 / Stub / Proxy / Service + profile / init 三件套 + GN 登记），结构同构；接口速览见 `src/foundation/shuyuan/README.md`。串通客户端与调用链判据见 [`09-跨SA调用链与测试客户端.md`](09-跨SA调用链与测试客户端.md)。
@@ -101,7 +105,7 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 ## 5. 当前基线结论（来自前期可行性评估）
 
 - 架构原理成立：自定义 SA 是 OpenHarmony 体系内实现早启动、高权限全局服务的标准路径，无原理性障碍。
-- 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败；但该风险只在镜像启用 SELinux 时成立——QEMU 最小镜像 `build_selinux=false` 且无 `selinux_adapter`，首轮不构建策略，`hidumper` 失败时按 `12-QEMU验证线.md` 的四条路径排查，不查 SELinux。真机/二轮再先 `permissive` 跑通、补规则、切回 `enforcing`。
+- 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败；但该风险只在镜像启用 SELinux 时成立——QEMU 最小镜像 `build_selinux=false` 且无 `selinux_adapter`，首轮不构建策略，`hidumper` 失败时按 `12-QEMU验证线.md` 的四条路径排查，不查 SELinux。当前 `src/foundation/shuyuan/sepolicy` 仍是骨架，**尚未接入产品策略扫描路径**；真机二轮必须先让 `build_selinux=true` 且把策略放进实际构建目录，再 `permissive` 跑通、补规则、切 `enforcing`。详见 `17-漏洞与Bug审计.md` 第 1.1 节。
 - 第二风险是 **3A6000 BSP 完整度**：已核实龙架构主线移植提供 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；公开仓内**没有 `loongpc` 产品，也没有 3A6000 独立板级**，3A6000 走 `ls3a5000` 板级，外设驱动完备度需拉源码与实机核实（见 `07-阶段一自研手册.md` 第 2.1、8 节）。
 - 时间预估为工程经验估算（非官方数据），整体落地约 11–16 周，详见路线图文档。
 

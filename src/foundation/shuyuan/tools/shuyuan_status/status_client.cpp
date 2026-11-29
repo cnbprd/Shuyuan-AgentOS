@@ -54,7 +54,7 @@ void QueryLayer(int32_t saId, const char *name)
     auto ret = proxy->IsReady(ready);
     std::printf("[shuyuan-status] sa=%d name=%s present=1 ready=%d ret=%d\n",
         saId, name, ready ? 1 : 0, static_cast<int>(ret));
-    if (!ready) {
+    if (ret != SHUYUAN_OK || !ready) {
         g_allReady = false;
     }
 }

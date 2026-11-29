@@ -14,14 +14,16 @@
 | 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 骨架已落地 |
 | 敬止（治理） | `jingzhi/` | 9905 | `jingzhi_service` | `libjingzhi_service.z.so` | `u:r:jingzhi_service:s0` | 骨架已落地 |
 
+五层均已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 上实测发布并通过跨 SA 验收；SELinux 域/标签仍只在源码骨架中，尚未接入产品策略构建（见项目根目录 `17-漏洞与Bug审计.md`）。
+
 ## 各层接口速览
 
 | 部件 | IPC 方法 |
 | :--- | :--- |
-| 灵台 9901 | `RegisterAgent` / `UnregisterAgent` / `SubmitIntent` / `GetTaskStatus` / `IsReady` / `GetBootStatus` |
+| 灵台 9901 | `RegisterAgent` / `UnregisterAgent` / `SubmitIntent` / `GetTaskStatus` / `UpdateTaskStatus` / `IsReady` / `GetBootStatus` |
 | 监观 9902 | `GetSnapshot` / `IsReady` |
 | 和鸣 9903 | `DispatchPlan` / `GetCollabStatus` / `IsReady` |
-| 令终 9904 | `AttachTask` / `FinishTask` / `GetTaskFinalState` / `IsReady` |
+| 令终 9904 | `AttachTask` / `FinishTask` / `GetTaskFinalState` / `GetTaskResult` / `IsReady` |
 | 敬止 9905 | `PreAuthorize` / `Audit` / `IsReady` |
 
 ## 复制一个新部件的步骤
@@ -29,7 +31,7 @@
 1. 复制 `lingtai/` 整目录，改名为目标层拼音标识。
 2. 全局替换：进程名、库名、SA ID、命名空间类名、接口描述符字符串、HiLog 标签。
 3. 按 `interfaces/innerkits/include/` 中的接口草案重写业务方法（见项目根目录 `03-工程骨架规划.md` 第 4 节）。
-4. 同步修改 `sa_profile/<SAID>.xml` 的 `<name>`、`<process>`、`<libpath>`。
+4. 同步修改 `sa_profile/990X.json` 的 `process`、`systemability[].name`、`libpath`。
 5. 在产品配置 `subsystems` 中登记 `shuyuan` 子系统及本部件。
 
 ## 样板文件清单（以灵台为例）
