@@ -17,7 +17,7 @@
 | 核心工程对象 | 一个或多个自定义 SA，与 `samgr`、`installs` 同级，由 `init` 经 `sa_main` 拉起 |
 | 第一版边界 | SA 只做路由、注册、编排与治理；推理循环（ReAct 等）由独立的 Agent 运行时进程承载，不在 SA 内实现 |
 | 核心定义 | 目标是**可靠地组织智能**，不是让系统自身推理；智能成为底座能力，而非外挂应用（见 `08-设计基线-组织智能.md`） |
-| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；SELinux 已在 LoongArch64 QEMU 产品接线，permissive 下五层各自进入独立域并跑通全链路，enforcing 对照实验中策略可加载、五个 SA 全部注册（验证客户端待改原生二进制）；真实 3A6000 移植与 `hidumper` 三验仍待后续（见 `17-漏洞与Bug审计.md`） |
+| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；SELinux 已在 LoongArch64 QEMU 产品接线，permissive 下五层各自进入独立域并跑通全链路，enforcing 下策略可加载、五个 SA 全部注册、原生客户端查询与跨 SA 调用均返回 0；真实 3A6000 移植与 `hidumper` 三验仍待后续（见 `17-漏洞与Bug审计.md`） |
 
 **不做什么**：第一版不替代 OpenHarmony 原生 `AgentManagerService`（二者并行，原生服务面向通用应用接口，枢元 SA 作为底层专属调度中枢）；不追求完整发行版功能，按阶段三的裁剪清单收敛到最小必要组件集。
 
@@ -105,7 +105,7 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 ## 5. 当前基线结论（来自前期可行性评估）
 
 - 架构原理成立：自定义 SA 是 OpenHarmony 体系内实现早启动、高权限全局服务的标准路径，无原理性障碍。
-- 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败。LoongArch64 QEMU 产品已接线（`build_selinux=true` + `selinux_adapter`，策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`），permissive 下五层分别进入 `u:r:<层>_service:s0` 并跑通 5/5 与 demo。enforcing 已做对照实验：镜像补完 `security.selinux` 标签后，策略可加载、五个 SA 全部向 SAMgr 注册成功（`insert SA:9901`–`9905`）；但**严格冒烟仍只在 permissive 下成立**——基础策略禁止自定义域执行 `sh`、写 `/data`，验证客户端需改为原生二进制。详见 `17-漏洞与Bug审计.md` 第 6.7 节。
+- 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败。LoongArch64 QEMU 产品已接线（`build_selinux=true` + `selinux_adapter`，策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`），permissive 下五层分别进入 `u:r:<层>_service:s0` 并跑通 5/5 与 demo。enforcing 已闭环：镜像补完 `security.selinux` 标签后，策略可加载、五个 SA 全部注册，且原生客户端（`u:r:shuyuan_client:s0`）跑完五层查询与跨 SA 全链路，两个二进制均 `exit code : 0`；文本明细的日志文件（专用 `data_file` 标签）尚未做。详见 `17-漏洞与Bug审计.md` 第 6.7、6.8 节。
 - 第二风险是 **3A6000 BSP 完整度**：已核实龙架构主线移植提供 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；公开仓内**没有 `loongpc` 产品，也没有 3A6000 独立板级**，3A6000 走 `ls3a5000` 板级，外设驱动完备度需拉源码与实机核实（见 `07-阶段一自研手册.md` 第 2.1、8 节）。
 - 时间预估为工程经验估算（非官方数据），整体落地约 11–16 周，详见路线图文档。
 

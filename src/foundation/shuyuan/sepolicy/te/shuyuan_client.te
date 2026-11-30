@@ -1,0 +1,30 @@
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+# enforcing 下的验证客户端域：跑 shuyuan_status / shuyuan_demo_client 两个现成二进制。
+#
+# 为什么不是 shell 脚本 + 一般域：基础策略的 neverallow 明确禁止
+#   domain.te:282  domain sh_exec:file execute
+#   domain.te:258  domain data_file:file { write create setattr ... }
+#   sadomain.te:35 非 sadomain 对 samgr binder transfer
+# 所以验证客户端必须是原生二进制，并以 sadomain 身份走正常的 SAMgr 路径。
+# 证据：type.te `type sadomain`；domain.te `neverallow domain default_service:samgr_class *;`
+
+# 进程域（cfg 的 secon: u:r:shuyuan_client:s0）
+type shuyuan_client, sadomain, domain;
+
+# 两个客户端二进制专用的 entrypoint 标签（file_contexts 中登记）
+type shuyuan_client_exec, exec_attr, file_attr, system_file_attr;
+
+# init 以 secon 拉起
+allow init shuyuan_client:process { rlimitinh siginh transition };
+# init 在 ServiceStart 前会 stat/access 目标二进制，缺 getattr 会报 pathArgs invalid；
+# execve 由 init 发起，execute 权限检查落在 init 域，不是客户端域
+allow init shuyuan_client_exec:file { getattr open read execute };
+
+# entrypoint 与脚本读取
+allow shuyuan_client shuyuan_client_exec:file { entrypoint execute map read open getattr };
+
+# 向 samgr 查询 SA，并向五层域发起调用
+allow shuyuan_client samgr:binder { call transfer };
+allow shuyuan_client { sa_lingtai sa_jianguan sa_heming sa_lingzhong sa_jingzhi }:samgr_class { get };
+allow shuyuan_client { lingtai_service jianguan_service heming_service lingzhong_service jingzhi_service }:binder { call };

@@ -229,3 +229,24 @@ SAMGR: insert SA:9901_6   9902_3   9905_4   9904_5   9903_7
 
 enforcing 下的验收缺口：验证客户端跑不起来。基础策略 `neverallow` 禁止一般域执行 `sh_exec`、禁止写 `data_file`、禁止非 sadomain 对 `samgr` 做 `binder transfer`；改用 `secon: u:r:shell:s0` 也被拒（`failed to set secon ... error 22`）。所以 **`SMOKE OK` 目前只在 permissive 下成立**，enforcing 的严格验收要等原生二进制验证客户端。
 
+## 12. enforcing 闭环：原生客户端（2026-12-01）
+
+接着第 11 节，把验证方式从“shell 脚本”换成仓库里已有的两个原生二进制：`shuyuan_status`（五层 `IsReady`，全就绪返回 0）、`shuyuan_demo_client`（跨 SA 全链路，成功返回 0）。退出码由 `init` 写进内核日志，不依赖 shell 重定向。
+
+新增：`sepolicy/te/shuyuan_client.te`（`sadomain` 客户端域 + `shuyuan_client_exec` 类型）、`sepolicy/file_contexts`（两个二进制 → `shuyuan_client_exec`）、`scripts/loongarch/shuyuan_native.cfg`（挂在 `bootevent.samgr.ready` 上，`sleep 8` 后拉起）。
+
+```text
+SAMGR: insert SA:9901_7 … 9905_3
+ServiceExec shuyuan_status_native  → exit with code : 0
+ServiceExec shuyuan_demo_native    → exit with code : 0
+```
+
+证据 `/root/oh/out/loong-smoke.8PWt49/qemu.log`。`shuyuan_status` 仅在 5/5 就绪时返回 0，`shuyuan_demo_client` 仅在全链路成功时返回 0，因此这两个 0 合起来说明：**`u:r:shuyuan_client:s0` 在 enforcing 下完成了五层查询与跨 SA 调用**。
+
+三个必须记住的约束（都是踩出来的）：
+
+- `init` 拉起前要 `getattr` 目标二进制（缺则 `pathArgs invalid`），`execve` 的 `execute` 也记在 `init` 域（缺则 `execv 0 13`）。两条都要在策略里给 `init` 开。
+- 一般域不能把 `system_bin_file` 当 entrypoint，执行类文件必须有自己的 `*_exec` 标签 + `file_contexts` 登记。
+- 通用域不能执行 `sh`、不能写 `data_file`，所以验证客户端只能是原生二进制；想保留文本明细，得再补专用 `data_file` 类型与 `type_transition`（尚未做）。
+
+

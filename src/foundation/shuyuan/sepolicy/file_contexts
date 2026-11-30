@@ -1,0 +1,7 @@
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+# 枢元侧 file_contexts：给验证客户端二进制打专用 entrypoint 标签。
+# 一般域不能把 system_bin_file 当 entrypoint，执行类文件必须有各自的 *_exec 标签。
+
+/system/bin/shuyuan_status        u:object_r:shuyuan_client_exec:s0
+/system/bin/shuyuan_demo_client   u:object_r:shuyuan_client_exec:s0

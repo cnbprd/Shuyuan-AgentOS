@@ -243,3 +243,34 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 
 结论：**P0-1 从“已接线（permissive）”推进到“策略在 enforcing 下可加载、五层可注册”，但严格冒烟与 `SMOKE OK` 仍只在 permissive 下成立**，enforcing 的验收还得等原生验证客户端。实验镜像与脚本留在 WSL：`/root/sel_lab/`（`packages/phone/images/` 为整组 enforcing 镜像），冒烟脚本新增 `SKIP_INJECT=1` 用于“镜像已预置验证脚本、不要再临时注入”的场景。
 
+### 6.8 enforcing 闭环：原生客户端跑通（2026-12-01）
+
+6.7 留下的最后一块拼图是“谁来验证”。shell 脚本被 `neverallow` 否决后，改用仓库里**已有的两个原生二进制**：`shuyuan_status`（五层 `IsReady` 查询，全就绪返回 0）与 `shuyuan_demo_client`（跨 SA 全链路，成功返回 0）。退出码本身由 `init` 打进内核日志，不需要 shell 重定向、也不需要写 `/data`。
+
+新增策略（`te/shuyuan_client.te` + `sepolicy/file_contexts`）：
+
+- `type shuyuan_client, sadomain, domain;` —— 以 sadomain 身份走正常 SAMgr 路径，避开 `sadomain.te:35` 对非 sadomain 的 `binder transfer` 禁令。
+- `type shuyuan_client_exec, exec_attr, file_attr, system_file_attr;` —— 两个二进制登记 `u:object_r:shuyuan_client_exec:s0`，因为一般域不能把 `system_bin_file` 当 entrypoint。
+- `allow init shuyuan_client_exec:file { getattr open read execute };` —— 这一条是三轮迭代踩出来的，见下。
+
+三轮失败各暴露一个真实约束：
+
+1. **`getattr` 缺失** → `init` 报 `ServiceStart pathArgs invalid`。`init` 在拉起前会 stat/access 目标文件，权限检查落在 `init` 域上。
+2. **`execute` 缺失** → `failed to execv 0 13`（EACCES）。`execve` 由 `init` 发起，`execute` 同样算在 `init` 域，不是客户端域。
+3. **时序** → 客户端 26s 就启动、五层 31s 才注册完，`shuyuan_status` 返回 1。用 `jobs` 挂在 `bootevent.samgr.ready=true` 上、`sleep 8` 后再 `start` 解决；cfg 见 `scripts/loongarch/shuyuan_native.cfg`。
+
+**结果（enforcing，证据 `/root/oh/out/loong-smoke.8PWt49/qemu.log`）：**
+
+```text
+SAMGR: insert SA:9901_7 … 9905_3（五层全部注册）
+ServiceExec shuyuan_status_native   → Child process … exit with code : 0
+ServiceExec shuyuan_demo_native     → Child process … exit with code : 0
+```
+
+`shuyuan_status` 只在 5/5 就绪时返回 0，`shuyuan_demo_client` 只在授权、派发、收口全链路成功时返回 0。两个 0 合起来即：**受控域 `u:r:shuyuan_client:s0` 在 enforcing 下完成了五层查询与跨 SA 全链路调用**。该轮共有 26 条 avc，客户端侧只有 `/dev/socket` `search`、`persist_param` 读、`/dev/console` 读写三类噪声，均不影响退出码。
+
+顺带把 6.7 的存疑点收口了：`qLcsld` 那轮整份日志里 `SAMGR:` 行数为 0（不是只有 `insert SA` 缺失），五层进程都在且未被回收；此后四轮 enforcing 都稳定出现 `insert SA:9901`–`9905`。判定为**SAMGR 打点通道问题，不是注册失败**。
+
+仍未做：客户端**写文件**形态（专用 `data_file` 标签 + `type_transition`）。当前退出码已能承载同等信息，文件日志留到需要保留明细时再补；客户端的 `/dev/socket`、`persist_param` 两条噪声 allow 也留待下一轮。
+
+

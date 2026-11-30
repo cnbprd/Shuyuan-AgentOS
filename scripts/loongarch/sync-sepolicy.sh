@@ -4,8 +4,9 @@
 #
 # 把仓库内的五层 SELinux 策略同步进 OpenHarmony 源码树的策略扫描路径。
 # 目标契约：base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/
-#   system/*.te         五层域与服务标签
+#   system/*.te         五层域与服务标签（含 shuyuan_client 验证客户端域）
 #   public/service_contexts  SA ID -> 标签映射
+#   public/file_contexts     客户端二进制 -> *_exec 标签
 #
 # 用法：bash sync-sepolicy.sh <OHOS_ROOT>
 # 默认 OHOS_ROOT=/root/oh
@@ -32,6 +33,9 @@ for f in "$SRC"/te/*.te; do
   cp -f "$f" "$DST/system/$(basename "$f")"
 done
 cp -f "$SRC/service_contexts" "$DST/public/service_contexts"
+if [ -f "$SRC/file_contexts" ]; then
+  cp -f "$SRC/file_contexts" "$DST/public/file_contexts"
+fi
 
 echo "synced to $DST"
 find "$DST" -type f | sort

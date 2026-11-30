@@ -12,6 +12,7 @@
 - 新增 `scripts/loongarch/sync-sepolicy.sh`：把五层策略从仓库同步到 `ohos_product/shuyuan/` 扫描路径，替代手工复制。
 - enforcing 对照实验（`17` 文档 6.7 / `14` 文档 11）：用 `rdump` + `e2fsdroid` 给 `system.img`、`vendor.img` 补 `security.selinux` 标签后切 enforcing，策略可加载、SAMgr 收到 `insert SA:9901`–`9905` 五条注册；同时确认基础策略禁止自定义域执行 `sh`、写 `/data`，验证客户端须改原生二进制，严格冒烟仍只在 permissive 下成立。
 - `scripts/qemu-smoke-test-loongarch.sh` 新增 `SKIP_INJECT=1`：镜像已预置验证脚本时跳过临时注入（enforcing 等不允许改镜像的场景）。
+- enforcing 闭环：新增 `shuyuan_client` 客户端域（`sadomain`）与 `shuyuan_client_exec` 类型、`sepolicy/file_contexts`（两个客户端二进制登记）、`scripts/loongarch/shuyuan_native.cfg`（`bootevent.samgr.ready` + `sleep 8` 拉起）。enforcing 下 `shuyuan_status_native`、`shuyuan_demo_native` 均 `exit code : 0`（证据 `loong-smoke.8PWt49`）。
 - SELinux 接线完成：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，五层策略以 permissive 编译进 `policy.31`；启动后五层各自进入 `u:r:<层>_service:s0`，5/5 与跨 SA demo 全部通过（证据 `loong-smoke.hxOMpH`）。enforcing 未验证，前置条件见审计文档 6.6。
 
 ### 新增
