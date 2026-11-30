@@ -269,6 +269,8 @@ ServiceExec shuyuan_demo_native     → Child process … exit with code : 0
 
 `shuyuan_status` 只在 5/5 就绪时返回 0，`shuyuan_demo_client` 只在授权、派发、收口全链路成功时返回 0。两个 0 合起来即：**受控域 `u:r:shuyuan_client:s0` 在 enforcing 下完成了五层查询与跨 SA 全链路调用**。该轮共有 26 条 avc，客户端侧只有 `/dev/socket` `search`、`persist_param` 读、`/dev/console` 读写三类噪声，均不影响退出码。
 
+**可重复性：连续两轮成立。** 第二轮（证据 `/root/oh/out/loong-smoke.HNWrHc/qemu.log`）整体启动慢了近 4 倍——五层 `insert SA` 落在 109–112s，客户端 115s 才被拉起——但两个客户端同样 `exit code : 0`。这说明用 `bootevent.samgr.ready` + `sleep 8` 的事件驱动时序对 TCG 抖动是稳的，不需要按固定秒数卡点。
+
 顺带把 6.7 的存疑点收口了：`qLcsld` 那轮整份日志里 `SAMGR:` 行数为 0（不是只有 `insert SA` 缺失），五层进程都在且未被回收；此后四轮 enforcing 都稳定出现 `insert SA:9901`–`9905`。判定为**SAMGR 打点通道问题，不是注册失败**。
 
 仍未做：客户端**写文件**形态（专用 `data_file` 标签 + `type_transition`）。当前退出码已能承载同等信息，文件日志留到需要保留明细时再补；客户端的 `/dev/socket`、`persist_param` 两条噪声 allow 也留待下一轮。
