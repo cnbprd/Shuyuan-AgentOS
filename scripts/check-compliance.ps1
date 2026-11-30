@@ -62,6 +62,19 @@ foreach ($f in $conflictFiles) {
     if ($m) { Fail "CONFLICT MARKERS: $($f.FullName)" }
 }
 
+# 命名门禁：产品资产不得沿用微软的磁贴商标术语（规则见 18-磁贴交互设计边界.md）
+$trademarkBad = 0
+$trademarkFiles = Get-ChildItem -LiteralPath 'src', 'scripts' -Recurse -File |
+    Where-Object { $_.Extension.ToLower() -ne '.md' }
+foreach ($f in $trademarkFiles) {
+    $hits = Select-String -LiteralPath $f.FullName -Pattern 'Live\s?Tiles?|Metro\s+UI' -ErrorAction SilentlyContinue
+    foreach ($h in $hits) {
+        Fail "TRADEMARK TERM: $($f.FullName):$($h.LineNumber)"
+        $trademarkBad++
+    }
+}
+Write-Host "TRADEMARK: $trademarkBad hit(s)"
+
 if ($fail) {
     Write-Host 'COMPLIANCE FAILED'
     exit 1

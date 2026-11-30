@@ -58,6 +58,16 @@ if grep -RInE '^(<<<<<<<|>>>>>>>)' src scripts .github README.md CONTRIBUTING.md
     fail=1
 fi
 
+# 命名门禁：产品资产不得沿用微软的磁贴商标术语（规则见 18-磁贴交互设计边界.md）
+trademark_hits=$(grep -RInE 'Live[[:space:]]?Tiles?|Metro[[:space:]]+UI' src scripts --exclude='*.md' 2>/dev/null || true)
+trademark_bad=0
+if [ -n "$trademark_hits" ]; then
+    echo "$trademark_hits" | while IFS= read -r line; do echo "TRADEMARK TERM: $line"; done
+    trademark_bad=$(echo "$trademark_hits" | wc -l)
+    fail=1
+fi
+echo "TRADEMARK: $trademark_bad hit(s)"
+
 if [ "$fail" -ne 0 ]; then
     echo "COMPLIANCE FAILED"
     exit 1
