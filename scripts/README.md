@@ -90,4 +90,16 @@ wsl --import Ubuntu-22.04 "F:\ShuyuanAgent OS\wsl\Ubuntu-22.04" "F:\ShuyuanAgent
 ## 红线提醒
 
 - 本阶段只做环境与编译链路，**不在脚本内加入任何模型调用、Prompt 拼接或推理逻辑**。
-- SELinux 仅在启用策略的镜像上调试（真机/二轮）；QEMU 最小镜像 `build_selinux=false` 且无 `selinux_adapter`，首轮不查 `avc`，排查按 `12-QEMU验证线.md` 四条路径走。
+- QEMU 最小镜像默认没有策略；五层策略的落位与启用见 `scripts/loongarch/sync-sepolicy.sh` 与 `17-漏洞与Bug审计.md` 第 6 节。permissive 阶段先收 `avc`，不要直接切 enforcing。
+
+## SELinux 策略落位
+
+`scripts/loongarch/sync-sepolicy.sh [OHOS_ROOT]` 把仓库内 `src/foundation/shuyuan/sepolicy` 的五层 `.te` 与 `service_contexts` 复制到源码树的策略扫描路径：
+
+```
+base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/
+├── system/*.te              # 五个域与服务标签
+└── public/service_contexts   # 9901–9905 标签映射
+```
+
+策略只有在 `sepolicy/base`、`sepolicy/ohos_policy`、`ohos_product` 这三类目录下才会被 `scripts/build_policy_api.py` 收集；`ohos_product` 始终参与扫描，因此 QEMU 产品不需要额外配置策略路径，只需要 `build_selinux: true` 与 `security` 子系统里的 `selinux_adapter` 组件。

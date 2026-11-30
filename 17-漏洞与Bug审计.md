@@ -169,7 +169,7 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 
 | 缺陷 | 状态 | 说明 |
 | :--- | :--- | :--- |
-| P0-1 SELinux 未进入产品构建 | **未修** | 只在文档层标注，未改产品配置 |
+| P0-1 SELinux 未进入产品构建 | **接线中** | 策略已编译进 `policy.31`；产品配置已改；permissive 全量构建进行中，未做启动验证 |
 | P0-2 敬止授权非强制边界 | **未修** | 仍靠调用方自填 `allow:` 前缀 |
 | P0-3 冒烟假通过 | 已修 | 严格判定随 `7426cc6` 入库并两次跑通 |
 | P1 移植补丁不可复现 | **部分** | 8 个文件的指纹已入库，补丁体本身无法生成（见 6.3） |
@@ -192,4 +192,17 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 
 ### 6.4 接线的最小工作集
 
-产品配置两处 + 策略落位到 `ohos_policy/shuyuan/<component>/system/` + 五层 `file_contexts` + 一次策略编译（分钟级，可快速迭代）→ 一次全量构建（约 4.5 小时）→ 启动后复核 `getenforce`、五层 `secon`、`summary=5/5 ready`。策略编译不是主要成本，全量构建才是。
+产品配置两处 + 策略落位到 `ohos_product/shuyuan/<component>/system/` + 五层 `file_contexts` + 一次策略编译（分钟级，可快速迭代）→ 一次全量构建（约 4.5 小时）→ 启动后复核 `getenforce`、五层 `secon`、`summary=5/5 ready`。策略编译不是主要成本，全量构建才是。
+
+### 6.5 接线执行记录（2026-12-01）
+
+已完成：
+
+1. **策略落位**：`scripts/loongarch/sync-sepolicy.sh` 把五层 `.te` 与 `service_contexts` 复制到 `base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/{system,public}/`。
+2. **产品开关**：`vendor/ohemu/qemu_loongarch64_linux_min/config.json` 增加 `"build_selinux": true`，`security` 子系统补 `selinux_adapter`（保留 `huks`、`access_token`），备份为 `config.json.before-selinux`。
+3. **策略编译通过**：`./build.sh ... --build-target base/security/selinux_adapter:build_policy --gn-args selinux_adapter_enforce=false`，107 步 / ninja 52.84s，产出 `out/qemu-loongarch64-linux/obj/base/security/selinux_adapter/policy.31`（477,590 字节，2026-12-01 00:17）。二进制内可检出全部 10 个类型：`lingtai_service`、`sa_lingtai`、`jianguan_service`、`sa_jianguan`、`heming_service`、`sa_heming`、`lingzhong_service`、`sa_lingzhong`、`jingzhi_service`、`sa_jingzhi`。
+4. **镜像备份**：`/root/images_before_selinux/`（97 MB，含 `system.img`、`vendor.img`、`userdata.img`、`updater.img`、`ramdisk.img`、`vmlinuz.efi`），实验失败可直接回退。
+5. **全量 permissive 构建已启动**：日志 `/root/build_loong_selinux1.log`，参数带 `selinux_adapter_enforce=false`（装入 `config.permissive`）。
+
+尚未验证：镜像启动后 `getenforce` 是否为 `Permissive`、五层是否仍 5/5 ready、`secon` 域是否正确、`avc` 是否能收集。**在完成启动验证之前，P0-1 只能算“接线中”，不能算已修。**
+
