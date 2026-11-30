@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+#
 # 把仓库内的五层 SELinux 策略同步进 OpenHarmony 源码树的策略扫描路径。
 # 目标契约：base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/
 #   system/*.te         五层域与服务标签

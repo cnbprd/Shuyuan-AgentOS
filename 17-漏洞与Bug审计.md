@@ -205,4 +205,3 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 5. **全量 permissive 构建已启动**：日志 `/root/build_loong_selinux1.log`，参数带 `selinux_adapter_enforce=false`（装入 `config.permissive`）。
 
 尚未验证：镜像启动后 `getenforce` 是否为 `Permissive`、五层是否仍 5/5 ready、`secon` 域是否正确、`avc` 是否能收集。**在完成启动验证之前，P0-1 只能算“接线中”，不能算已修。**
-
