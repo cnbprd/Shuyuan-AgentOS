@@ -218,4 +218,4 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 2. **客户端没有任何授权**。原 `.te` 里给 `sh` 域的 10 条 `allow sh <sa|service>` 已删除——它们不在 `sh.baseline` 白名单里，`selinux_check` 直接让构建失败；且给 `sh` 开口子本身就不该是最终方案。enforcing 下 `shuyuan_status`/`shuyuan_demo_client` 会被拒，需要给客户端单独建域（`shuyuan_client`），并在 `shuyuan_verify.cfg` 里补 `secon`。
 3. **`shuyuan_verify` 没有 `secon`**。`init` 明确报 `No secon item in shuyuan_verify`、`limit_domain will be blocked`；permissive 下无害，enforcing 下它连 `sleep` 之后的第一次写盘都可能被拦。
 
-另有两个观测噪声，不影响判定但需要记：`Failed to load ignore cfg!` 在启动期刷屏（策略里没有 `ignore_cfg`），以及启用策略后 SA 的 stdout 不再进内核日志——冒烟脚本因此改为“`Publish` 行缺失时以 SAMgr 查询 `present=1` 为准”，并把默认启动超时从 75s 提到 150s（实测策略加载 + `restorecon /data` 让启动慢了约 40s）。
+另有两个观测噪声，不影响判定但需要记：`Failed to load ignore cfg!` 在启动期刷屏（策略里没有 `ignore_cfg`），以及启用策略后 SA 的 stdout 不再进内核日志——冒烟脚本因此改为“`Publish` 行缺失时以 SAMgr 查询 `present=1` 为准”。启动也随之变慢：五层服务启动点从无策略时的 11.8s 推迟到 24.6s（约 +12s），加上验证脚本自身 `sleep 25`，默认超时从 75s 提到 150s。此前 75s 那一轮甚至卡在 EFI 阶段没出内核日志，属于 TCG 下的偶发，不是策略问题。

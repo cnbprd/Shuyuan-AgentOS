@@ -48,7 +48,7 @@ LoongArch64 冒烟走独立入口：
 pwsh -File scripts/qemu-smoke-test-loongarch.ps1
 ```
 
-脚本会复制镜像、注入一次性的 `shuyuan_verify` 服务与 `shuyuan_verify.sh`，按正确盘序 `updater → system → vendor → userdata` 启动，并从 `userdata` 镜像读回 `shuyuan_status.log`、`shuyuan_demo.log` 与 `shuyuan_selinux.log`。判定不只查 `final=done`，还要求每层 `ret=0`、`status_rc=0`、`demo_rc=0`、授权 `verdict=0`、协作派发与任务收口状态一致；启用 SELinux 后 `Publish` 行可能不进内核日志，此时以 SAMgr 查询 `present=1` 为准。默认超时 150s（策略加载与 `restorecon /data` 会让启动慢约 40s）。要求 QEMU 8.1+（`qemu-system-loongarch64`）与 `/usr/share/edk2/loongarch64/QEMU_EFI.fd`。详细移植记录见 [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md)，缺陷清单见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md)。
+脚本会复制镜像、注入一次性的 `shuyuan_verify` 服务与 `shuyuan_verify.sh`，按正确盘序 `updater → system → vendor → userdata` 启动，并从 `userdata` 镜像读回 `shuyuan_status.log`、`shuyuan_demo.log` 与 `shuyuan_selinux.log`。判定不只查 `final=done`，还要求每层 `ret=0`、`status_rc=0`、`demo_rc=0`、授权 `verdict=0`、协作派发与任务收口状态一致；启用 SELinux 后 `Publish` 行可能不进内核日志，此时以 SAMgr 查询 `present=1` 为准。默认超时 150s（启用策略后服务启动点从 11.8s 推迟到 24.6s，验证脚本自身还要 `sleep 25`）。要求 QEMU 8.1+（`qemu-system-loongarch64`）与 `/usr/share/edk2/loongarch64/QEMU_EFI.fd`。详细移植记录见 [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md)，缺陷清单见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md)。
 
 ## 构建环境位置
 

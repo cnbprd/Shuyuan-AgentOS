@@ -201,6 +201,6 @@ jingzhi_service     pid=127  u:r:jingzhi_service:s0
 
 三个必须记住的差异：
 
-- 启动变慢约 40s（策略加载 + `restorecon /data`），默认超时从 75s 提到 150s。
+- 启动变慢：服务启动点从无策略时的 11.8s 推迟到 24.6s（约 +12s，策略加载 + `restorecon /data`）；验证脚本本身还要 `sleep 25`，默认超时因此从 75s 提到 150s 留余量。
 - 启用策略后 SA 的 stdout 不再进内核日志，`Publish SA:xxxx result:0` 常常缺失；判定改为“缺失时以 SAMgr 查询 `present=1 ready=1 ret=0` 为准”。
 - 系统文件仍是 `unlabeled`（镜像构建期没做 SELinux xattr 标记），**enforcing 下会在 `sa_main` 的 entrypoint 就被拦**。切 enforcing 的前置条件见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) 第 6.6 节。
