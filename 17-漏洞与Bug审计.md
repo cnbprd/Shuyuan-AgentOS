@@ -146,7 +146,7 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 
 1. **阶段三前必须做**：给产品加 `selinux_adapter`、`build_selinux=true`，把 `foundation/shuyuan/sepolicy` 放进实际策略扫描路径；先 permissive 起，再收集 avc。否则不要切 enforcing。
 2. **阶段二前必须做**：确定 caller 身份/令牌模型；至少让 `DispatchPlan`、`UpdateTaskStatus`、`FinishTask` 校验调用方与任务归属；否则真机上的“授权”仍是装饰。
-3. **阶段二并行做**：把 WSL 里的移植修改导出成 patch 集，补 `libtest-hash` 或去掉硬编码哈希；在干净源码树上重跑一次构建。
+3. **阶段二并行做**：把 WSL 里的移植修改导出成 patch 集，补 `libtest-hash` 或去掉硬编码哈希；在干净源码树上重跑一次构建。注：当前工作树无 per-component git，patch 体无法生成，只能以文件指纹校验，详见 6.3。
 4. **低风险先做**：给五层库补 `shlib_type="sa"`；把 `start-mode: condition` 改成与启动方式一致的语义；清掉构建告警。
 5. **验收工具再加固**：QEMU 冒烟改为轮询就绪 + `e2fsck`/journal replay 后再读日志；增加授权拒绝、派发失败、灵台通知失败的负向用例。
 
@@ -162,3 +162,34 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 - `scripts/README.md`、`16-LoongArch64移植记录.md`：同步说明。
 
 复跑证据：`/root/oh/out/loong-smoke.nK1wjt`、`/root/oh/out/loong-smoke.IfZjxf`（严格冒烟两次全部 OK）。
+
+## 6. 修复进展与接线前置核对（2026-11-30）
+
+### 6.1 当前状态
+
+| 缺陷 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| P0-1 SELinux 未进入产品构建 | **未修** | 只在文档层标注，未改产品配置 |
+| P0-2 敬止授权非强制边界 | **未修** | 仍靠调用方自填 `allow:` 前缀 |
+| P0-3 冒烟假通过 | 已修 | 严格判定随 `7426cc6` 入库并两次跑通 |
+| P1 移植补丁不可复现 | **部分** | 8 个文件的指纹已入库，补丁体本身无法生成（见 6.3） |
+| P1 五层库缺 `shlib_type="sa"` 等构建告警 | 未修 | 低风险，未动 |
+
+### 6.2 SELinux 接线：已核实的前置条件
+
+1. **策略扫描根只有两处**：`base/security/selinux_adapter/sepolicy/base` 与 `.../sepolicy/ohos_policy`，`scripts/build_policy_api.py:302` 和 `scripts/build_contexts.py:312` 都只认这两个路径并递归收集（当前树内 1310 个 `.te`）。仓库里的 `src/foundation/shuyuan/sepolicy` 不在其中，**原地保留永远不会被编译**；要落到 `ohos_policy/shuyuan/<component>/system/` 这种层级。
+2. **产品开关是两处，缺一不生效**：`vendor/ohemu/qemu_loongarch64_linux_min/config.json` 顶层没有 `build_selinux` 字段，`security` 子系统只有 `huks`、`access_token`；`vendor/loongson/ls3a5000/config.json` 有 `build_selinux=false`、`build_seccomp=false`。只加组件不加 `build_selinux`，或反之，都不会产出策略。
+3. **有一个干净注入点**：`selinux.gni` 暴露 `selinux_adapter_special_build_selinux_gni_path`，可在不改基础组件树的前提下追加策略目录，比把五层策略拷进 `base/security` 更可取。
+4. **类型可达性抽查通过**：五层 `.te` 引用的 `sadomain`、`sa_service_attr`（`sepolicy/base/public/attributes`）、`samgr`（`base/public/type.te`）、`samain_exec`（`ohos_policy/distributedschedule/safwk/public/sa_main.te`）、`sh`（`base/public/type.te:80`）都存在；`service_contexts` 的 `9901 u:object_r:sa_lingtai:s0` 格式与 `base/public/service_contexts` 一致。这只是可编译的必要条件，**没有做过策略编译验证**。
+5. **缺 `file_contexts`**：五层只有 `service_contexts`。`sa_main` 二进制走 `samain_exec`，但五层的 `.so`、`/system/bin/shuyuan_status`、`shuyuan_demo_client` 都没有标签，会落到 default 标签；enforcing 下会被 `neverallow domain default_service:samgr_class *`（`base/public/domain.te:179`）一类规则挡掉。
+6. **测试服务没有 `secon`**：`scripts/loongarch/shuyuan_verify.cfg` 未指定域，enforcing 下会被拦，只能在 permissive 阶段使用。
+
+### 6.3 为什么“导出 patch 集”做不成
+
+`/root/oh` 有 `.repo`（442 个工程），但本阶段改动的 8 个文件所属组件（`build/rust`、`third_party/musl`、`kernel/linux/linux-5.10`、`foundation/communication/dsoftbus`、`third_party/rust/crates/libc`）目录里都没有 `.git`，不在 git 管辖内。没有上游基线，就没有可信的 `git diff`；硬写“补丁”只能是整文件覆盖，而三个内核文件是 GPL-2.0，整份放进 Apache-2.0 仓库会造成许可证混装。
+
+因此当前可行的复现保证是：8 个文件的 SHA-256 指纹已写入 `16-LoongArch64移植记录.md` 第 6 节，复现后逐一对齐即可判定是否与验收基线一致。
+
+### 6.4 接线的最小工作集
+
+产品配置两处 + 策略落位到 `ohos_policy/shuyuan/<component>/system/` + 五层 `file_contexts` + 一次策略编译（分钟级，可快速迭代）→ 一次全量构建（约 4.5 小时）→ 启动后复核 `getenforce`、五层 `secon`、`summary=5/5 ready`。策略编译不是主要成本，全量构建才是。

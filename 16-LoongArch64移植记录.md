@@ -139,6 +139,27 @@ bash scripts/qemu-smoke-test-loongarch.sh
 - init 的 `once` 字段只接受数字；写 `true` 会报 `Service error ... is null or is not a number once` 并放弃加载整个 cfg。正确写法是 `"once": 1`。
 - init 的单个 `path` 参数有长度上限；把整条 `sh -c "sleep; status; echo rc; demo; echo rc"` 塞进 cfg 会被截断并报 `Failed to get path`。验证命令必须落到 `/system/bin/shuyuan_verify.sh`，cfg 只传脚本路径。
 
-## 6. 下一步
+## 6. 复现校验清单
+
+`/root/oh` 虽然带 `.repo` 元数据（442 个工程），但本阶段改过的 8 个文件所属组件都不在 git 管辖内：`build/rust`、`third_party/musl`、`kernel/linux/linux-5.10`、`foundation/communication/dsoftbus`、`third_party/rust/crates/libc` 目录里都没有 `.git`。这意味着**无法用 `git diff` 生成对上游的补丁**，任何“补丁集”都只能是整文件覆盖，或者按第 3 节的文字描述重放。
+
+下表是阶段一实测通过时的文件指纹，复现时用它判断结果是否与验收基线一致：
+
+| 文件 | SHA-256 | 改动性质 |
+| :--- | :--- | :--- |
+| `build/rust/BUILD.gn` | `b69008a72f8f2dfc2a569213eb6af4752e0a69c198de55f886527a384303c7d4` | 新增 `libstd-hash` 预编译目标并在 LoongArch 下加入 `deps` |
+| `third_party/musl/src/ldso/loongarch64/linux/dlvsym.s` | `afa37faafc49990dff08d06f0ae92c698cf76187927434e7064fa0cd4f55a141` | 改回 LoongArch 尾调用，替换误入的 x86 汇编 |
+| `third_party/rust/crates/libc/src/unix/linux_like/linux/musl/mod.rs` | `f3bf9f74d134a5270add0732ab916b3c3630ad90b69caa555245b8fe4da24cd0` | b64 目标列表加入 `loongarch64` |
+| `third_party/rust/crates/libc/src/unix/linux_like/linux/musl/b64/mod.rs` | `45cf63a0988d0cb293a79b2f740105b1f0dbc2b9e1526fcd81ab66e8d789b5bd` | b64 内接入 `loongarch64` 模块 |
+| `foundation/communication/dsoftbus/adapter/common/include/softbus_adapter_cpu.h` | `87b9b735e6e65b79c0dad7f2092b25b46c47797a237c69e1da84eb9236400ff3` | `DMB()` 增加 `__loongarch__` 分支（`dbar 0`） |
+| `kernel/linux/linux-5.10/mm/khugepaged.c` | `d664f44d3a5e2797d98feac5ff16d1915d3ad204c0053e61019f5ef7ddb1f985` | `anon_vma` 分支改为解锁后 `continue` |
+| `kernel/linux/linux-5.10/drivers/staging/hisysevent/hiview_hisysevent.c` | `d8dcc2c6fc6ae0cceb110450c0464d76f15917cdb1f9849cfaea8f362460a398` | `CONFIG_LOONGARCH` 下改用 `iov_iter_kvec()`，绕开 `set_fs` |
+| `kernel/linux/linux-5.10/drivers/accesstokenid/access_tokenid.c` | `4979831ee0f072aab2582c8af37d0139187ec5878d31d9a2355572038f2f5158` | 空参数列表改 `(void)`，过 `-Werror=strict-prototypes` |
+
+除文件改动外，还有三处**非文件形态**的环境动作必须同步：Rust 工具链 `current` 指向 `current-20240813`、为 LoongArch `libstd`/`libtest` 建 `.dylib.so` 别名、QEMU 8.1.5 与 `QEMU_EFI.fd` 的安装位置（见第 2 节）。
+
+内核三个文件是 GPL-2.0，不适合整份放进本仓库（Apache-2.0）；阶段二若在 3A6000 构建机上重做，建议按第 3 节的描述就地修改，再用上表哈希确认一致。
+
+## 7. 下一步
 
 阶段一的功能验证通过，但还不是可复现、可安全上真机的基线。进入阶段二前，至少要处理 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) 中的 P0/P1 项：SELinux 策略实际接线、调用方身份/任务归属校验、移植补丁与工具链的可复现封装。3A6000 真机镜像、`hdc` 连接、真机五层闭环与性能基线仍按原顺序推进，不提前跳到阶段三/四。

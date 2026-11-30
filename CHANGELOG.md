@@ -7,6 +7,8 @@
 ### 变更
 
 - 工程命名空间统一为 `shuyuan`：源码目录、C++ 命名空间、接口描述符、日志标签、参数前缀、`bundle.json` 的 `subsystem`、`destPath`、`inner_kits` 与 init/客户端目标全部同步；中文名保持「枢元智能体操作系统」，英文名保持「Shuyuan AgentOS」。
+- `16-LoongArch64移植记录.md` 增补第 6 节：8 个移植文件的 SHA-256 复现校验清单，并说明当前工作树无 per-component git、无法生成上游补丁。
+- `17-漏洞与Bug审计.md` 增补第 6 节：P0/P1 修复进展表、SELinux 接线的已核实前置条件（策略扫描根、产品开关、注入点、类型可达性、缺失的 `file_contexts`）与最小工作集。
 
 ### 新增
 
