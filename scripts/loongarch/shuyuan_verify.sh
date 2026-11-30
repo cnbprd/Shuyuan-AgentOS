@@ -8,6 +8,23 @@
 
 sleep 25
 
+# SELinux 侧证据：无策略的镜像上这些路径不存在，标记为 none，不参与严格判定
+if [ -f /sys/fs/selinux/enforce ]; then
+    echo "enforce=$(cat /sys/fs/selinux/enforce)" > /data/shuyuan_selinux.log
+else
+    echo "enforce=none" > /data/shuyuan_selinux.log
+fi
+ls -l /system/etc/selinux/targeted/policy/ >> /data/shuyuan_selinux.log 2>&1
+echo "config=$(cat /system/etc/selinux/config 2>/dev/null)" >> /data/shuyuan_selinux.log
+for s in lingtai_service jianguan_service heming_service lingzhong_service jingzhi_service; do
+    p=$(pidof "$s" 2>/dev/null)
+    if [ -n "$p" ]; then
+        echo "$s pid=$p ctx=$(cat /proc/$p/attr/current 2>/dev/null)" >> /data/shuyuan_selinux.log
+    else
+        echo "$s pid=none" >> /data/shuyuan_selinux.log
+    fi
+done
+
 /system/bin/shuyuan_status > /data/shuyuan_status.log 2>&1
 echo "status_rc=$?" >> /data/shuyuan_status.log
 

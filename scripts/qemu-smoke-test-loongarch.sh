@@ -68,7 +68,7 @@ if ! debugfs -w -R "write $VERIFY_SH /system/bin/shuyuan_verify.sh" "$SYS_IMG" >
 fi
 
 # 清掉 userdata 里上一次运行可能残留的日志，避免 QEMU 没跑起来时旧日志造成假通过。
-for f in /shuyuan_status.log /shuyuan_demo.log; do
+for f in /shuyuan_status.log /shuyuan_demo.log /shuyuan_selinux.log; do
     debugfs -w -R "rm $f" "$USERDATA_IMG" >/dev/null 2>&1 || true
 done
 
@@ -94,6 +94,12 @@ set -e
 
 debugfs -R "cat /shuyuan_status.log" "$USERDATA_IMG" > "$WORK_DIR/status.log" 2>/dev/null || true
 debugfs -R "cat /shuyuan_demo.log" "$USERDATA_IMG" > "$WORK_DIR/demo.log" 2>/dev/null || true
+debugfs -R "cat /shuyuan_selinux.log" "$USERDATA_IMG" > "$WORK_DIR/selinux.log" 2>/dev/null || true
+
+if [ -s "$WORK_DIR/selinux.log" ]; then
+    echo "--- SELinux 观测（不参与通过/失败判定）"
+    sed 's/^/     /' "$WORK_DIR/selinux.log"
+fi
 
 fail=0
 for id in 9901 9902 9903 9904 9905; do
