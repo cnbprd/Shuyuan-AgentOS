@@ -219,3 +219,27 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 3. **`shuyuan_verify` 没有 `secon`**。`init` 明确报 `No secon item in shuyuan_verify`、`limit_domain will be blocked`；permissive 下无害，enforcing 下它连 `sleep` 之后的第一次写盘都可能被拦。
 
 另有两个观测噪声，不影响判定但需要记：`Failed to load ignore cfg!` 在启动期刷屏（策略里没有 `ignore_cfg`），以及启用策略后 SA 的 stdout 不再进内核日志——冒烟脚本因此改为“`Publish` 行缺失时以 SAMgr 查询 `present=1` 为准”。启动也随之变慢：五层服务启动点从无策略时的 11.8s 推迟到 24.6s（约 +12s），加上验证脚本自身 `sleep 25`，默认超时从 75s 提到 150s。此前 75s 那一轮甚至卡在 EFI 阶段没出内核日志，属于 TCG 下的偶发，不是策略问题。
+
+### 6.7 enforcing 对照实验（2026-12-01）
+
+目的：在不重跑 40 分钟全量构建的前提下，验证“策略本身”能否支撑 enforcing，把“镜像没打标签”和“策略写错”两件事分开。
+
+做法：`debugfs rdump /` 把已构建的 `system.img`、`vendor.img` 完整导出为目录树（保留符号链接与权限），再用构建产物里的 `file_contexts.bin` 重新打包——`system` 用 `-a /`（树内已含 `/system` 前缀），`vendor` 用 `-a /vendor`；随后把 `SELINUX=` 改成 `enforcing`，其余镜像原样复用。
+
+**结果：五个 SA 在 enforcing 下全部注册成功。**
+
+- 策略在 enforcing 下正常加载：`load_policy success` + 7 条 policy capability。
+- `init` 进入 second stage，五层服务依次 `ServiceExec`，uid 1000，域分别为 `u:r:lingtai_service:s0` 等。
+- SAMgr 侧打点：`insert SA:9901_6`、`9902_3`、`9903_7`、`9904_5`、`9905_4`，即 9901–9905 全部完成注册。证据 `/root/oh/out/loong-smoke.osyvPg/qemu.log`。
+- 该轮 `avc` 仅 16 条，且无一落在五层域的 entrypoint 或 SAMgr 注册路径上；主要是 `hilogd`/`init` 读 `/dev/console`、`/dev/kmsg` 与 `param_watcher` 读参数文件这类既有噪声。
+
+**三个新事实（都是实测，修正了 6.6 的推测）：**
+
+1. **镜像确实没打标签，且能后补**。对照组第一次 enforcing 启动直接 `Kernel panic`：先是我重打包时丢了 `/bin -> /system/bin` 等根层符号链接（`Failed to exec "/bin/init", err = 2`），补齐后又因 `vendor.img` 根目录 `unlabeled` 导致 `/vendor/etc/fstab` 读不到（`err=13`）、`/data` 挂不上（`err=30`）。把 vendor 也重打标签后启动正常。这说明“构建期没写 `security.selinux` xattr”是唯一缺口，`file_contexts` 与 `e2fsdroid` 本身没问题（抽样：`/system/bin/sa_main -> samain_exec`、`/bin/init -> init_exec`、`/vendor/etc/fstab... -> vendor_etc_file`）。
+2. **`shuyuan_client` 自建域走不通**。按常规写法声明 `type shuyuan_client, domain;` 并允许 exec `/system/bin/sh`、写 `/data` 日志，被基础策略的 `neverallow` 连续拦下：`domain.te:282` 禁止一般域执行 `sh_exec`，`domain.te:258` 禁止一般域对 `data_file` 做 `write/create/setattr`，`sadomain.te:35` 禁止非 sadomain 对 `samgr` 做 `binder transfer`。改用现成的 `shell` 域（`secon: u:r:shell:s0`）同样失败：`selinux_adp.c:79 Service error 22 shuyuan_verify, failed to set secon u:r:shell:s0`。
+3. **因此验证客户端要换形态**。基座设计里“以 shell 脚本做验证”与 enforcing 天然冲突，正确的做法是原生二进制客户端 + 专用数据标签（或专用日志通道），不再依赖 `sh`。这也解释了 6.6 里“给 `sh` 开 10 条 allow”为什么当年是错的方向。
+
+当前仍保留的噪声（不阻塞）：`jianguan_service`/`lingtai_service` 对 `/dev/socket` 目录 `search`、`getopt/setopt` 自用 unix socket 被拒——SA 之间走 SAMgr 不受影响，属 dsoftbus 路径。补这些 allow 是下一轮的事。
+
+结论：**P0-1 从“已接线（permissive）”推进到“策略在 enforcing 下可加载、五层可注册”，但严格冒烟与 `SMOKE OK` 仍只在 permissive 下成立**，enforcing 的验收还得等原生验证客户端。实验镜像与脚本留在 WSL：`/root/sel_lab/`（`packages/phone/images/` 为整组 enforcing 镜像），冒烟脚本新增 `SKIP_INJECT=1` 用于“镜像已预置验证脚本、不要再临时注入”的场景。
+

@@ -204,3 +204,28 @@ jingzhi_service     pid=127  u:r:jingzhi_service:s0
 - 启动变慢：服务启动点从无策略时的 11.8s 推迟到 24.6s（约 +12s，策略加载 + `restorecon /data`）；验证脚本本身还要 `sleep 25`，默认超时因此从 75s 提到 150s 留余量。
 - 启用策略后 SA 的 stdout 不再进内核日志，`Publish SA:xxxx result:0` 常常缺失；判定改为“缺失时以 SAMgr 查询 `present=1 ready=1 ret=0` 为准”。
 - 系统文件仍是 `unlabeled`（镜像构建期没做 SELinux xattr 标记），**enforcing 下会在 `sa_main` 的 entrypoint 就被拦**。切 enforcing 的前置条件见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) 第 6.6 节。
+
+## 11. enforcing 对照实验（2026-12-01）
+
+不重跑全量构建，直接对已构建镜像做“补标签 + 切 enforcing”，用来把“镜像没打标签”和“策略写错”分开。
+
+做法：`debugfs rdump /` 导出 `system.img`/`vendor.img` 的完整目录树，用构建产物的 `file_contexts.bin` 重新打包（`system` 用 `-a /`，`vendor` 用 `-a /vendor`），`SELINUX=` 改 `enforcing`，其余镜像原样。
+
+结果：**策略在 enforcing 下正常加载，五个 SA 全部注册**。
+
+```text
+load_policy success（7 条 policy capability）
+SAMGR: insert SA:9901_6   9902_3   9905_4   9904_5   9903_7
+```
+
+- 该轮 `avc` 仅 16 条，没有一条落在五层域的 entrypoint 或 SAMgr 注册路径上；均为 `hilogd`/`init` 读 `/dev/console`、`/dev/kmsg`、`param_watcher` 读参数文件一类既有噪声。
+- 证据：`/root/oh/out/loong-smoke.osyvPg/qemu.log`。
+
+失败与修正过程也值得记：
+
+- 第一次 enforcing 启动 `Kernel panic`：重打包丢了根层符号链接（`/bin -> /system/bin`），报 `Failed to exec "/bin/init", err = 2`。改用 rdump 导出完整树后解决。
+- 第二次仍起不来：`vendor.img` 根目录 `unlabeled`，`/vendor/etc/fstab` 读取 `err=13`，`/data` 挂载 `err=30`。给 vendor 补 `-a /vendor` 的标签后正常（抽样 `/vendor/etc/fstab... -> vendor_etc_file`）。
+- 结论：`file_contexts` 与 `e2fsdroid` 都没问题，缺口只在“构建期没写 xattr”。
+
+enforcing 下的验收缺口：验证客户端跑不起来。基础策略 `neverallow` 禁止一般域执行 `sh_exec`、禁止写 `data_file`、禁止非 sadomain 对 `samgr` 做 `binder transfer`；改用 `secon: u:r:shell:s0` 也被拒（`failed to set secon ... error 22`）。所以 **`SMOKE OK` 目前只在 permissive 下成立**，enforcing 的严格验收要等原生二进制验证客户端。
+

@@ -52,6 +52,8 @@ VERIFY_CFG=$WORK_DIR/verify.cfg
 VERIFY_SH=$WORK_DIR/verify.sh
 
 # 构建早期版本未自动安装 Rust std 的哈希文件名，测试脚本做一次兜底注入。
+# SKIP_INJECT=1：镜像里已预置 shuyuan_verify（用于 enforcing 等不允许临时改镜像的场景）
+if [ "${SKIP_INJECT:-0}" != "1" ]; then
 if ! debugfs -R "stat /system/lib64/libstd-f1636c2f209c4a8e.so" "$SYS_IMG" >/dev/null 2>&1; then
     if [ -f "$RUST_STD" ]; then
         echo "WARN: hash-named Rust std missing, injecting $RUST_STD" >&2
@@ -65,6 +67,7 @@ fi
 if ! debugfs -w -R "write $VERIFY_SH /system/bin/shuyuan_verify.sh" "$SYS_IMG" >/dev/null 2>&1; then
     echo "ERROR: failed to inject $VERIFY_SH" >&2
     exit 1
+fi
 fi
 
 # 清掉 userdata 里上一次运行可能残留的日志，避免 QEMU 没跑起来时旧日志造成假通过。
