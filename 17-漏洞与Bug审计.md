@@ -169,7 +169,7 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 
 | 缺陷 | 状态 | 说明 |
 | :--- | :--- | :--- |
-| P0-1 SELinux 未进入产品构建 | **接线中** | 策略已编译进 `policy.31`；产品配置已改；permissive 全量构建进行中，未做启动验证 |
+| P0-1 SELinux 未进入产品构建 | **已接线（permissive）** | 策略编译进镜像、五层各自进入独立域、5/5 与 demo 通过；enforcing 未验证，见 6.6 |
 | P0-2 敬止授权非强制边界 | **未修** | 仍靠调用方自填 `allow:` 前缀 |
 | P0-3 冒烟假通过 | 已修 | 严格判定随 `7426cc6` 入库并两次跑通 |
 | P1 移植补丁不可复现 | **部分** | 8 个文件的指纹已入库，补丁体本身无法生成（见 6.3） |
@@ -205,3 +205,17 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 5. **全量 permissive 构建已启动**：日志 `/root/build_loong_selinux1.log`，参数带 `selinux_adapter_enforce=false`（装入 `config.permissive`）。
 
 尚未验证：镜像启动后 `getenforce` 是否为 `Permissive`、五层是否仍 5/5 ready、`secon` 域是否正确、`avc` 是否能收集。**在完成启动验证之前，P0-1 只能算“接线中”，不能算已修。**
+
+### 6.6 启动验证结果（2026-12-01）
+
+- **策略被真正加载**：`selinux_adp.c` 打印 `No cil file found, load /system/etc/selinux/targeted/policy/policy.31` → `load_policy success`，随后 7 条 policy capability 全部输出；镜像内 `policy.31` 为 502,186 字节，`/system/etc/selinux/config` 为 `SELINUX=permissive`。
+- **五层各自进入独立域**（从 `/proc/<pid>/attr/current` 实测）：`u:r:lingtai_service:s0`、`u:r:jianguan_service:s0`、`u:r:heming_service:s0`、`u:r:lingzhong_service:s0`、`u:r:jingzhi_service:s0`。这是 `init` 的 `secon` 与 `type ... , sadomain, domain;` 声明共同生效的直接证据。
+- **功能未退化**：`shuyuan_status` 输出 `summary=5/5 ready`，跨 SA demo 输出 `authorize verdict=0`、`collab dispatched: C-`、`task closed, final=done`、`status=done final=done`，`demo_rc=0`。严格冒烟 `SMOKE OK`，证据 `/root/oh/out/loong-smoke.hxOMpH`。
+
+**切 enforcing 之前必须先解决的三件事**（本轮实测暴露，不是推测）：
+
+1. **系统文件是 `unlabeled`**。日志里大量 `tcontext=u:object_r:unlabeled:s0`（例如 `/system/bin/sa_main`、`/system` 目录），说明镜像构建期没有做 SELinux xattr 标记；当前能跑完全靠 `permissive=1`。切 enforcing 前必须让镜像构建带上 `file_contexts`（`e2fsdroid -S`/`fs_config` 一类），或在首启对 `/system`、`/vendor` 做 `restorecon`，否则 enforcing 下 `init` 连 `sa_main` 的 entrypoint 都过不去。
+2. **客户端没有任何授权**。原 `.te` 里给 `sh` 域的 10 条 `allow sh <sa|service>` 已删除——它们不在 `sh.baseline` 白名单里，`selinux_check` 直接让构建失败；且给 `sh` 开口子本身就不该是最终方案。enforcing 下 `shuyuan_status`/`shuyuan_demo_client` 会被拒，需要给客户端单独建域（`shuyuan_client`），并在 `shuyuan_verify.cfg` 里补 `secon`。
+3. **`shuyuan_verify` 没有 `secon`**。`init` 明确报 `No secon item in shuyuan_verify`、`limit_domain will be blocked`；permissive 下无害，enforcing 下它连 `sleep` 之后的第一次写盘都可能被拦。
+
+另有两个观测噪声，不影响判定但需要记：`Failed to load ignore cfg!` 在启动期刷屏（策略里没有 `ignore_cfg`），以及启用策略后 SA 的 stdout 不再进内核日志——冒烟脚本因此改为“`Publish` 行缺失时以 SAMgr 查询 `present=1` 为准”，并把默认启动超时从 75s 提到 150s（实测策略加载 + `restorecon /data` 让启动慢了约 40s）。

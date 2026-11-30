@@ -10,7 +10,7 @@
 - `16-LoongArch64移植记录.md` 增补第 6 节：8 个移植文件的 SHA-256 复现校验清单，并说明当前工作树无 per-component git、无法生成上游补丁。
 - `17-漏洞与Bug审计.md` 增补第 6 节：P0/P1 修复进展表、SELinux 接线的已核实前置条件（策略扫描根、产品开关、注入点、类型可达性、缺失的 `file_contexts`）与最小工作集。
 - 新增 `scripts/loongarch/sync-sepolicy.sh`：把五层策略从仓库同步到 `ohos_product/shuyuan/` 扫描路径，替代手工复制。
-- SELinux 接线进入执行：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，策略以 permissive 编译通过（`policy.31` 含全部 10 个五层类型）；启动验证未完成。
+- SELinux 接线完成：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，五层策略以 permissive 编译进 `policy.31`；启动后五层各自进入 `u:r:<层>_service:s0`，5/5 与跨 SA demo 全部通过（证据 `loong-smoke.hxOMpH`）。enforcing 未验证，前置条件见审计文档 6.6。
 
 ### 新增
 

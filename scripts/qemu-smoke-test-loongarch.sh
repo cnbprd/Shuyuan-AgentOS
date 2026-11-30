@@ -17,7 +17,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 OHOS_ROOT=${OHOS_ROOT:-/root/oh}
 OUT_DIR=${OUT_DIR:-$OHOS_ROOT/out/qemu-loongarch64-linux}
 IMG_DIR=$OUT_DIR/packages/phone/images
-BOOT_TIMEOUT=${BOOT_TIMEOUT:-75}
+BOOT_TIMEOUT=${BOOT_TIMEOUT:-150}
 QEMU_BIN=${QEMU_BIN:-/opt/qemu-8.1/bin/qemu-system-loongarch64}
 EFI_FW=${EFI_FW:-/usr/share/edk2/loongarch64/QEMU_EFI.fd}
 VERIFY_CFG=$SCRIPT_DIR/scripts/loongarch/shuyuan_verify.cfg
@@ -105,6 +105,9 @@ fail=0
 for id in 9901 9902 9903 9904 9905; do
     if grep -q "Publish SA:$id result:0" "$LOG"; then
         echo "OK   Publish SA:$id result:0"
+    elif grep -q "sa=$id .*present=1 ready=1 ret=0" "$WORK_DIR/status.log"; then
+        # 启用 SELinux 后 SA 的 stdout 不再进内核日志；SAMgr 查询 present=1 才是发布成功的硬证据
+        echo "OK   Publish SA:$id（日志缺失，SAMgr 查询 present=1）"
     else
         echo "FAIL Publish SA:$id"
         fail=1

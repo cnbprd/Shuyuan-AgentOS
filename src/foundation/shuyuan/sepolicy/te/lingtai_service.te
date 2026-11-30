@@ -22,7 +22,3 @@ allow lingtai_service samain_exec:file { entrypoint execute map read };
 # 向 samgr 注册/发布 SA
 allow lingtai_service samgr:binder { call transfer };
 allow lingtai_service sa_lingtai:samgr_class { get add };
-
-# 测试客户端（当前在 sh 域跑 demo_client；正式客户端按实际域名替换）
-allow sh sa_lingtai:samgr_class get;
-allow sh lingtai_service:binder { call transfer };

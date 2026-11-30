@@ -9,6 +9,3 @@ allow init heming_service:process { rlimitinh siginh transition };
 allow heming_service samain_exec:file { entrypoint execute map read };
 allow heming_service samgr:binder { call transfer };
 allow heming_service sa_heming:samgr_class { get add };
-
-allow sh sa_heming:samgr_class get;
-allow sh heming_service:binder { call transfer };

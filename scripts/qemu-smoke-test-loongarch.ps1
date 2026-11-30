@@ -5,7 +5,7 @@
 # 用法：
 #   pwsh -File scripts/qemu-smoke-test-loongarch.ps1
 param(
-    [int]$TimeoutSec = 120
+    [int]$TimeoutSec = 150
 )
 
 $distro = 'Ubuntu-22.04'

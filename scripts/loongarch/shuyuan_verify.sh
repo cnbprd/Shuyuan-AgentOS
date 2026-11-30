@@ -30,3 +30,7 @@ echo "status_rc=$?" >> /data/shuyuan_status.log
 
 /system/bin/shuyuan_demo_client > /data/shuyuan_demo.log 2>&1
 echo "demo_rc=$?" >> /data/shuyuan_demo.log
+
+# QEMU 由宿主 timeout 强杀，ext4 延迟分配可能让日志只有 inode、没有数据；
+# 这里强制落盘，否则 debugfs 读回的是 0 字节空文件（会被误判成链路失败）。
+sync

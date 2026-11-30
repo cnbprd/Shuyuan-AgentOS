@@ -9,6 +9,3 @@ allow init jianguan_service:process { rlimitinh siginh transition };
 allow jianguan_service samain_exec:file { entrypoint execute map read };
 allow jianguan_service samgr:binder { call transfer };
 allow jianguan_service sa_jianguan:samgr_class { get add };
-
-allow sh sa_jianguan:samgr_class get;
-allow sh jianguan_service:binder { call transfer };

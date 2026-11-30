@@ -10,6 +10,3 @@ allow init jingzhi_service:process { rlimitinh siginh transition };
 allow jingzhi_service samain_exec:file { entrypoint execute map read };
 allow jingzhi_service samgr:binder { call transfer };
 allow jingzhi_service sa_jingzhi:samgr_class { get add };
-
-allow sh sa_jingzhi:samgr_class get;
-allow sh jingzhi_service:binder { call transfer };

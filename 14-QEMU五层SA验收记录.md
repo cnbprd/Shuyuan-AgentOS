@@ -174,3 +174,33 @@ pwsh -File scripts/qemu-smoke-test-loongarch.ps1
 ```
 
 正式冒烟已连续两次通过（`/root/oh/out/loong-smoke.mD0aLn`、`TvthZk`），五项判定全 OK。严格冒烟改造后再次连续两次通过（`/root/oh/out/loong-smoke.nK1wjt`、`IfZjxf`）：每层 `ret=0`、`status_rc=0`、`demo_rc=0`、`authorize verdict=0`、`collab dispatched`、`task closed, final=done`、`status=done final=done` 全部校验。审计结论见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md)。
+
+## 10. LoongArch64 + SELinux permissive 复测（2026-12-01）
+
+产品在 `qemu-loongarch64-linux-min` 上启用 `build_selinux: true` 与 `selinux_adapter` 组件，五层策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`，以 `--gn-args selinux_adapter_enforce=false` 构建（装入 `config.permissive`）。
+
+构建与策略：
+
+```text
+policy.31                502,186 B   /system/etc/selinux/targeted/policy/policy.31
+/system/etc/selinux/config           SELINUX=permissive
+load /system/etc/selinux/targeted/policy/policy.31 -> load_policy success
+```
+
+五个域（`/proc/<pid>/attr/current` 实测，同一轮启动）：
+
+```text
+lingtai_service     pid=128  u:r:lingtai_service:s0
+jianguan_service    pid=129  u:r:jianguan_service:s0
+heming_service      pid=130  u:r:heming_service:s0
+lingzhong_service   pid=131  u:r:lingzhong_service:s0
+jingzhi_service     pid=127  u:r:jingzhi_service:s0
+```
+
+功能判定与无策略镜像一致：`summary=5/5 ready`、`authorize verdict=0`、`collab dispatched: C-`、`task closed, final=done`、`status=done final=done`、`demo_rc=0`，严格冒烟 `SMOKE OK`（证据 `/root/oh/out/loong-smoke.hxOMpH`）。
+
+三个必须记住的差异：
+
+- 启动变慢约 40s（策略加载 + `restorecon /data`），默认超时从 75s 提到 150s。
+- 启用策略后 SA 的 stdout 不再进内核日志，`Publish SA:xxxx result:0` 常常缺失；判定改为“缺失时以 SAMgr 查询 `present=1 ready=1 ret=0` 为准”。
+- 系统文件仍是 `unlabeled`（镜像构建期没做 SELinux xattr 标记），**enforcing 下会在 `sa_main` 的 entrypoint 就被拦**。切 enforcing 的前置条件见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) 第 6.6 节。
