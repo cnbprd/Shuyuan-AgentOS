@@ -16,6 +16,7 @@
 | 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补 `--file_context`，让构建期写入 SELinux 标签 | 已同步源码（幂等，带备份） |
 | 7 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 旧镜像回退手段：事后补标签、可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
 | 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
+| 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
 
 示例（WSL2 内）：
 
@@ -133,6 +134,8 @@ SKIP_INJECT=1 OUT_DIR=/root/oh/out/qemu-loongarch64-linux BOOT_TIMEOUT=200 \
 验证客户端 cfg 属测试件、不进包：打包后注入并补标签即可——`debugfs -w -R "write <cfg> /system/etc/init/shuyuan_native.cfg"`，再 `debugfs -w -R "ea_set /system/etc/init/shuyuan_native.cfg security.selinux u:object_r:system_etc_file:s0"`。注意 `debugfs` 不做符号链接解析，必须写 `/system/etc/init/...` 而不是 `/etc/init/...`；`write` 的参数按空格切分，源路径不能带空格，先把 cfg 拷到 `/root/` 再写入。
 
 时序上不再赌固定 `sleep`：`shuyuan_native.cfg` 只 `sleep 5`，真正的等待交给客户端自己轮询——`shuyuan_status` 内置重试（每 2s 一轮，默认 90s 超时，`SHUYUAN_STATUS_TIMEOUT` 可覆盖），成功才返回 0。实测从 `samgr.ready` 到五层就绪的间隔在 2.7s–11s 之间浮动，且客户端可能比五层起得还早（`loong-smoke.p1CvUV`），单次查询必踩空。
+
+同步源码请走 `scripts/loongarch/sync-source.sh`，不要裸用 `rsync -a`：保留源时间戳会让 ninja 认为目标文件无需重编，产出“新库 + 旧对象”的混合镜像，表现为同一份代码时过时不过（一轮 demo 莫名 `exit 1`、重编后又正常，就是这类问题）。脚本会在同步后统一 `touch`。
 
 策略文件位置有个坑：`obj/base/security/selinux_adapter/policy.31`（约 478 KB）不是装机产物，真正进 `system.img` 的是 `obj/base/security/selinux_adapter/developer/policy.31`（约 503 KB，落到 `/system/etc/selinux/targeted/policy/policy.31`）。比对策略版本要看后者；另外二进制策略的 allow 位图是定长的，**加规则不改变文件大小**，别拿体积当判据。
 
