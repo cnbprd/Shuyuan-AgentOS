@@ -13,6 +13,8 @@
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件 | 已完成步骤 2 |
 | 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
+| 6 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 给已构建镜像补 SELinux 标签，可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
+| 7 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
 
 示例（WSL2 内）：
 
@@ -98,8 +100,31 @@ wsl --import Ubuntu-22.04 "F:\ShuyuanAgent OS\wsl\Ubuntu-22.04" "F:\ShuyuanAgent
 
 ```
 base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/
-├── system/*.te              # 五个域与服务标签
-└── public/service_contexts   # 9901–9905 标签映射
+├── system/*.te              # 五个域与服务标签 + shuyuan_client 验证客户端域
+└── public/
+    ├── service_contexts     # 9901–9905 标签映射
+    └── file_contexts        # 客户端二进制 -> shuyuan_client_exec
 ```
 
 策略只有在 `sepolicy/base`、`sepolicy/ohos_policy`、`ohos_product` 这三类目录下才会被 `scripts/build_policy_api.py` 收集；`ohos_product` 始终参与扫描，因此 QEMU 产品不需要额外配置策略路径，只需要 `build_selinux: true` 与 `security` 子系统里的 `selinux_adapter` 组件。
+
+## enforcing 三步
+
+产品构建路径目前不会给镜像写 `security.selinux` 标签，直接切 enforcing 会在 `init` 阶段失败。已固化为三步：
+
+```bash
+# 1) 编策略与上下文（产品构建不会自动带上新的 file_contexts）
+./build.sh --product-name qemu-loongarch64-linux-min --no-prebuilt-sdk --load-test-config false \
+  --build-target base/security/selinux_adapter:build_policy \
+  --build-target base/security/selinux_adapter:build_contexts \
+  --gn-args linux_kernel_version="linux-5.10" --gn-args selinux_adapter_enforce=false
+
+# 2) 补标签 + 切 enforcing + 预置验证客户端
+bash scripts/loongarch/relabel-images.sh /root/oh/out/qemu-loongarch64-linux /root/sel_enforcing \
+  --enforce --native-cfg scripts/loongarch/shuyuan_native.cfg
+
+# 3) 起机（镜像里已预置验证服务，不能再让脚本注入）
+SKIP_INJECT=1 OUT_DIR=/root/sel_enforcing BOOT_TIMEOUT=200 bash scripts/qemu-smoke-test-loongarch.sh
+```
+
+判定看内核日志里的两行 `Child process ... exit with code : 0`（`shuyuan_status_native` 与 `shuyuan_demo_native`）；冒烟脚本本身仍按 `/data` 日志判定，enforcing 下会报 `SMOKE FAILED`，属预期。时序上 `shuyuan_native.cfg` 在 `bootevent.samgr.ready` 后 `sleep 20` 再拉起客户端——该间隔实测 2.7–11s，取上界更稳。

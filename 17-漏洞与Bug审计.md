@@ -269,7 +269,25 @@ ServiceExec shuyuan_demo_native     → Child process … exit with code : 0
 
 `shuyuan_status` 只在 5/5 就绪时返回 0，`shuyuan_demo_client` 只在授权、派发、收口全链路成功时返回 0。两个 0 合起来即：**受控域 `u:r:shuyuan_client:s0` 在 enforcing 下完成了五层查询与跨 SA 全链路调用**。该轮共有 26 条 avc，客户端侧只有 `/dev/socket` `search`、`persist_param` 读、`/dev/console` 读写三类噪声，均不影响退出码。
 
-**可重复性：连续两轮成立。** 第二轮（证据 `/root/oh/out/loong-smoke.HNWrHc/qemu.log`）整体启动慢了近 4 倍——五层 `insert SA` 落在 109–112s，客户端 115s 才被拉起——但两个客户端同样 `exit code : 0`。这说明用 `bootevent.samgr.ready` + `sleep 8` 的事件驱动时序对 TCG 抖动是稳的，不需要按固定秒数卡点。
+**可重复性：连续三轮成立，但时序参数改过一次。** 第二轮（证据 `/root/oh/out/loong-smoke.HNWrHc/qemu.log`）整体启动慢了近 4 倍——五层 `insert SA` 落在 109–112s，客户端 115s 才被拉起——两个客户端都 `exit code : 0`。
+
+第三轮（证据 `/root/oh/out/loong-smoke.FOPtrZ/qemu.log`）暴露了原参数的问题：这轮 `bootevent.samgr.ready` 在 11.9s 就触发，五层却到 22.8s 才注册，`sleep 8` 让 `shuyuan_status` 抢在注册前执行，返回 1；`shuyuan_demo_client` 因为内部对 `GetSystemAbility` 有重试，反而返回 0。
+
+结论修正：**事件触发只解决“启动早晚”，不解决“ready 到 SA 注册之间的间隔”**。实测该间隔在 2.7–11s 之间波动（`samgr.ready` 与首个 `insert SA` 的时间差），所以等待值要按上界取。改成 `sleep 20` 后重跑（证据 `/root/oh/out/loong-smoke.eiR7ex/qemu.log`）：`samgr.ready` 19.1s、五层注册 20.7–21.8s、客户端 24.9s 启动，`shuyuan_status` 与 `shuyuan_demo_client` 均 `exit code : 0`。
+
+### 6.9 把实验固化成脚本（2026-12-01）
+
+上面所有步骤原先只存在于 WSL 临时脚本里。现在固化为 `scripts/loongarch/relabel-images.sh`：
+
+```bash
+bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--native-cfg CFG]
+```
+
+- `rdump` 保留符号链接与权限，`e2fsdroid -S file_contexts.bin` 重打标签：`system` 用 `-a /`（树内已有 `system/` 前缀），`vendor` 用 `-a /vendor`（内容直接落在根）。
+- `--enforce` 顺带把 `SELINUX=` 改成 `enforcing`、用构建产物的 `policy.31` 覆盖镜像内策略；`--native-cfg` 把验证客户端 cfg 放进 `/system/etc/init/`。
+- 产物目录结构是 `<DST_DIR>/packages/phone/images/`，可直接喂给冒烟脚本：`SKIP_INJECT=1 OUT_DIR=<DST_DIR> bash scripts/qemu-smoke-test-loongarch.sh`。
+
+用该脚本从零生成 `/root/sel_lab2`（`sleep 8` 配置）与 `/root/sel_lab3`（`sleep 20` 配置）两组镜像，抽样校验 `sa_main → samain_exec`、`init → init_exec`、`vendor/etc/fstab → vendor_etc_file` 全部正确，且 `sel_lab3` 起机后两个客户端均 `exit code : 0`。脚本已能在无人干预下复现 6.7、6.8 的全部结果。
 
 顺带把 6.7 的存疑点收口了：`qLcsld` 那轮整份日志里 `SAMGR:` 行数为 0（不是只有 `insert SA` 缺失），五层进程都在且未被回收；此后四轮 enforcing 都稳定出现 `insert SA:9901`–`9905`。判定为**SAMGR 打点通道问题，不是注册失败**。
 

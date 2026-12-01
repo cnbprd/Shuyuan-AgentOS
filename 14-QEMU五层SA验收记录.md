@@ -243,6 +243,10 @@ ServiceExec shuyuan_demo_native    → exit with code : 0
 
 证据 `/root/oh/out/loong-smoke.8PWt49/qemu.log`。`shuyuan_status` 仅在 5/5 就绪时返回 0，`shuyuan_demo_client` 仅在全链路成功时返回 0，因此这两个 0 合起来说明：**`u:r:shuyuan_client:s0` 在 enforcing 下完成了五层查询与跨 SA 调用**。
 
+三轮复现的结论：连续三轮 `exit 0`，但时序参数改过一次。第三轮（`loong-smoke.FOPtrZ`）`samgr.ready` 在 11.9s 触发、五层 22.8s 才注册，`sleep 8` 让状态查询抢跑返回 1；改为 `sleep 20` 后重跑（`loong-smoke.eiR7ex`）两个客户端均返回 0。**事件触发解决“启动早晚”，不解决“ready 到 SA 注册的间隔”**——该间隔实测 2.7–11s，等待值按上界取。
+
+整条流程已固化为 `scripts/loongarch/relabel-images.sh`（`rdump` + `e2fsdroid` 重打标签，可选 `--enforce` 切 enforcing、`--native-cfg` 预置客户端 cfg），产物目录可直接喂给冒烟脚本：`SKIP_INJECT=1 OUT_DIR=<DST> bash scripts/qemu-smoke-test-loongarch.sh`。
+
 三个必须记住的约束（都是踩出来的）：
 
 - `init` 拉起前要 `getattr` 目标二进制（缺则 `pathArgs invalid`），`execve` 的 `execute` 也记在 `init` 域（缺则 `execv 0 13`）。两条都要在策略里给 `init` 开。
