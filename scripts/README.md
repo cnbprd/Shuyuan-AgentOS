@@ -128,10 +128,12 @@ SKIP_INJECT=1 OUT_DIR=/root/oh/out/qemu-loongarch64-linux BOOT_TIMEOUT=200 \
   bash scripts/qemu-smoke-test-loongarch.sh
 ```
 
-判定看内核日志里的两行 `Child process ... exit with code : 0`（`shuyuan_status_native` 与 `shuyuan_demo_native`）；冒烟脚本本身仍按 `/data` 日志判定，enforcing 下会报 `SMOKE FAILED`，属预期。
+判定不再依赖 `/data` 日志：`SKIP_INJECT=1` 会进入 enforcing 判定分支，只认三条硬信号——`load_policy success`、`shuyuan_status_native` 与 `shuyuan_demo_native` 的 `exit code : 0`，通过时打印 `SMOKE OK (enforcing)`。`insert SA` 降为 `INFO`：SAMGR 的串口打点通道会整轮静默（同一镜像换轮次就没了），拿它当判据会出假失败；客户端 `exit 0` 本身已证明五层可查、跨 SA 可调。
 
-验证客户端 cfg 属测试件、不进包：打包后注入并补标签即可——`debugfs -w -R "write <cfg> /system/etc/init/shuyuan_native.cfg"`，再 `debugfs -w -R "ea_set /system/etc/init/shuyuan_native.cfg security.selinux u:object_r:system_etc_file:s0"`。
+验证客户端 cfg 属测试件、不进包：打包后注入并补标签即可——`debugfs -w -R "write <cfg> /system/etc/init/shuyuan_native.cfg"`，再 `debugfs -w -R "ea_set /system/etc/init/shuyuan_native.cfg security.selinux u:object_r:system_etc_file:s0"`。注意 `debugfs` 不做符号链接解析，必须写 `/system/etc/init/...` 而不是 `/etc/init/...`；`write` 的参数按空格切分，源路径不能带空格，先把 cfg 拷到 `/root/` 再写入。
 
-时序上 `shuyuan_native.cfg` 在 `bootevent.samgr.ready` 后 `sleep 20` 再拉起客户端——实测 `samgr.ready` 到首个 `insert SA` 的间隔在 2.7–11s，取上界更稳。
+时序上不再赌固定 `sleep`：`shuyuan_native.cfg` 只 `sleep 5`，真正的等待交给客户端自己轮询——`shuyuan_status` 内置重试（每 2s 一轮，默认 90s 超时，`SHUYUAN_STATUS_TIMEOUT` 可覆盖），成功才返回 0。实测从 `samgr.ready` 到五层就绪的间隔在 2.7s–11s 之间浮动，且客户端可能比五层起得还早（`loong-smoke.p1CvUV`），单次查询必踩空。
+
+策略文件位置有个坑：`obj/base/security/selinux_adapter/policy.31`（约 478 KB）不是装机产物，真正进 `system.img` 的是 `obj/base/security/selinux_adapter/developer/policy.31`（约 503 KB，落到 `/system/etc/selinux/targeted/policy/policy.31`）。比对策略版本要看后者；另外二进制策略的 allow 位图是定长的，**加规则不改变文件大小**，别拿体积当判据。
 
 旧镜像（构建时未带标签）可用 `scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> --enforce --native-cfg scripts/loongarch/shuyuan_native.cfg` 事后补标签，属回退手段。

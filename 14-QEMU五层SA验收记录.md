@@ -274,4 +274,24 @@ ServiceExec shuyuan_demo_native    → exit with code : 0
 - 一般域不能把 `system_bin_file` 当 entrypoint，执行类文件必须有自己的 `*_exec` 标签 + `file_contexts` 登记。
 - 通用域不能执行 `sh`、不能写 `data_file`，所以验证客户端只能是原生二进制；想保留文本明细，得再补专用 `data_file` 类型与 `type_transition`（尚未做）。
 
+## 14. 时序不再靠 sleep：客户端自己轮询（2026-12-01）
+
+第 12 节的 `sleep 20` 只活了一轮就被打回。`loong-smoke.p1CvUV` 这一轮：`samgr.ready` 22.9s 置位，状态客户端 28.0s 启动并当场查询、返回 1（33.3s 退出），而五层到 30.1–30.3s 才 `ServiceStart`——**客户端查询窗口和启动抖动完全错位，多等几秒只是换一种错位方式**。历史上 `ready` 到首个 `insert SA` 的间隔测到过 2.7s、7s 级、11s，没有稳定上界。
+
+改法是让等待发生在客户端内部：`shuyuan_status` 增加重试循环（每 2s 一轮，默认 90s 超时，`SHUYUAN_STATUS_TIMEOUT` 可覆盖），五层全部 `IsReady` 才返回 0，成功和超时各打一份逐层明细。cfg 里的等待降到 `sleep 5`，只当粗闸门。
+
+```text
+loong-smoke.OL0FfT：status 起 31.5s → SA 9901 36.1s / 9905 37.3s → status exit 0 (40.1s)，demo exit 0 (38.1s)
+loong-smoke.ght6ji：status 起 42.8s → demo exit 0 (46.8s) → status exit 0 (48.9s)
+```
+
+两轮都是“客户端先起来、五层后到”，重试把这种错位吃掉了；换成固定 sleep 则必然有一轮踩空。
+
+判定口径也一起改了，写进 `qemu-smoke-test-loongarch.sh` 的 enforcing 分支：**只认 `load_policy success` + 两个客户端 `exit code : 0`**，`insert SA` 降为 `INFO`。理由是 `ght6ji` 这一轮 SAMGR 打点整轮静默、`OL0FfT` 却五条齐全——同镜像换个轮次就变，拿它判定必然出假失败。
+
+客户端域的 AVC 也清零了：`persist_param:file { open read map getattr }`、`dev_unix_socket:dir search`、`dev_console_file:chr_file { read write }` 三条补齐后，`ght6ji` 里 `scontext=u:r:shuyuan_client:s0` 的拒绝为 0（其余 27 条都是 dsoftbus/`init`/`param_watcher` 等系统域的既有噪声）。**至此本域任何一条新 AVC 都可以直接当回归信号看。**
+
+另一个必须记的坑：装机策略不是 `obj/base/security/selinux_adapter/policy.31`（478 KB），而是 `obj/base/security/selinux_adapter/developer/policy.31`（503 KB），落到镜像的 `/system/etc/selinux/targeted/policy/policy.31`。另外二进制策略的 allow 位图定长，加规则不会改变文件大小，用体积比对新旧策略是无效方法。
+
+
 

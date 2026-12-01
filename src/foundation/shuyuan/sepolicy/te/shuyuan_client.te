@@ -28,3 +28,12 @@ allow shuyuan_client shuyuan_client_exec:file { entrypoint execute map read open
 allow shuyuan_client samgr:binder { call transfer };
 allow shuyuan_client { sa_lingtai sa_jianguan sa_heming sa_lingzhong sa_jingzhi }:samgr_class { get };
 allow shuyuan_client { lingtai_service jianguan_service heming_service lingzhong_service jingzhi_service }:binder { call };
+
+# 噪声归零：以下三条是客户端启动期与标准输出触发的拒绝，均不影响退出码。
+# 补齐后本域 AVC 应恒为 0——之后任何一条新 AVC 都可以直接当作回归信号。
+# dsoftbus 的 IPC 线程（OS_IPC_0/1）要在 /dev/socket 下 find
+allow shuyuan_client dev_unix_socket:dir search;
+# 启动时读 persist 参数（先 open 再 read，两个权限都在 file 类上）
+allow shuyuan_client persist_param:file { open read map getattr };
+# 写 /dev/console（init 子进程继承的 fd，printf 落点）
+allow shuyuan_client dev_console_file:chr_file { read write };

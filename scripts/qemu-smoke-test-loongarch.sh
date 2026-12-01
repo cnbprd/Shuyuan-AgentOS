@@ -105,6 +105,44 @@ if [ -s "$WORK_DIR/selinux.log" ]; then
 fi
 
 fail=0
+if [ "${SKIP_INJECT:-0}" = "1" ]; then
+    # enforcing 判定模式：镜像里预置了原生验证客户端，没有 shell 也没有 /data 日志，
+    # 判定改看内核日志——策略加载、五层注册、两个客户端的退出码。
+    echo "--- enforcing 判定（按内核日志，不读 /data 日志）"
+    if grep -q "load_policy success" "$LOG"; then
+        echo "OK   policy load_policy success"
+    else
+        echo "FAIL policy 未加载"
+        fail=1
+    fi
+    # 判据只取两条硬信号：策略加载成功 + 两个原生客户端退出码为 0。
+    # `insert SA` 只作参考——SAMGR 的串口打点通道偶发整体静默（同一镜像换轮次就没了），
+    # 拿它当判据会出假失败；客户端 exit 0 本身已证明五层可查、跨 SA 可调。
+    for id in 9901 9902 9903 9904 9905; do
+        if grep -q "insert SA:$id" "$LOG"; then
+            echo "INFO SAMgr insert SA:$id"
+        else
+            echo "INFO SAMgr insert SA:$id 未打点（通道静默，不影响判定）"
+        fi
+    done
+    for svc in shuyuan_status_native shuyuan_demo_native; do
+        if grep -qE "Child process $svc\(pid [0-9]+\) exit with code : 0" "$LOG"; then
+            echo "OK   $svc exit code 0"
+        else
+            echo "FAIL $svc exit code（期望 0）"
+            fail=1
+        fi
+    done
+    echo "avc 条数: $(grep -ac 'avc:' "$LOG" || true)"
+    echo "QEMU exit: $RC (124 = timeout, expected)"
+    echo "Evidence: $WORK_DIR"
+    if [ "$fail" -ne 0 ]; then
+        echo "SMOKE FAILED"
+        exit 1
+    fi
+    echo "SMOKE OK (enforcing)"
+    exit 0
+fi
 for id in 9901 9902 9903 9904 9905; do
     if grep -q "Publish SA:$id result:0" "$LOG"; then
         echo "OK   Publish SA:$id result:0"

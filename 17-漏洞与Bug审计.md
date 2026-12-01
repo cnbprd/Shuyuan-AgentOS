@@ -311,6 +311,23 @@ bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--nati
 
 顺带把 6.7 的存疑点收口了：`qLcsld` 那轮整份日志里 `SAMGR:` 行数为 0（不是只有 `insert SA` 缺失），五层进程都在且未被回收；此后四轮 enforcing 都稳定出现 `insert SA:9901`–`9905`。判定为**SAMGR 打点通道问题，不是注册失败**。
 
-仍未做：客户端**写文件**形态（专用 `data_file` 标签 + `type_transition`）。当前退出码已能承载同等信息，文件日志留到需要保留明细时再补；客户端的 `/dev/socket`、`persist_param` 两条噪声 allow 也留待下一轮。
+仍未做：客户端**写文件**形态（专用 `data_file` 标签 + `type_transition`）。当前退出码已能承载同等信息，文件日志留到需要保留明细时再补；客户端侧的噪声 allow 已在 6.11 补齐。
+
+### 6.11 判定与等待都不再靠运气（2026-12-01）
+
+**固定 sleep 这条路走到头了。** `loong-smoke.p1CvUV` 这一轮：`bootevent.samgr.ready` 22.9s 置位，`shuyuan_status` 28.0s 启动并当场查询、33.3s 以 `exit 1` 退出，而五层到 30.1–30.3s 才 `ServiceStart`。历史间隔测到 2.7s、7s 级、11s，没有稳定上界；只要客户端比五层早，单次查询就必错。
+
+**改法是把等待塞进客户端**：`status_client.cpp` 增加轮询循环（2s 一轮、默认 90s、`SHUYUAN_STATUS_TIMEOUT` 可覆盖），五层全部 `IsReady` 才返回 0；成功与超时各打一份逐层明细。cfg 的等待降到 `sleep 5`，只当粗闸门。
+
+| 证据 | 客户端启动 | 五层就绪 | 结果 |
+| :--- | :--- | :--- | :--- |
+| `loong-smoke.OL0FfT` | 31.5s | SA 36.1s / 37.3s | status 40.1s `exit 0`，demo 38.1s `exit 0` |
+| `loong-smoke.ght6ji` | 42.8s | 晚于客户端 | demo 46.8s `exit 0`，status 48.9s `exit 0` |
+
+**判定口径同步收紧**：`qemu-smoke-test-loongarch.sh` 的 enforcing 分支只认 `load_policy success` + 两个客户端 `exit code : 0`，通过时打印 `SMOKE OK (enforcing)`；`insert SA` 降为 `INFO`。依据是 `ght6ji` 整轮 `SAMGR:` 行数为 0、`OL0FfT` 五条齐全——同一镜像换轮次就变，拿它判定会出假失败。这也解释了 6.10 末尾 `qLcsld` 的疑点：不是注册失败，是打点通道静默。
+
+**客户端域 AVC 清零**：补 `persist_param:file { open read map getattr }`、`dev_unix_socket:dir search`、`dev_console_file:chr_file { read write }` 后，`ght6ji` 里 `scontext=u:r:shuyuan_client:s0` 的拒绝为 0（总计 27 条全是 dsoftbus、`init`、`param_watcher` 等系统域既有噪声）。**此后本域任何一条新 AVC 都可直接当回归信号。**
+
+**一个差点误判的坑**：装机策略不是 `obj/base/security/selinux_adapter/policy.31`（478,243 B），而是 `obj/base/security/selinux_adapter/developer/policy.31`（502,971 B），最终落到 `/system/etc/selinux/targeted/policy/policy.31`。而且二进制策略的 allow 位图定长，**加规则不会改变文件大小**——用体积比对策略新旧完全无效，只能靠起机后的 AVC 行为验证。
 
 

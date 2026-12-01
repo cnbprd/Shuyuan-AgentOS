@@ -18,6 +18,10 @@
 - 新增 `scripts/loongarch/relabel-images.sh`：把“`rdump` 保结构 + `e2fsdroid` 重打标签 + 可选切 enforcing/预置客户端 cfg”固化成一条命令，产物目录可直接喂给冒烟脚本；据此生成的两组镜像均复现了闭环结果。
 - 修正 `shuyuan_native.cfg` 等待值：`sleep 8` 在快启动轮会让状态查询抢在五层注册之前（`exit 1`），实测 `samgr.ready` 到首个 `insert SA` 的间隔为 2.7–11s，改为 `sleep 20`。
 - 根治镜像不带标签：根因是 `device/qemu/loongarch64_virt/linux/images/{system,vendor}_image_conf.txt` 漏了 `--file_context`（`mkextimage.py` 收到才给 `e2fsdroid` 加 `-S`）。新增 `scripts/loongarch/enable-image-file-contexts.sh` 幂等补配置；只重建 `build/ohos/images:{system,vendor}_image`（1090 步）后镜像自带 `samain_exec`/`init_exec`/`vendor_etc_file`，加 `--gn-args selinux_adapter_enforce=true` 即为 enforcing 镜像，起机后五层注册、两个客户端 `exit 0`（证据 `loong-smoke.gCqznQ`）。`relabel-images.sh` 降级为旧镜像回退手段。
+- 时序不再靠固定 sleep：`shuyuan_status` 增加轮询重试（2s 一轮、默认 90s、`SHUYUAN_STATUS_TIMEOUT` 可覆盖），五层全就绪才返回 0；`shuyuan_native.cfg` 的等待降到 `sleep 5`。依据是 `loong-smoke.p1CvUV`——客户端 28.0s 查询时五层 30.1s 才起，单次查询必然踩空。
+- 冒烟脚本新增 enforcing 判定分支：`SKIP_INJECT=1` 时只认 `load_policy success` + 两个客户端 `exit code : 0`，通过打印 `SMOKE OK (enforcing)`；`insert SA` 降为 `INFO`（`loong-smoke.ght6ji` 整轮无打点、`OL0FfT` 齐全，说明该通道不稳）。
+- `shuyuan_client` 域噪声 AVC 清零：补 `persist_param:file { open read map getattr }`、`dev_unix_socket:dir search`、`dev_console_file:chr_file { read write }`；`loong-smoke.ght6ji` 中本域拒绝为 0。
+- 记录策略产物坑：装机策略是 `obj/base/security/selinux_adapter/developer/policy.31`（≈503 KB），不是同目录 `policy.31`（≈478 KB）；且加 allow 不改变二进制策略体积，不能用体积比对版本。
 - SELinux 接线完成：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，五层策略以 permissive 编译进 `policy.31`；启动后五层各自进入 `u:r:<层>_service:s0`，5/5 与跨 SA demo 全部通过（证据 `loong-smoke.hxOMpH`）。enforcing 未验证，前置条件见审计文档 6.6。
 
 ### 新增

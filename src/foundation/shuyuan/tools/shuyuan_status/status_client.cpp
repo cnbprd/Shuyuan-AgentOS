@@ -7,6 +7,10 @@
  *
  * 用途：不依赖 hidumper，直接通过 samgr 查询 9901–9905 是否存在，
  * 并调用各层 IsReady 输出稳定状态行，供 QEMU 串口测试或镜像内脚本使用。
+ *
+ * 为什么内置重试：TCG 下从 bootevent.samgr.ready 到五层注册完成的间隔实测
+ * 在 2.7s–22s 之间浮动，任何固定 sleep 都会被慢启动轮冲垮。客户端自己轮询，
+ * 才能在任意启动速度下给出稳定结论。超时由 SHUYUAN_STATUS_TIMEOUT 覆盖（默认 90s）。
  */
 
 #include "i_lingtai_service.h"
@@ -23,7 +27,10 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <thread>
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -31,6 +38,8 @@ using namespace OHOS::Shuyuan;
 namespace {
 
 bool g_allReady = true;
+int g_present = 0;
+int g_ready = 0;
 
 sptr<IRemoteObject> GetRemote(int32_t saId)
 {
@@ -42,40 +51,96 @@ sptr<IRemoteObject> GetRemote(int32_t saId)
 }
 
 template<typename Proxy>
-void QueryLayer(int32_t saId, const char *name)
+void QueryLayer(int32_t saId, const char *name, bool verbose)
 {
     auto proxy = iface_cast<Proxy>(GetRemote(saId));
     if (proxy == nullptr) {
-        std::printf("[shuyuan-status] sa=%d name=%s present=0 ready=0\n", saId, name);
+        if (verbose) {
+            std::printf("[shuyuan-status] sa=%d name=%s present=0 ready=0\n", saId, name);
+        }
         g_allReady = false;
         return;
     }
+    ++g_present;
     bool ready = false;
     auto ret = proxy->IsReady(ready);
-    std::printf("[shuyuan-status] sa=%d name=%s present=1 ready=%d ret=%d\n",
-        saId, name, ready ? 1 : 0, static_cast<int>(ret));
+    if (verbose) {
+        std::printf("[shuyuan-status] sa=%d name=%s present=1 ready=%d ret=%d\n",
+            saId, name, ready ? 1 : 0, static_cast<int>(ret));
+    }
     if (ret != SHUYUAN_OK || !ready) {
         g_allReady = false;
+        return;
     }
+    ++g_ready;
+}
+
+// 返回 true 表示五层全部就绪；verbose 控制是否打印逐层明细。
+bool QueryAll(bool verbose)
+{
+    g_allReady = true;
+    g_present = 0;
+    g_ready = 0;
+
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        if (verbose) {
+            std::printf("[shuyuan-status] samgr=unavailable\n");
+        }
+        g_allReady = false;
+        return false;
+    }
+    if (verbose) {
+        std::printf("[shuyuan-status] samgr=ready\n");
+    }
+
+    QueryLayer<ILingtaiService>(9901, "lingtai", verbose);
+    QueryLayer<IJianguanService>(9902, "jianguan", verbose);
+    QueryLayer<IHemingService>(9903, "heming", verbose);
+    QueryLayer<ILingzhongService>(9904, "lingzhong", verbose);
+    QueryLayer<IJingzhiService>(9905, "jingzhi", verbose);
+
+    if (verbose) {
+        std::printf("[shuyuan-status] summary=%s\n", g_allReady ? "5/5 ready" : "not ready");
+    }
+    return g_allReady;
+}
+
+int ReadTimeout()
+{
+    constexpr int kDefaultSec = 90;
+    const char *env = std::getenv("SHUYUAN_STATUS_TIMEOUT");
+    if (env == nullptr) {
+        return kDefaultSec;
+    }
+    int v = std::atoi(env);
+    return v > 0 ? v : kDefaultSec;
 }
 
 } // namespace
 
 int main()
 {
-    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
-    if (samgr == nullptr) {
-        std::printf("[shuyuan-status] samgr=unavailable\n");
-        return 1;
+    const int timeoutSec = ReadTimeout();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+
+    int attempt = 0;
+    for (;;) {
+        ++attempt;
+        // 每次轮询只打一行进度，避免把串口刷满；成功或最后一轮才打明细。
+        const bool lastChance = std::chrono::steady_clock::now() + std::chrono::seconds(2) >= deadline;
+        if (QueryAll(lastChance)) {
+            // 成功时补一份逐层明细，供冒烟脚本 grep。
+            QueryAll(true);
+            return 0;
+        }
+        std::printf("[shuyuan-status] attempt=%d present=%d/5 ready=%d/5\n", attempt, g_present, g_ready);
+        if (lastChance) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(2));
     }
-    std::printf("[shuyuan-status] samgr=ready\n");
-
-    QueryLayer<ILingtaiService>(9901, "lingtai");
-    QueryLayer<IJianguanService>(9902, "jianguan");
-    QueryLayer<IHemingService>(9903, "heming");
-    QueryLayer<ILingzhongService>(9904, "lingzhong");
-    QueryLayer<IJingzhiService>(9905, "jingzhi");
-
-    std::printf("[shuyuan-status] summary=%s\n", g_allReady ? "5/5 ready" : "not ready");
-    return g_allReady ? 0 : 1;
+    std::printf("[shuyuan-status] timeout after %ds\n", timeoutSec);
+    QueryAll(true);
+    return 1;
 }
