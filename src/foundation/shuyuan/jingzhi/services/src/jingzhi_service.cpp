@@ -4,9 +4,11 @@
  */
 #include "jingzhi_service.h"
 #include "hilog/log.h"
+#include "ipc_skeleton.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <set>
 
 namespace OHOS {
 using HiviewDFX::HiLog;
@@ -72,15 +74,19 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
         return SHUYUAN_ERR_INVALID_PARAM;
     }
 
-    // 第一版占位静态策略：显式前缀 + 默认拒绝。
-    // 不是安全边界：没有调用方身份、授权令牌或下游强制校验；正式版必须补这三项。
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
     const std::string normalized = NormalizeAction(action);
+
+    // 服务端动作白名单：只有这些动词可能被放行。调用方写的 `allow:` 只是“请求”，
+    // 不是判决——动词不在表内，无论前缀写什么一律拒绝。
+    static const std::set<std::string> kAllowedVerbs = {
+        "query", "summary", "dispatch", "finish", "audit",
+    };
+
     if (subject.empty()) {
         verdict = VERDICT_DENY;
         reason = "empty subject";
-    } else if (normalized.rfind("allow:", 0) == 0) {
-        verdict = VERDICT_ALLOW;
-        reason = "explicit allow rule";
     } else if (normalized.rfind("deny:", 0) == 0) {
         verdict = VERDICT_DENY;
         reason = "explicit deny rule";
@@ -88,12 +94,31 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
         verdict = VERDICT_PENDING;
         reason = "requires approval";
     } else {
-        verdict = VERDICT_DENY;
-        reason = "unknown action: default deny";
+        std::string verb = normalized;
+        if (verb.rfind("allow:", 0) == 0) {
+            verb = verb.substr(6);
+        }
+        const size_t sep = verb.find(':');
+        if (sep != std::string::npos) {
+            verb = verb.substr(0, sep);
+        }
+        if (kAllowedVerbs.count(verb) == 0) {
+            verdict = VERDICT_DENY;
+            reason = "verb not in server allowlist: " + verb;
+        } else if (!IsPrivilegedUid(callerUid)) {
+            // 动词合法，但调用方不是特权身份。阶段一用 UID 作粗边界，
+            // 后续接入权限子系统后换成调用链 token 校验。
+            verdict = VERDICT_DENY;
+            reason = "untrusted caller uid=" + std::to_string(callerUid);
+        } else {
+            verdict = VERDICT_ALLOW;
+            reason = "server allowlist: " + verb;
+        }
     }
 
-    HiLog::Info(LABEL, "PreAuthorize subject=%{public}s action=%{public}s verdict=%{public}d.",
-        subject.c_str(), normalized.c_str(), verdict);
+    HiLog::Info(LABEL, "PreAuthorize subject=%{public}s action=%{public}s verdict=%{public}d "
+        "caller uid=%{public}d pid=%{public}d.",
+        subject.c_str(), normalized.c_str(), verdict, callerUid, callerPid);
     return SHUYUAN_OK;
 }
 

@@ -170,7 +170,7 @@ enforcing 下 `GetSystemAbility(9901)` 或 binder 调用会被拒，表现为“
 | 缺陷 | 状态 | 说明 |
 | :--- | :--- | :--- |
 | P0-1 SELinux 未进入产品构建 | **已接线（permissive）** | 策略编译进镜像、五层各自进入独立域、5/5 与 demo 通过；enforcing 未验证，见 6.6 |
-| P0-2 敬止授权非强制边界 | **未修** | 仍靠调用方自填 `allow:` 前缀 |
+| P0-2 敬止授权非强制边界 | **已修（第一版强制）** | 授权改由服务端动词白名单 + 特权 UID 判定；任务加属主，跨属主改状态/挂接/收口返回 `-4`，非特权验证器实测全拒，见 6.12 |
 | P0-3 冒烟假通过 | 已修 | 严格判定随 `7426cc6` 入库并两次跑通 |
 | P1 移植补丁不可复现 | **部分** | 8 个文件的指纹已入库，补丁体本身无法生成（见 6.3） |
 | P1 五层库缺 `shlib_type="sa"` 等构建告警 | 未修 | 低风险，未动 |
@@ -329,5 +329,31 @@ bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--nati
 **客户端域 AVC 清零**：补 `persist_param:file { open read map getattr }`、`dev_unix_socket:dir search`、`dev_console_file:chr_file { read write }` 后，`ght6ji` 里 `scontext=u:r:shuyuan_client:s0` 的拒绝为 0（总计 27 条全是 dsoftbus、`init`、`param_watcher` 等系统域既有噪声）。**此后本域任何一条新 AVC 都可直接当回归信号。**
 
 **一个差点误判的坑**：装机策略不是 `obj/base/security/selinux_adapter/policy.31`（478,243 B），而是 `obj/base/security/selinux_adapter/developer/policy.31`（502,971 B），最终落到 `/system/etc/selinux/targeted/policy/policy.31`。而且二进制策略的 allow 位图定长，**加规则不会改变文件大小**——用体积比对策略新旧完全无效，只能靠起机后的 AVC 行为验证。
+
+### 6.12 P0-2：从“自证授权”到服务端强制（2026-12-01）
+
+原来的洞很清楚：`PreAuthorize` 只看调用方自己写的 `allow:` 前缀，等于谁都能给自己发通行证；任务侧的 `UpdateTaskStatus` / `AttachTask` / `FinishTask` 完全不看调用方，也不看任务归属。
+
+**改法一：授权判定搬到服务端。** 敬止维护动词白名单（`query / summary / dispatch / finish / audit`）。调用方的 `allow:` 只是请求，动词不在表内一律 DENY；动词合法还要过第二道——调用方必须是特权 UID（root / system）。`deny:` 与 `pending:` 语义保留。判定依据是 `IPCSkeleton::GetCallingUid()` 的真实 IPC 身份，不接受任何自报字段。
+
+**改法二：任务有属主。** 灵台在 `SubmitIntent` 时把调用方 UID 写进 `TaskRecord`，`UpdateTaskStatus` 只放行属主或特权身份；新增 `GetTaskOwner`（事务码 8）供闭环层查询。令终的 `AttachTask` / `FinishTask` 先查属主再动手，查不到归属就 fail-closed 拒绝。和鸣的 `DispatchPlan` 阶段一只允许特权身份，plan 与任务的归属对齐留到编排层。
+
+**验证器不是“跑通就算”，而是要求“必须被拒”。** `shuyuan_status --guard` 以 uid 2000 运行，六项检查全过才返回 0；任一失败给出专属退出码（31 白名单未拦 / 32 非特权未拦 / 33 属主不符 / 34–36 越权未被拒 / 37 原状态被污染），stdout 不进内核日志也能按码定位。
+
+```text
+loong-smoke.7ezQ55（enforcing）：
+ServiceStart started info shuyuan_guard_native(pid 179 uid 2000)
+Child process shuyuan_status_native(pid 172) exit with code : 0
+Child process shuyuan_demo_native(pid 175)   exit with code : 0
+Child process shuyuan_guard_native(pid 179)  exit with code : 0
+本域 AVC：0
+```
+
+三个 0 合起来说明：正向链路（root 建任务、授权、下发、收口）仍然通；非特权身份自填 `allow:rm-rf` 与 `allow:query:demo` 都被拒；对 root 的 `T-2001` 改状态、挂接、收口三次尝试均返回 `-4`，且原任务仍是 `done`。
+
+**仍未闭合的部分（要写清楚，别当已解决）**：
+- 特权身份（root / system）可跨属主操作任务，这是阶段一的取舍；真正的调用链鉴权要等权限子系统（token / access token）接入。
+- 和鸣只做了身份门禁，没有校验 `planId` 是否属于该调用方——需要与灵台任务表对齐。
+- `GetTaskOwner` 是新增的公开 IPC，任何进程可查任意任务属主；属主 UID 本身不算机密，但如果后续任务 ID 变成敏感信息，这个方法要加访问控制。
 
 

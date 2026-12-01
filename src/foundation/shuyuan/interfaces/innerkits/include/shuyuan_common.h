@@ -17,6 +17,19 @@ inline constexpr int32_t SHUYUAN_OK = 0;
 inline constexpr int32_t SHUYUAN_ERR_IPC = -1;
 inline constexpr int32_t SHUYUAN_ERR_NOT_FOUND = -2;
 inline constexpr int32_t SHUYUAN_ERR_INVALID_PARAM = -3;
+// 调用方没有该操作的权限（如非任务属主修改任务状态）。只在服务侧判定后返回，
+// 不接受调用方自带凭据。
+inline constexpr int32_t SHUYUAN_ERR_PERMISSION_DENIED = -4;
+
+// 阶段一的身份边界：root 与 system 视为特权身份，可跨属主更新任务；
+// 其余 UID 只能操作自己创建的任务。更细的 SA 身份（token / 调用链）留给权限子系统。
+inline constexpr int32_t SHUYUAN_UID_ROOT = 0;
+inline constexpr int32_t SHUYUAN_UID_SYSTEM = 1000;
+
+inline bool IsPrivilegedUid(int32_t uid)
+{
+    return uid == SHUYUAN_UID_ROOT || uid == SHUYUAN_UID_SYSTEM;
+}
 
 // 就绪里程碑参数名（与 04-启动时序-载阳.md 第 3 节对齐）。
 // 参数前缀规范（sys./persist.）与写入 API（SetParameter 等）以真实源码树为准，待核实。

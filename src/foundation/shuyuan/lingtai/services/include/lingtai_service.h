@@ -36,13 +36,19 @@ public:
         std::string& taskId) override;
     int32_t GetTaskStatus(const std::string& taskId, std::string& status) override;
     int32_t UpdateTaskStatus(const std::string& taskId, const std::string& status) override;
+    int32_t GetTaskOwner(const std::string& taskId, int32_t& ownerUid) override;
     int32_t IsReady(bool& ready) override;
     int32_t GetBootStatus(std::string& status) override;
 
 private:
+    struct TaskRecord {
+        std::string status;
+        int32_t ownerUid = -1;
+    };
+
     std::mutex mutex_;
     std::map<std::string, std::string> agentRegistry_; // agentId -> 能力描述
-    std::map<std::string, std::string> taskStatus_;    // taskId -> 状态
+    std::map<std::string, TaskRecord> taskStatus_;     // taskId -> 状态 + 属主
     int32_t agentSeq_ = 0;
     int32_t taskSeq_ = 0;
     bool ready_ = false;

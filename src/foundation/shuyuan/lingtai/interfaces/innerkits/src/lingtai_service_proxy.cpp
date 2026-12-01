@@ -116,6 +116,27 @@ int32_t LingtaiServiceProxy::UpdateTaskStatus(const std::string& taskId, const s
     return reply.ReadInt32();
 }
 
+int32_t LingtaiServiceProxy::GetTaskOwner(const std::string& taskId, int32_t& ownerUid)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+
+    int32_t error = Remote()->SendRequest(GET_TASK_OWNER, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        ownerUid = reply.ReadInt32();
+    }
+    return err;
+}
+
 int32_t LingtaiServiceProxy::IsReady(bool& ready)
 {
     MessageParcel data;

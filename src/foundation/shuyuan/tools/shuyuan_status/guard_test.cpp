@@ -1,0 +1,155 @@
+/*
+ * Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
+ * 枢元智能体操作系统 · 授权/归属强制边界验证器（非特权身份）
+ *
+ * 以 uid=2000 运行同一个 shuyuan_status 二进制（`shuyuan_status --guard`）：
+ *   1) 授权结论由服务端白名单决定，调用方自填 `allow:` 不能换来放行；
+ *   2) 任务有属主，非属主改状态、挂接、收口一律被拒，且原任务状态不被污染。
+ *
+ * 为什么复用 status 二进制而不单独建 target：tools 这个 part 的依赖校验只允许
+ * 自身目录下的目标，新增外部依赖目标会被 check_build_target 拦下；而 status
+ * 已链接全部五层接口，加一个模式比新增 part 更稳。
+ *
+ * 前置：同一轮启动里 demo 客户端（root）已创建 T-2001 并收口为 done。
+ * 找不到该任务时会轮询等待，超时则 FAIL——不允许“没测到就算过”。
+ */
+
+#include "i_lingtai_service.h"
+#include "i_jingzhi_service.h"
+#include "i_lingzhong_service.h"
+#include "lingtai_service_proxy.h"
+#include "jingzhi_service_proxy.h"
+#include "lingzhong_service_proxy.h"
+#include "iservice_registry.h"
+#include "iremote_object.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <thread>
+#include <unistd.h>
+
+using namespace OHOS;
+using namespace OHOS::Shuyuan;
+
+namespace {
+
+bool g_pass = true;
+int g_failCode = 0;
+
+sptr<IRemoteObject> GetRemote(int32_t saId)
+{
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return nullptr;
+    }
+    return samgr->GetSystemAbility(saId);
+}
+
+// stdout 不进内核日志，失败项编号直接作为退出码，便于按码定位。
+void Check(const char *name, bool ok, int code)
+{
+    std::printf("[shuyuan-guard] %s=%s\n", name, ok ? "ok" : "FAIL");
+    if (!ok) {
+        g_pass = false;
+        if (g_failCode == 0) {
+            g_failCode = code;
+        }
+    }
+}
+
+// 等服务端把 demo 的任务建出来：查不到就继续等，超时 FAIL。
+bool WaitTaskOwner(const sptr<ILingtaiService> &proxy, const std::string &taskId,
+    int32_t expectedOwner, int timeoutSec, int32_t &ownerOut)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+    for (;;) {
+        int32_t owner = -1;
+        int32_t ret = proxy->GetTaskOwner(taskId, owner);
+        if (ret == SHUYUAN_OK) {
+            ownerOut = owner;
+            return owner == expectedOwner;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::printf("[shuyuan-guard] wait owner timeout, ret=%d\n", ret);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+}
+
+} // namespace
+
+int RunShuyuanGuardChecks(int argc, char **argv)
+{
+    const std::string targetTask = argc > 1 ? argv[1] : "T-2001";
+    const int32_t selfUid = static_cast<int32_t>(getuid());
+    std::printf("[shuyuan-guard] uid=%d target=%s\n", selfUid, targetTask.c_str());
+
+    auto jingzhi = iface_cast<IJingzhiService>(GetRemote(JINGZHI_SA_ID));
+    auto lingtai = iface_cast<ILingtaiService>(GetRemote(LINGTAI_SA_ID));
+    auto lingzhong = iface_cast<ILingzhongService>(GetRemote(LINGZHONG_SA_ID));
+    if (jingzhi == nullptr || lingtai == nullptr || lingzhong == nullptr) {
+        std::printf("[shuyuan-guard] proxy null, abort\n");
+        return 26;
+    }
+
+    // 1. 自填 allow: 不换来放行——动词不在服务端白名单内。
+    int32_t verdict = VERDICT_ALLOW;
+    std::string reason;
+    if (jingzhi->PreAuthorize("guard", "allow:rm-rf", verdict, reason) != SHUYUAN_OK) {
+        std::printf("[shuyuan-guard] PreAuthorize ipc failed\n");
+        return 28;
+    }
+    std::printf("[shuyuan-guard] verdict1=%d reason=%s\n", verdict, reason.c_str());
+    Check("allow_prefix_rejected", verdict == VERDICT_DENY &&
+        reason.find("allowlist") != std::string::npos, 31);
+
+    // 2. 动词合法但身份不可信，仍须拒绝。
+    verdict = VERDICT_ALLOW;
+    reason.clear();
+    if (jingzhi->PreAuthorize("guard", "allow:query:demo", verdict, reason) != SHUYUAN_OK) {
+        std::printf("[shuyuan-guard] PreAuthorize ipc failed\n");
+        return 28;
+    }
+    std::printf("[shuyuan-guard] verdict2=%d reason=%s\n", verdict, reason.c_str());
+    Check("untrusted_uid_rejected", verdict == VERDICT_DENY &&
+        reason.find("untrusted") != std::string::npos, 32);
+
+    // 3. 找到 demo 的任务并确认属主不是自己。
+    int32_t owner = -1;
+    if (!WaitTaskOwner(lingtai, targetTask, 0, 120, owner)) {
+        std::printf("[shuyuan-guard] victim task owner mismatch: %d\n", owner);
+        std::printf("[shuyuan-guard] result=FAIL\n");
+        return 27;
+    }
+    std::printf("[shuyuan-guard] victim_owner=%d\n", owner);
+    Check("victim_owner_is_root", owner == 0 && owner != selfUid, 33);
+
+    // 4. 非属主改状态、挂接、收口，全部必须被拒。
+    int32_t ret = lingtai->UpdateTaskStatus(targetTask, "hacked");
+    std::printf("[shuyuan-guard] update_ret=%d\n", ret);
+    Check("update_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 34);
+
+    ret = lingzhong->AttachTask(targetTask);
+    std::printf("[shuyuan-guard] attach_ret=%d\n", ret);
+    Check("attach_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 35);
+
+    std::string finalState;
+    ret = lingzhong->FinishTask(targetTask, "guard was here", finalState);
+    std::printf("[shuyuan-guard] finish_ret=%d\n", ret);
+    Check("finish_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 36);
+
+    // 5. 原任务状态未被污染。
+    std::string status;
+    ret = lingtai->GetTaskStatus(targetTask, status);
+    std::printf("[shuyuan-guard] task_status=%s ret=%d\n", status.c_str(), ret);
+    Check("victim_state_intact", ret == SHUYUAN_OK && status == "done", 37);
+
+    std::printf("[shuyuan-guard] result=%s\n", g_pass ? "PASS" : "FAIL");
+    return g_pass ? 0 : g_failCode;
+}

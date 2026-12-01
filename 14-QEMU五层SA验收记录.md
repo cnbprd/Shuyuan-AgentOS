@@ -293,5 +293,19 @@ loong-smoke.ght6ji：status 起 42.8s → demo exit 0 (46.8s) → status exit 0 
 
 另一个必须记的坑：装机策略不是 `obj/base/security/selinux_adapter/policy.31`（478 KB），而是 `obj/base/security/selinux_adapter/developer/policy.31`（503 KB），落到镜像的 `/system/etc/selinux/targeted/policy/policy.31`。另外二进制策略的 allow 位图定长，加规则不会改变文件大小，用体积比对新旧策略是无效方法。
 
+## 15. P0-2 强制边界验收（2026-12-01）
+
+同一个 `shuyuan_status` 二进制加 `--guard` 后以 UID 2000 运行，做六件事：两次授权请求（自填 `allow:rm-rf`、合法动词但非特权身份）必须被拒；查 demo 任务属主（应为 0）；对属主为 root 的任务改状态、挂接、收口必须全部返回 `-4`；原任务状态必须仍是 `done`。任一不满足即非 0 退出，退出码按失败项编号。
+
+```text
+loong-smoke.7ezQ55（enforcing）
+ServiceStart started info shuyuan_guard_native(pid 179 uid 2000)
+Child process shuyuan_status_native(pid 172) exit with code : 0
+Child process shuyuan_demo_native(pid 175)   exit with code : 0
+Child process shuyuan_guard_native(pid 179)  exit with code : 0
+```
+
+`uid 2000` 由 init 日志直接确认，不是推断；本域 AVC 为 0。三个 0 同时成立意味着：正向链路没被安全改动打断，越权路径确实被服务端挡住。设计细节与残留风险见 `17-漏洞与Bug审计.md` 6.12。
+
 
 

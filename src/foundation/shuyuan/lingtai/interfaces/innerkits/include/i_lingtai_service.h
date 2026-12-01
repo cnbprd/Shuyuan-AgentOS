@@ -31,6 +31,7 @@ public:
         IS_READY = 5,
         GET_BOOT_STATUS = 6,
         UPDATE_TASK_STATUS = 7,
+        GET_TASK_OWNER = 8,
     };
 
     /**
@@ -60,9 +61,16 @@ public:
 
     /**
      * 更新任务状态。由编排层或闭环层回写，用于让灵台的调度视图跟随真实终态。
-     * 调用方必须先具备任务归属关系；当前骨架未实现调用方鉴权，正式版需补授权校验。
+     * 服务侧校验：调用方必须是任务属主，或特权身份（root / system）；
+     * 否则返回 SHUYUAN_ERR_PERMISSION_DENIED。调用方无法自证身份，判定只看 IPC 真实 UID。
      */
     virtual int32_t UpdateTaskStatus(const std::string& taskId, const std::string& status) = 0;
+
+    /**
+     * 查询任务属主 UID。闭环层在挂接/收口前用它做归属校验。
+     * 任务不存在返回 SHUYUAN_ERR_NOT_FOUND。
+     */
+    virtual int32_t GetTaskOwner(const std::string& taskId, int32_t& ownerUid) = 0;
 
     /** 查询本层是否就绪（IPC 可响应）。进程启动 ≠ 服务就绪。 */
     virtual int32_t IsReady(bool& ready) = 0;

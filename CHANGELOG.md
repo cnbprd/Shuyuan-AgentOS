@@ -22,6 +22,9 @@
 - 冒烟脚本新增 enforcing 判定分支：`SKIP_INJECT=1` 时只认 `load_policy success` + 两个客户端 `exit code : 0`，通过打印 `SMOKE OK (enforcing)`；`insert SA` 降为 `INFO`（`loong-smoke.ght6ji` 整轮无打点、`OL0FfT` 齐全，说明该通道不稳）。
 - `shuyuan_client` 域噪声 AVC 清零：补 `persist_param:file { open read map getattr }`、`dev_unix_socket:dir search`、`dev_console_file:chr_file { read write }`；`loong-smoke.ght6ji` 中本域拒绝为 0。
 - 记录策略产物坑：装机策略是 `obj/base/security/selinux_adapter/developer/policy.31`（≈503 KB），不是同目录 `policy.31`（≈478 KB）；且加 allow 不改变二进制策略体积，不能用体积比对版本。
+- P0-2 强制边界第一版：敬止 `PreAuthorize` 改为服务端动词白名单（`query/summary/dispatch/finish/audit`）+ 特权 UID 判定，调用方自填 `allow:` 不再换来放行；灵台 `SubmitIntent` 记录任务属主，`UpdateTaskStatus` 与令终 `AttachTask`/`FinishTask` 只放行属主或特权身份，跨属主统一返回新增的 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）；新增 `GetTaskOwner`（IPC 事务码 8）。
+- 新增非特权验证模式 `shuyuan_status --guard`（uid 2000）：自填 allow、非特权合法动词、跨属主改状态/挂接/收口、原状态完整性共六项，必须全部被拒才返回 0；失败按项给出 31–37 的退出码。证据 `loong-smoke.7ezQ55`，三客户端均 `exit 0`、本域 AVC 为 0。
+- 冒烟脚本 enforcing 判定扩展到三个客户端（status / demo / guard）。
 - SELinux 接线完成：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，五层策略以 permissive 编译进 `policy.31`；启动后五层各自进入 `u:r:<层>_service:s0`，5/5 与跨 SA demo 全部通过（证据 `loong-smoke.hxOMpH`）。enforcing 未验证，前置条件见审计文档 6.6。
 
 ### 新增

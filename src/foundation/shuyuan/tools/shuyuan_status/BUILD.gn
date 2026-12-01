@@ -6,6 +6,7 @@ import("//build/ohos.gni")
 ohos_executable("shuyuan_status") {
     sources = [
         "status_client.cpp",
+        "guard_test.cpp",
     ]
 
     include_dirs = [

@@ -63,6 +63,16 @@ int32_t LingtaiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             reply.WriteInt32(err);
             return SHUYUAN_OK;
         }
+        case GET_TASK_OWNER: {
+            std::string taskId = data.ReadString();
+            int32_t ownerUid = -1;
+            int32_t err = GetTaskOwner(taskId, ownerUid);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt32(ownerUid);
+            }
+            return SHUYUAN_OK;
+        }
         case IS_READY: {
             bool ready = false;
             int32_t err = IsReady(ready);

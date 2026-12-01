@@ -7,6 +7,7 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "hilog/log.h"
+#include "ipc_skeleton.h"
 
 namespace OHOS {
 using HiviewDFX::HiLog;
@@ -14,6 +15,47 @@ namespace Shuyuan {
 
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001804, "ShuyuanLingzhong"};
+
+// 向灵台查任务属主。灵台不可达或任务不存在时返回错误，调用方据此拒绝，
+// 采用 fail-closed：查不到归属不等于“无主可动”。
+int32_t QueryTaskOwner(const std::string& taskId, int32_t& ownerUid)
+{
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto remote = samgr->GetSystemAbility(LINGTAI_SA_ID);
+    if (remote == nullptr) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    auto proxy = iface_cast<ILingtaiService>(remote);
+    if (proxy == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return proxy->GetTaskOwner(taskId, ownerUid);
+}
+
+// 归属校验：特权身份直接放行；其余调用方必须与灵台登记的属主一致。
+int32_t CheckTaskOwnership(const std::string& taskId, const char *operation)
+{
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    if (IsPrivilegedUid(callerUid)) {
+        return SHUYUAN_OK;
+    }
+    int32_t ownerUid = -1;
+    int32_t ret = QueryTaskOwner(taskId, ownerUid);
+    if (ret != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "%{public}s denied: task=%{public}s owner lookup ret=%{public}d.",
+            operation, taskId.c_str(), ret);
+        return ret;
+    }
+    if (ownerUid != callerUid) {
+        HiLog::Error(LABEL, "%{public}s denied: task=%{public}s caller=%{public}d owner=%{public}d.",
+            operation, taskId.c_str(), callerUid, ownerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    return SHUYUAN_OK;
+}
 }
 
 REGISTER_SYSTEM_ABILITY_BY_ID(LingzhongService, LINGZHONG_SA_ID, true);
@@ -52,6 +94,10 @@ int32_t LingzhongService::AttachTask(const std::string& taskId)
     if (taskId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    int32_t check = CheckTaskOwnership(taskId, "AttachTask");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     if (taskState_.find(taskId) == taskState_.end()) {
         taskState_[taskId] = "attached";
@@ -64,6 +110,10 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
 {
     if (taskId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    int32_t check = CheckTaskOwnership(taskId, "FinishTask");
+    if (check != SHUYUAN_OK) {
+        return check;
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);

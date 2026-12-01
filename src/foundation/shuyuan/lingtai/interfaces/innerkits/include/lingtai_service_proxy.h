@@ -27,6 +27,7 @@ public:
         std::string& taskId) override;
     int32_t GetTaskStatus(const std::string& taskId, std::string& status) override;
     int32_t UpdateTaskStatus(const std::string& taskId, const std::string& status) override;
+    int32_t GetTaskOwner(const std::string& taskId, int32_t& ownerUid) override;
     int32_t IsReady(bool& ready) override;
     int32_t GetBootStatus(std::string& status) override;
 

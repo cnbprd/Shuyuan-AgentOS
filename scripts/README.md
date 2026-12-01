@@ -128,7 +128,7 @@ SKIP_INJECT=1 OUT_DIR=/root/oh/out/qemu-loongarch64-linux BOOT_TIMEOUT=200 \
   bash scripts/qemu-smoke-test-loongarch.sh
 ```
 
-判定不再依赖 `/data` 日志：`SKIP_INJECT=1` 会进入 enforcing 判定分支，只认三条硬信号——`load_policy success`、`shuyuan_status_native` 与 `shuyuan_demo_native` 的 `exit code : 0`，通过时打印 `SMOKE OK (enforcing)`。`insert SA` 降为 `INFO`：SAMGR 的串口打点通道会整轮静默（同一镜像换轮次就没了），拿它当判据会出假失败；客户端 `exit 0` 本身已证明五层可查、跨 SA 可调。
+判定不再依赖 `/data` 日志：`SKIP_INJECT=1` 会进入 enforcing 判定分支，只认 `load_policy success` 加三个客户端（`shuyuan_status_native`、`shuyuan_demo_native`、`shuyuan_guard_native`）的 `exit code : 0`，通过时打印 `SMOKE OK (enforcing)`。其中 guard 以 uid 2000 跑 `shuyuan_status --guard`，只有“越权全部被拒”才返回 0。`insert SA` 降为 `INFO`：SAMGR 的串口打点通道会整轮静默（同一镜像换轮次就没了），拿它当判据会出假失败；客户端 `exit 0` 本身已证明五层可查、跨 SA 可调。
 
 验证客户端 cfg 属测试件、不进包：打包后注入并补标签即可——`debugfs -w -R "write <cfg> /system/etc/init/shuyuan_native.cfg"`，再 `debugfs -w -R "ea_set /system/etc/init/shuyuan_native.cfg security.selinux u:object_r:system_etc_file:s0"`。注意 `debugfs` 不做符号链接解析，必须写 `/system/etc/init/...` 而不是 `/etc/init/...`；`write` 的参数按空格切分，源路径不能带空格，先把 cfg 拷到 `/root/` 再写入。
 

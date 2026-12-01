@@ -4,6 +4,7 @@
  */
 #include "lingtai_service.h"
 #include "hilog/log.h"
+#include "ipc_skeleton.h"
 
 namespace OHOS {
 using HiviewDFX::HiLog;
@@ -86,8 +87,11 @@ int32_t LingtaiService::SubmitIntent(const std::string& intent, const std::strin
     taskSeq_++;
     taskId = "T-" + std::to_string(2000 + taskSeq_);
     // 第一版仅登记为 pending；编排下发由后续接入的和鸣与外部运行时完成。
-    taskStatus_[taskId] = "pending";
-    HiLog::Info(LABEL, "Intent accepted as task %{public}s.", taskId.c_str());
+    // 归属取 IPC 真实 UID，不接受调用方自报身份。
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    taskStatus_[taskId] = TaskRecord { "pending", callerUid };
+    HiLog::Info(LABEL, "Intent accepted as task %{public}s, owner uid=%{public}d.",
+        taskId.c_str(), callerUid);
     return SHUYUAN_OK;
 }
 
@@ -98,7 +102,7 @@ int32_t LingtaiService::GetTaskStatus(const std::string& taskId, std::string& st
     if (it == taskStatus_.end()) {
         return SHUYUAN_ERR_NOT_FOUND;
     }
-    status = it->second;
+    status = it->second.status;
     return SHUYUAN_OK;
 }
 
@@ -107,15 +111,33 @@ int32_t LingtaiService::UpdateTaskStatus(const std::string& taskId, const std::s
     if (taskId.empty() || status.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = taskStatus_.find(taskId);
     if (it == taskStatus_.end()) {
         return SHUYUAN_ERR_NOT_FOUND;
     }
-    // 第一版只做状态字符串回写；合法状态机与越权校验在编排层接入后收紧。
-    it->second = status;
-    HiLog::Info(LABEL, "Task %{public}s status updated to %{public}s.",
-        taskId.c_str(), status.c_str());
+    // 归属校验：属主本人，或特权身份（root / system）代编排层回写。
+    if (!IsPrivilegedUid(callerUid) && callerUid != it->second.ownerUid) {
+        HiLog::Error(LABEL, "UpdateTaskStatus denied: task=%{public}s caller=%{public}d owner=%{public}d.",
+            taskId.c_str(), callerUid, it->second.ownerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    // 第一版只做状态字符串回写；合法状态机在编排层接入后收紧。
+    it->second.status = status;
+    HiLog::Info(LABEL, "Task %{public}s status updated to %{public}s by uid=%{public}d.",
+        taskId.c_str(), status.c_str(), callerUid);
+    return SHUYUAN_OK;
+}
+
+int32_t LingtaiService::GetTaskOwner(const std::string& taskId, int32_t& ownerUid)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = taskStatus_.find(taskId);
+    if (it == taskStatus_.end()) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    ownerUid = it->second.ownerUid;
     return SHUYUAN_OK;
 }
 

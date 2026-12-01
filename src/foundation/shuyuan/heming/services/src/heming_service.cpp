@@ -4,6 +4,7 @@
  */
 #include "heming_service.h"
 #include "hilog/log.h"
+#include "ipc_skeleton.h"
 
 namespace OHOS {
 using HiviewDFX::HiLog;
@@ -49,12 +50,20 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
     if (planId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    // 阶段一：只允许特权身份下发协作规划。真正的归属校验（planId 是否属于调用方）
+    // 需要与灵台的任务表对齐，待编排层接入后补；在此之前不做“谁都能下发”的默认放行。
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    if (!IsPrivilegedUid(callerUid)) {
+        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s caller uid=%{public}d.",
+            planId.c_str(), callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     collabSeq_++;
     collabId = "C-" + std::to_string(3000 + collabSeq_);
     collabStatus_[collabId] = "dispatched";
-    HiLog::Info(LABEL, "Plan %{public}s accepted as collab %{public}s.",
-        planId.c_str(), collabId.c_str());
+    HiLog::Info(LABEL, "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d.",
+        planId.c_str(), collabId.c_str(), callerUid);
     return SHUYUAN_OK;
 }
 

@@ -20,11 +20,13 @@
 
 | 部件 | IPC 方法 |
 | :--- | :--- |
-| 灵台 9901 | `RegisterAgent` / `UnregisterAgent` / `SubmitIntent` / `GetTaskStatus` / `UpdateTaskStatus` / `IsReady` / `GetBootStatus` |
+| 灵台 9901 | `RegisterAgent` / `UnregisterAgent` / `SubmitIntent` / `GetTaskStatus` / `UpdateTaskStatus` / `GetTaskOwner` / `IsReady` / `GetBootStatus` |
 | 监观 9902 | `GetSnapshot` / `IsReady` |
 | 和鸣 9903 | `DispatchPlan` / `GetCollabStatus` / `IsReady` |
 | 令终 9904 | `AttachTask` / `FinishTask` / `GetTaskFinalState` / `GetTaskResult` / `IsReady` |
 | 敬止 9905 | `PreAuthorize` / `Audit` / `IsReady` |
+
+强制边界的约定（P0-2 第一版）：`SubmitIntent` 记录调用方 UID 作为任务属主；`UpdateTaskStatus` / `AttachTask` / `FinishTask` 只放行属主或特权 UID（root / system），跨属主返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。`PreAuthorize` 的放行由服务端动词白名单 + 特权 UID 共同决定，调用方自填的 `allow:` 只是请求，不是判决。
 
 ## 复制一个新部件的步骤
 

@@ -125,7 +125,7 @@ if [ "${SKIP_INJECT:-0}" = "1" ]; then
             echo "INFO SAMgr insert SA:$id 未打点（通道静默，不影响判定）"
         fi
     done
-    for svc in shuyuan_status_native shuyuan_demo_native; do
+    for svc in shuyuan_status_native shuyuan_demo_native shuyuan_guard_native; do
         if grep -qE "Child process $svc\(pid [0-9]+\) exit with code : 0" "$LOG"; then
             echo "OK   $svc exit code 0"
         else

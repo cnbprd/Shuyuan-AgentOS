@@ -30,7 +30,11 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
+
+// 定义在 guard_test.cpp：非特权身份下的授权/归属拒绝验证（`shuyuan_status --guard`）。
+int RunShuyuanGuardChecks(int argc, char **argv);
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -119,8 +123,11 @@ int ReadTimeout()
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc > 1 && std::strcmp(argv[1], "--guard") == 0) {
+        return RunShuyuanGuardChecks(argc - 1, argv + 1);
+    }
     const int timeoutSec = ReadTimeout();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
 
