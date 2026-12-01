@@ -307,5 +307,38 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 `uid 2000` 由 init 日志直接确认，不是推断；本域 AVC 为 0。三个 0 同时成立意味着：正向链路没被安全改动打断，越权路径确实被服务端挡住。设计细节与残留风险见 `17-漏洞与Bug审计.md` 6.12。
 
+## 16. 干净全量构建（2026-12-02）
+
+此前所有结论都建立在增量构建上。这一轮把 `out/qemu-loongarch64-linux` 整个挪走，从零跑全量：10834 个目标，约 40 分钟，`FULL_BUILD_RC=0`。
+
+从零产出的镜像直接满足三件事，不需要任何事后处理：
+
+```text
+/system/bin/sa_main            → samain_exec
+/system/bin/init               → init_exec
+/system/bin/shuyuan_status     → shuyuan_client_exec
+/system/bin/shuyuan_demo_client→ shuyuan_client_exec
+vendor /etc/fstab.qemu...      → vendor_etc_file
+/system/etc/selinux/config     → SELINUX=enforcing
+策略体积                        → 502,971 B（developer/policy.31）
+```
+
+**但这轮起机先失败了一次，值得记下来。** 全量镜像第一次启动时 `demo exit 11`、`guard exit 27`：这轮五层到 41.5s 才 `ServiceStart`，demo 36.5s 就起，`iface_cast<IJianguanService>` 拿到空代理，直接退出；guard 等不到 demo 创建的 `T-2001`，120s 后超时。**问题不在构建，而在客户端仍靠固定延时启动**——`shuyuan_status` 早就改成自己轮询，demo 和 guard 没有。
+
+两处修复：
+
+- demo 开跑前先轮询等五个 SA 全部可见（2s 一轮，120s 超时）；拿不到就带着阶段码 10 退出。
+- guard 的等待条件从“任务存在”改成“任务存在且状态为 `done`”——只等存在会在任务还是 `pending` 时读状态，把正常中间态误判成“被污染”（第一次修完就是这样拿到 37 的）。
+
+修完重建（增量）再起机，证据 `/root/oh/out/loong-smoke.yDyp6Z`：
+
+```text
+samgr.ready 94.5s → lingtai 94.7s → status 99.9s → demo 101.9s → guard 107.0s
+status exit 0 (107.0s) / demo exit 0 (107.0s) / guard exit 0 (107.6s)
+本域 AVC：0
+```
+
+**必须说清的边界**：全量构建验证的是“从零能产出正确镜像”，这一条成立；而三客户端端到端通过，是在同一源码树上增量重建后的镜像里拿到的。**修复后的代码没有再跑一次 40 分钟全量**，严格意义上“最终代码的全量镜像端到端”仍差一次复跑。
+
 
 

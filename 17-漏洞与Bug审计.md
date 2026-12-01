@@ -356,4 +356,19 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 - 和鸣只做了身份门禁，没有校验 `planId` 是否属于该调用方——需要与灵台任务表对齐。
 - `GetTaskOwner` 是新增的公开 IPC，任何进程可查任意任务属主；属主 UID 本身不算机密，但如果后续任务 ID 变成敏感信息，这个方法要加访问控制。
 
+### 6.13 干净全量构建与“固定延时”的最后一处（2026-12-02）
+
+把 `out/qemu-loongarch64-linux` 整体挪走，从零跑全量：10834 个目标、约 40 分钟、`FULL_BUILD_RC=0`。从零产出的镜像自带 `samain_exec` / `init_exec` / `shuyuan_client_exec` / `vendor_etc_file`，`SELINUX=enforcing`，策略 502,971 B——**构建期打标签与 enforcing 配置在全量路径上同样成立**，不再只依赖增量目标。
+
+失败点出现在起机：这一轮五层 41.5s 才 `ServiceStart`，demo 36.5s 就启动，`iface_cast<IJianguanService>` 得到空代理，`exit 11`；guard 等不到 demo 创建的 `T-2001`，`exit 27`。根因不是构建，是 demo 与 guard 仍依赖固定延时——只有 `shuyuan_status` 做了客户端侧轮询。
+
+修法：
+
+- demo 增加 `WaitAllSAs`：2s 一轮、120s 超时，五个 SA 全部可见才继续；失败带阶段码 10 退出。
+- guard 的等待条件由“任务存在”改为“任务存在且状态 `done`”。第一次只改 demo 后 guard 拿到 37，就是因为它在任务还是 `pending` 时读了状态，把正常中间态当成被污染。
+
+修完证据 `/root/oh/out/loong-smoke.yDyp6Z`：`samgr.ready` 94.5s、五层 94.7s、status 99.9s、demo 101.9s、guard 107.0s，三个客户端全 `exit 0`，本域 AVC 为 0。
+
+**残留**：全量构建本身已验证，但三客户端端到端是在同一源码树增量重建的镜像上通过的；修复代码之后没有再跑一次全量。要彻底闭环“最终代码 × 全量镜像 × 端到端”，还需一次 40 分钟复跑。
+
 

@@ -30,8 +30,10 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <thread>
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -65,10 +67,40 @@ bool QueryReady(const char *name, const sptr<Proxy> &proxy, bool &ready)
     return ret == SHUYUAN_OK && ready;
 }
 
+// 等五个 SA 都从 samgr 可见再开跑。TCG 下五层注册可能晚于客户端启动
+// （实测有一次 34.5s 起客户端、41.5s 才起五层），固定 sleep 必然踩空。
+bool WaitAllSAs(int timeoutSec)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+    for (;;) {
+        int visible = 0;
+        const int32_t ids[] = { LINGTAI_SA_ID, JIANGUAN_SA_ID, HEMING_SA_ID,
+            LINGZHONG_SA_ID, JINGZHI_SA_ID };
+        for (int32_t id : ids) {
+            if (GetRemote(id) != nullptr) {
+                ++visible;
+            }
+        }
+        if (visible == 5) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::printf("[shuyuan-demo] wait SAs timeout, visible=%d/5\n", visible);
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+}
+
 } // namespace
 
 int main()
 {
+    g_failCode = 10;
+    if (!WaitAllSAs(120)) {
+        return g_failCode;
+    }
+
     g_failCode = 11;
     // 1. 监观：读取环境与任务状态快照（只读）。
     auto jianguanProxy = iface_cast<IJianguanService>(GetRemote(JIANGUAN_SA_ID));

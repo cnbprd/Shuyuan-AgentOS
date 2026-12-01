@@ -137,6 +137,8 @@ SKIP_INJECT=1 OUT_DIR=/root/oh/out/qemu-loongarch64-linux BOOT_TIMEOUT=200 \
 
 同步源码请走 `scripts/loongarch/sync-source.sh`，不要裸用 `rsync -a`：保留源时间戳会让 ninja 认为目标文件无需重编，产出“新库 + 旧对象”的混合镜像，表现为同一份代码时过时不过（一轮 demo 莫名 `exit 1`、重编后又正常，就是这类问题）。脚本会在同步后统一 `touch`。
 
+三个验证客户端都不依赖固定延时：`shuyuan_status` 轮询五层 `IsReady`，`shuyuan_demo_client` 先等五个 SA 全部可见再开跑，`shuyuan_status --guard` 等 demo 的任务真正进入 `done` 才做越权探测。TCG 下 `samgr.ready` 到五层就绪实测从 2.7s 到 7.2s 不等，固定 sleep 只能靠运气。
+
 策略文件位置有个坑：`obj/base/security/selinux_adapter/policy.31`（约 478 KB）不是装机产物，真正进 `system.img` 的是 `obj/base/security/selinux_adapter/developer/policy.31`（约 503 KB，落到 `/system/etc/selinux/targeted/policy/policy.31`）。比对策略版本要看后者；另外二进制策略的 allow 位图是定长的，**加规则不改变文件大小**，别拿体积当判据。
 
 旧镜像（构建时未带标签）可用 `scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> --enforce --native-cfg scripts/loongarch/shuyuan_native.cfg` 事后补标签，属回退手段。

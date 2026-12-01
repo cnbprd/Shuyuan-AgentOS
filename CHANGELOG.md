@@ -25,6 +25,8 @@
 - P0-2 强制边界第一版：敬止 `PreAuthorize` 改为服务端动词白名单（`query/summary/dispatch/finish/audit`）+ 特权 UID 判定，调用方自填 `allow:` 不再换来放行；灵台 `SubmitIntent` 记录任务属主，`UpdateTaskStatus` 与令终 `AttachTask`/`FinishTask` 只放行属主或特权身份，跨属主统一返回新增的 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）；新增 `GetTaskOwner`（IPC 事务码 8）。
 - 新增非特权验证模式 `shuyuan_status --guard`（uid 2000）：自填 allow、非特权合法动词、跨属主改状态/挂接/收口、原状态完整性共六项，必须全部被拒才返回 0；失败按项给出 31–37 的退出码。证据 `loong-smoke.7ezQ55`，三客户端均 `exit 0`、本域 AVC 为 0。
 - 冒烟脚本 enforcing 判定扩展到三个客户端（status / demo / guard）。
+- 干净全量构建验证：挪走 `out/qemu-loongarch64-linux` 后从零构建 10834 个目标（约 40 分钟，RC=0），镜像自带全部 SELinux 标签与 `SELINUX=enforcing`，策略 502,971 B——构建期打标签在全量路径上同样成立。
+- demo 客户端增加 `WaitAllSAs`（2s 轮询、120s 超时，五 SA 全部可见才开跑），失败带阶段码 10；guard 的等待条件改为“任务存在且状态 `done`”，避免把 `pending` 误判为被污染。修复证据 `loong-smoke.yDyp6Z`：三客户端 `exit 0`、本域 AVC 0。
 - SELinux 接线完成：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，五层策略以 permissive 编译进 `policy.31`；启动后五层各自进入 `u:r:<层>_service:s0`，5/5 与跨 SA demo 全部通过（证据 `loong-smoke.hxOMpH`）。enforcing 未验证，前置条件见审计文档 6.6。
 
 ### 新增

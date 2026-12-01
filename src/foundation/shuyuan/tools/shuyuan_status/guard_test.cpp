@@ -62,8 +62,9 @@ void Check(const char *name, bool ok, int code)
     }
 }
 
-// 等服务端把 demo 的任务建出来：查不到就继续等，超时 FAIL。
-bool WaitTaskOwner(const sptr<ILingtaiService> &proxy, const std::string &taskId,
+// 等 demo 的任务建好并收口（状态 done）再开始探测。
+// 只等“存在”不够：任务可能还是 pending，此时读状态会误判成被污染。
+bool WaitVictimReady(const sptr<ILingtaiService> &proxy, const std::string &taskId,
     int32_t expectedOwner, int timeoutSec, int32_t &ownerOut)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
@@ -71,11 +72,14 @@ bool WaitTaskOwner(const sptr<ILingtaiService> &proxy, const std::string &taskId
         int32_t owner = -1;
         int32_t ret = proxy->GetTaskOwner(taskId, owner);
         if (ret == SHUYUAN_OK) {
-            ownerOut = owner;
-            return owner == expectedOwner;
+            std::string status;
+            if (proxy->GetTaskStatus(taskId, status) == SHUYUAN_OK && status == "done") {
+                ownerOut = owner;
+                return owner == expectedOwner;
+            }
         }
         if (std::chrono::steady_clock::now() >= deadline) {
-            std::printf("[shuyuan-guard] wait owner timeout, ret=%d\n", ret);
+            std::printf("[shuyuan-guard] wait victim timeout, ret=%d\n", ret);
             return false;
         }
         std::this_thread::sleep_for(std::chrono::seconds(2));
@@ -122,7 +126,7 @@ int RunShuyuanGuardChecks(int argc, char **argv)
 
     // 3. 找到 demo 的任务并确认属主不是自己。
     int32_t owner = -1;
-    if (!WaitTaskOwner(lingtai, targetTask, 0, 120, owner)) {
+    if (!WaitVictimReady(lingtai, targetTask, 0, 120, owner)) {
         std::printf("[shuyuan-guard] victim task owner mismatch: %d\n", owner);
         std::printf("[shuyuan-guard] result=FAIL\n");
         return 27;
