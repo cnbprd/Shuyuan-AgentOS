@@ -247,6 +247,27 @@ ServiceExec shuyuan_demo_native    → exit with code : 0
 
 整条流程已固化为 `scripts/loongarch/relabel-images.sh`（`rdump` + `e2fsdroid` 重打标签，可选 `--enforce` 切 enforcing、`--native-cfg` 预置客户端 cfg），产物目录可直接喂给冒烟脚本：`SKIP_INJECT=1 OUT_DIR=<DST> bash scripts/qemu-smoke-test-loongarch.sh`。
 
+## 13. 构建期打标签（根治，2026-12-01）
+
+第 11、12 节都靠事后重打包。根因这一轮找到了：`device/qemu/loongarch64_virt/linux/images/{system,vendor}_image_conf.txt` 漏了 `--file_context`，而 `mkextimage.py` 只在收到该参数时才给 `e2fsdroid` 加 `-S`。同目录的 `updater_image_conf.txt` 本来就有这一行，机制一直是通的。
+
+修复只需两行配置（`scripts/loongarch/enable-image-file-contexts.sh` 固化，幂等加备份）：
+
+```text
+--file_context obj/base/security/selinux_adapter/file_contexts.bin
+```
+
+验证不必全量构建，只重建镜像（1090 步）：
+
+```bash
+./build.sh --product-name qemu-loongarch64-linux-min --no-prebuilt-sdk --load-test-config false \
+  --build-target build/ohos/images:system_image \
+  --build-target build/ohos/images:vendor_image \
+  --gn-args linux_kernel_version="linux-5.10" --gn-args selinux_adapter_enforce=true
+```
+
+结果：镜像自带 `samain_exec` / `init_exec` / `vendor_etc_file`，`config` 直接是 `SELINUX=enforcing`；起机后五层注册、两个客户端 `exit 0`（证据 `loong-smoke.gCqznQ`）。`relabel-images.sh` 因此降级为旧镜像的回退手段。
+
 三个必须记住的约束（都是踩出来的）：
 
 - `init` 拉起前要 `getattr` 目标二进制（缺则 `pathArgs invalid`），`execve` 的 `execute` 也记在 `init` 域（缺则 `execv 0 13`）。两条都要在策略里给 `init` 开。

@@ -13,8 +13,9 @@
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件 | 已完成步骤 2 |
 | 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
-| 6 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 给已构建镜像补 SELinux 标签，可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
-| 7 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
+| 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补 `--file_context`，让构建期写入 SELinux 标签 | 已同步源码（幂等，带备份） |
+| 7 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 旧镜像回退手段：事后补标签、可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
+| 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
 
 示例（WSL2 内）：
 
@@ -108,23 +109,29 @@ base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/
 
 策略只有在 `sepolicy/base`、`sepolicy/ohos_policy`、`ohos_product` 这三类目录下才会被 `scripts/build_policy_api.py` 收集；`ohos_product` 始终参与扫描，因此 QEMU 产品不需要额外配置策略路径，只需要 `build_selinux: true` 与 `security` 子系统里的 `selinux_adapter` 组件。
 
-## enforcing 三步
+## enforcing 两步
 
-产品构建路径目前不会给镜像写 `security.selinux` 标签，直接切 enforcing 会在 `init` 阶段失败。已固化为三步：
+镜像配置默认没传 `--file_context`，导致构建期不写 `security.selinux` 标签（`mkextimage.py` 只在收到该参数时才给 `e2fsdroid` 加 `-S`）。补一次配置即可：
 
 ```bash
-# 1) 编策略与上下文（产品构建不会自动带上新的 file_contexts）
+# 1) 给 system/vendor 镜像配置补 --file_context（幂等，带 .before-filctx 备份）
+bash scripts/loongarch/enable-image-file-contexts.sh /root/oh
+
+# 2) 只重建镜像并直接切 enforcing（约 1090 步，不必全量构建）
 ./build.sh --product-name qemu-loongarch64-linux-min --no-prebuilt-sdk --load-test-config false \
-  --build-target base/security/selinux_adapter:build_policy \
-  --build-target base/security/selinux_adapter:build_contexts \
-  --gn-args linux_kernel_version="linux-5.10" --gn-args selinux_adapter_enforce=false
+  --build-target build/ohos/images:system_image \
+  --build-target build/ohos/images:vendor_image \
+  --gn-args linux_kernel_version="linux-5.10" --gn-args selinux_adapter_enforce=true
 
-# 2) 补标签 + 切 enforcing + 预置验证客户端
-bash scripts/loongarch/relabel-images.sh /root/oh/out/qemu-loongarch64-linux /root/sel_enforcing \
-  --enforce --native-cfg scripts/loongarch/shuyuan_native.cfg
-
-# 3) 起机（镜像里已预置验证服务，不能再让脚本注入）
-SKIP_INJECT=1 OUT_DIR=/root/sel_enforcing BOOT_TIMEOUT=200 bash scripts/qemu-smoke-test-loongarch.sh
+# 3) 起机（镜像里需预置验证客户端 cfg，否则脚本会注入无标签文件）
+SKIP_INJECT=1 OUT_DIR=/root/oh/out/qemu-loongarch64-linux BOOT_TIMEOUT=200 \
+  bash scripts/qemu-smoke-test-loongarch.sh
 ```
 
-判定看内核日志里的两行 `Child process ... exit with code : 0`（`shuyuan_status_native` 与 `shuyuan_demo_native`）；冒烟脚本本身仍按 `/data` 日志判定，enforcing 下会报 `SMOKE FAILED`，属预期。时序上 `shuyuan_native.cfg` 在 `bootevent.samgr.ready` 后 `sleep 20` 再拉起客户端——该间隔实测 2.7–11s，取上界更稳。
+判定看内核日志里的两行 `Child process ... exit with code : 0`（`shuyuan_status_native` 与 `shuyuan_demo_native`）；冒烟脚本本身仍按 `/data` 日志判定，enforcing 下会报 `SMOKE FAILED`，属预期。
+
+验证客户端 cfg 属测试件、不进包：打包后注入并补标签即可——`debugfs -w -R "write <cfg> /system/etc/init/shuyuan_native.cfg"`，再 `debugfs -w -R "ea_set /system/etc/init/shuyuan_native.cfg security.selinux u:object_r:system_etc_file:s0"`。
+
+时序上 `shuyuan_native.cfg` 在 `bootevent.samgr.ready` 后 `sleep 20` 再拉起客户端——实测 `samgr.ready` 到首个 `insert SA` 的间隔在 2.7–11s，取上界更稳。
+
+旧镜像（构建时未带标签）可用 `scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> --enforce --native-cfg scripts/loongarch/shuyuan_native.cfg` 事后补标签，属回退手段。

@@ -106,7 +106,7 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 ## 5. 当前基线结论（来自前期可行性评估）
 
 - 架构原理成立：自定义 SA 是 OpenHarmony 体系内实现早启动、高权限全局服务的标准路径，无原理性障碍。
-- 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败。LoongArch64 QEMU 产品已接线（`build_selinux=true` + `selinux_adapter`，策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`），permissive 下五层分别进入 `u:r:<层>_service:s0` 并跑通 5/5 与 demo。enforcing 已闭环：镜像补完 `security.selinux` 标签后，策略可加载、五个 SA 全部注册，且原生客户端（`u:r:shuyuan_client:s0`）跑完五层查询与跨 SA 全链路，两个二进制均 `exit code : 0`；文本明细的日志文件（专用 `data_file` 标签）尚未做。详见 `17-漏洞与Bug审计.md` 第 6.7、6.8 节。
+- 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败。LoongArch64 QEMU 产品已接线（`build_selinux=true` + `selinux_adapter`，策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`），permissive 下五层分别进入 `u:r:<层>_service:s0` 并跑通 5/5 与 demo。enforcing 已闭环并由构建路径产出：补 `--file_context` 配置后镜像自带 SELinux 标签，`--gn-args selinux_adapter_enforce=true` 直接得到 enforcing 镜像，五层注册且原生客户端（`u:r:shuyuan_client:s0`）查询与跨 SA 调用均 `exit code : 0`；文本明细的日志文件（专用 `data_file` 标签）尚未做。详见 `17-漏洞与Bug审计.md` 第 6.7–6.10 节。
 - 第二风险是 **3A6000 BSP 完整度**：已核实龙架构主线移植提供 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；公开仓内**没有 `loongpc` 产品，也没有 3A6000 独立板级**，3A6000 走 `ls3a5000` 板级，外设驱动完备度需拉源码与实机核实（见 `07-阶段一自研手册.md` 第 2.1、8 节）。
 - 时间预估为工程经验估算（非官方数据），整体落地约 11–16 周，详见路线图文档。
 

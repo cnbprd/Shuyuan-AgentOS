@@ -289,6 +289,26 @@ bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--nati
 
 用该脚本从零生成 `/root/sel_lab2`（`sleep 8` 配置）与 `/root/sel_lab3`（`sleep 20` 配置）两组镜像，抽样校验 `sa_main → samain_exec`、`init → init_exec`、`vendor/etc/fstab → vendor_etc_file` 全部正确，且 `sel_lab3` 起机后两个客户端均 `exit code : 0`。脚本已能在无人干预下复现 6.7、6.8 的全部结果。
 
+### 6.10 根治：构建期打标签（2026-12-01）
+
+6.7 一直把“构建期没写 xattr”当结论，这一轮定位到了具体那一行。
+
+**根因**：`device/qemu/loongarch64_virt/linux/images/system_image_conf.txt` 与 `vendor_image_conf.txt` 只传了 `--fs_type` 与 `--dac_config`，**没有 `--file_context`**。`build/ohos/images/mkimage/mkextimage.py:106` 只有在收到 `--file_context` 且路径存在时才给 `e2fsdroid` 拼 `-S`，所以镜像打包时根本不带标签。同目录的 `updater_image_conf.txt` 本来就带这一行——机制是通的，只是 system/vendor 漏配。
+
+**修复**（两行配置，`scripts/loongarch/enable-image-file-contexts.sh` 已固化、幂等、带备份）：
+
+```text
+--file_context obj/base/security/selinux_adapter/file_contexts.bin
+```
+
+**验证方式**：不需要全量构建，只重建镜像即可——`--build-target build/ohos/images:system_image --build-target build/ohos/images:vendor_image`，1090 步。重建后抽样：`/system/bin/sa_main → samain_exec`、`/system/bin/init → init_exec`、`/etc/fstab.qemu.loongarch64.linux → vendor_etc_file`，全部由构建产出，**不再需要 relabel 脚本**。
+
+**enforcing 也走通了构建路径**：同一命令加 `--gn-args selinux_adapter_enforce=true`，镜像内 `/system/etc/selinux/config` 即为 `SELINUX=enforcing`；起机后策略加载、五个 SA 注册（`insert SA:9901`–`9905`）、`shuyuan_status_native` 与 `shuyuan_demo_native` 均 `exit code : 0`。证据 `/root/oh/out/loong-smoke.gCqznQ/qemu.log`。
+
+一个操作细节：验证客户端 cfg 属于测试件，不进包。直接 `cp` 到 `packages/phone/system/etc/init/` 会被安装步骤清掉，正确做法是打包后用 `debugfs -w -R "write ..."` 注入再 `ea_set ... security.selinux u:object_r:system_etc_file:s0`（`debugfs` 1.46 支持 `ea_set`，实测可用）。
+
+至此 `relabel-images.sh` 的定位降级为**兼容旧镜像的回退手段**；新构建的镜像只补配置 + 加 `--gn-args selinux_adapter_enforce=true` 即可。
+
 顺带把 6.7 的存疑点收口了：`qLcsld` 那轮整份日志里 `SAMGR:` 行数为 0（不是只有 `insert SA` 缺失），五层进程都在且未被回收；此后四轮 enforcing 都稳定出现 `insert SA:9901`–`9905`。判定为**SAMGR 打点通道问题，不是注册失败**。
 
 仍未做：客户端**写文件**形态（专用 `data_file` 标签 + `type_transition`）。当前退出码已能承载同等信息，文件日志留到需要保留明细时再补；客户端的 `/dev/socket`、`persist_param` 两条噪声 allow 也留待下一轮。

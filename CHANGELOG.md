@@ -17,6 +17,7 @@
 - enforcing 闭环：新增 `shuyuan_client` 客户端域（`sadomain`）与 `shuyuan_client_exec` 类型、`sepolicy/file_contexts`（两个客户端二进制登记）、`scripts/loongarch/shuyuan_native.cfg`（`bootevent.samgr.ready` + `sleep 20` 拉起）。enforcing 下 `shuyuan_status_native`、`shuyuan_demo_native` 均 `exit code : 0`（证据 `loong-smoke.eiR7ex`）。
 - 新增 `scripts/loongarch/relabel-images.sh`：把“`rdump` 保结构 + `e2fsdroid` 重打标签 + 可选切 enforcing/预置客户端 cfg”固化成一条命令，产物目录可直接喂给冒烟脚本；据此生成的两组镜像均复现了闭环结果。
 - 修正 `shuyuan_native.cfg` 等待值：`sleep 8` 在快启动轮会让状态查询抢在五层注册之前（`exit 1`），实测 `samgr.ready` 到首个 `insert SA` 的间隔为 2.7–11s，改为 `sleep 20`。
+- 根治镜像不带标签：根因是 `device/qemu/loongarch64_virt/linux/images/{system,vendor}_image_conf.txt` 漏了 `--file_context`（`mkextimage.py` 收到才给 `e2fsdroid` 加 `-S`）。新增 `scripts/loongarch/enable-image-file-contexts.sh` 幂等补配置；只重建 `build/ohos/images:{system,vendor}_image`（1090 步）后镜像自带 `samain_exec`/`init_exec`/`vendor_etc_file`，加 `--gn-args selinux_adapter_enforce=true` 即为 enforcing 镜像，起机后五层注册、两个客户端 `exit 0`（证据 `loong-smoke.gCqznQ`）。`relabel-images.sh` 降级为旧镜像回退手段。
 - SELinux 接线完成：QEMU LoongArch 产品启用 `build_selinux` 与 `selinux_adapter`，五层策略以 permissive 编译进 `policy.31`；启动后五层各自进入 `u:r:<层>_service:s0`，5/5 与跨 SA demo 全部通过（证据 `loong-smoke.hxOMpH`）。enforcing 未验证，前置条件见审计文档 6.6。
 
 ### 新增
