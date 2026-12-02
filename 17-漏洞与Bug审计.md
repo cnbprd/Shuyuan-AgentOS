@@ -371,4 +371,20 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 **残留**：全量构建本身已验证，但三客户端端到端是在同一源码树增量重建的镜像上通过的；修复代码之后没有再跑一次全量。要彻底闭环“最终代码 × 全量镜像 × 端到端”，还需一次 40 分钟复跑。
 
+### 6.14 P1：专用日志类型的三个策略坑（2026-12-03）
+
+目标：客户端在 enforcing 下把运行结果写到自己的日志文件，而不是继续依赖 Shell 重定向或 permissive 观测。
+
+最终结构：`shuyuan_log_dir` / `shuyuan_log_file` 两个类型；init 建 `/data/shuyuan 0775 root root` 并 `restorecon`；客户端 `AppendRunLog()` 追加写；`file_contexts` 两条标签。
+
+三次策略失败都值得留档，因为都是本基线特有的规则，不是通用 SELinux 常识：
+
+1. **`file_type` 不存在**：直接 `type x, file_type` 报 `attribute file_type is not declared`。本基线用 `file_attr` / `data_file_attr` / `system_file_attr` 这套自定义属性，不用 refpolicy 的 `file_type`。
+2. **裸类型过不了双层 neverallow**：`domain.te:157` 要求所有 dir 类型必须挂 `file_attr`（或列出的其他属性）；`domain.te:163` 又要求域可访问的 file/dir 类型必须属于 `data_file_attr` / `log_file_attr` 等白名单。最终 `file_attr, data_file_attr`。注意不能挂具体类型 `data_file`：`domain.te:257` 的 `neverallow ... data_file:file never_write_file` 会挡住客户端写。
+3. **`ioctl` 必须 xperm 收敛**：只给 `allow ... ioctl` 会被 `selinux_check` 判失败，要求补 `allowxperm shuyuan_client shuyuan_log_file:file ioctl { 0x5413 }`。`0x5413` 是 glibc stdio 对终端做 `TIOCGWINSZ` 探测带出来的，不是业务主动调用。
+
+验收证据 `loong-smoke.dWboGu`：`load_policy success`、三客户端 `exit 0`、新增类型 AVC 0；userdata 读回 `/shuyuan/status.log` 为 `ts=1796248746 rc=0 present=5 ready=5`。总 AVC 46 条全部是基线服务域噪声（console/persist_param/socket），与本次新增类型无关。
+
+**边界**：`guard.log` 没生成。guard 以 UID 2000 跑越权测试，`/data/shuyuan` 为 `root:root 0775`，DAC 拒绝写；`AppendRunLog` 失败不影响退出码，所以 P1 的落盘证据由 root 身份的 `status` 提供。若以后要求 guard 也落盘，应单独给它一个 `2000:2000` 的子目录，而不是把根目录放成 0777。
+
 
