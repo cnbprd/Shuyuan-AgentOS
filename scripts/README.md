@@ -17,6 +17,8 @@
 | 7 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 旧镜像回退手段：事后补标签、可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
 | 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
 | 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
+| 10 | `loongarch/port-product-shuyuan.sh [OHOS_ROOT] [PRODUCT_CONFIG]` | 把八个枢元组件幂等接进产品配置（默认 `vendor/loongson/ls3a5000/config.json`），改前备份 | 已同步源码 |
+| 11 | `loongarch/prune-product-component.sh <CONFIG_JSON> <COMPONENT>` | 幂等裁掉产品配置中源码树不存在的组件（真机首启临时手段），改前备份 | 已同步源码 |
 
 示例（WSL2 内）：
 
@@ -32,8 +34,8 @@ cd ~/openharmony_loongarch
 
 - `qemu-x86_64-linux-min`：**已实证**的最小虚拟机镜像（`vendor/ohemu`），五层 SA 全量镜像与跨 SA demo 已跑通；`02-build.sh` 默认产品。
 - `qemu-loongarch64-linux-min`：**2026-11-29 已实证**的 LoongArch64 最小虚拟机镜像；五层发布、`shuyuan_status` 与跨 SA demo 全部通过，作为 3A6000 真机移植的架构基线。
-- `ls3a5000@loongson`：3A5000/3A6000 7A 系列主板 PC 镜像（`vendor/loongson`，`product_name=ls3a5000`），硬件调试阶段使用。
-- **不存在 `loongpc` 产品**，公开仓也没有 3A6000 独立板级目录。
+- `ls3a5000@loongson`：3A5000/3A6000 7A 系列主板 PC 镜像（`vendor/loongson`，`product_name=ls3a5000`），硬件调试阶段使用。该产品原配置**不含枢元组件且 `build_selinux=false`**，编译前先跑 `loongarch/port-product-shuyuan.sh`；真机步骤见 [`19-3A6000真机迁移准备.md`](19-3A6000真机迁移准备.md)。
+- **不存在 `loongpc` 产品**；当前基线（manifest `cb20890`，2025-02-28）也没有 3A6000 独立板级目录，`device/board/loongson` 下只有 `ls3a5000`。外部“已有 3a6000 目录”的说法与本基线不符，需以源码树为准。
 
 ## QEMU 五层 SA 冒烟
 
