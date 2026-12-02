@@ -9,6 +9,10 @@
 - 新增 `19-3A6000真机迁移准备.md`：核对当前基线（manifest `cb20890`）只有 `ls3a5000`、没有 `3a6000` 板级目录，产品 `build_selinux=false` 且不含枢元；给出编译、刷入、首启三前提、permissive→enforcing 复测的完整步骤。
 - 新增 `scripts/loongarch/port-product-shuyuan.sh`：把八个枢元组件幂等接进 `vendor/loongson/ls3a5000/config.json`，改前备份；预加载 `parts.json` 已识别 8 个 part。
 - 新增 `scripts/loongarch/prune-product-component.sh`：幂等裁掉产品配置中源码树不存在的组件；据此定位并向真机产品补齐了 13 个缺失组件（`font_manager`、`image_framework`、location 五项、蓝牙/RIL、`prebuilt_hap` 等）。根因是 `loongarch.xml` remove 原仓后，`multimedia_image_framework` 的 LoongArch 替代仓在 Gitee 返回 404，产品清单与 LoongArch 基线未对齐。
+- 新增 `scripts/loongarch/make-minimal-board-product.sh`：以 QEMU 最小产品为骨架生成 `ls3a5000_min`（18 个子系统，含枢元 8 组件、`loongson_products`、`hdf_core`）。GN 配置通过，枢元用户态全部编出（`shuyuan_status`、五层 `lib*_service.z.so`）。
+- 新增 `scripts/loongarch/fix-ls3a5000-kernel-patch.sh`：修正板级 HDF 补丁 `hid.h` 与当前 linux-5.10 源码的上下文错位。
+- 新增 `scripts/loongarch/make-placeholder-board-defconfig.sh`：板级 `ls3a5000_standard_defconfig` 缺失时，用 QEMU defconfig 生成“仅编译占位”配置，明确标注不可真机启动。
+- 真机最小产品最终被内核 BSP 阻断：`nf_reject_ipv6.c` 的 `br_indev`/`ip6h` 未声明、`iwlwifi/mvm/sta.c` 符号不匹配，说明内核源码、HDF 补丁集与板级 defconfig 版本不一致；系统镜像未产出。
 - 工程命名空间统一为 `shuyuan`：源码目录、C++ 命名空间、接口描述符、日志标签、参数前缀、`bundle.json` 的 `subsystem`、`destPath`、`inner_kits` 与 init/客户端目标全部同步；中文名保持「枢元智能体操作系统」，英文名保持「Shuyuan AgentOS」。
 - `16-LoongArch64移植记录.md` 增补第 6 节：8 个移植文件的 SHA-256 复现校验清单，并说明当前工作树无 per-component git、无法生成上游补丁。
 - `17-漏洞与Bug审计.md` 增补第 6 节：P0/P1 修复进展表、SELinux 接线的已核实前置条件（策略扫描根、产品开关、注入点、类型可达性、缺失的 `file_contexts`）与最小工作集。
