@@ -6,6 +6,12 @@
 
 ### 变更
 
+- 真机内核路线从 5.10 切到 6.6：证据是 `kernel/linux/patches/linux-6.6/ls3a5000_patch/hdf.patch` 的 `hid.h` hunk 与 6.6 源码逐行一致，而 5.10 的补丁/defconfig/源码三者已漂移。新增 `scripts/loongarch/make-6.6-board-defconfig.sh`（用源码自带 `loongson3_defconfig` 生成板级配置，不是占位）。
+- 新增 `scripts/loongarch/fix-6.6-source-build.sh`：修 manifest 固定 6.6 源码树自身的三处编译错误——`page-flags.h` 的 `PAGEFLAG_FALSE(XPM*)` 少一个参数、`mmflags.h` 用 `IF_HAVE_PG_ARCH_X` 展开只在 `CONFIG_SECURITY_XPM` 下定义的 `PG_xpm_*`、`kvm/exit.c` 的 `KVM_FEATURE_IPI` 应为 `KVM_FEATURE_PV_IPI`。三处均改前备份。
+- 6.6 板级构建环境补齐：`pahole`（dwarves）用于 BTF、`hexdump`（bsdmainutils）用于 zboot；内核已产出 `vmlinux`（386 MB）与 `vmlinux.efi`（38 MB），系统镜像仍在构建中。
+- P1 专用日志类型落地：新增 `shuyuan_log.te`（`shuyuan_log_dir` / `shuyuan_log_file`，挂 `file_attr, data_file_attr`），init 在 `samgr.ready` 后 `mkdir /data/shuyuan 0775 root root` + `restorecon`；`shuyuan_client` 只在该目录内创建/追加日志，`ioctl` 用 `allowxperm ... { 0x5413 }` 收敛；`file_contexts` 增两条标签。
+- P1 enforcing 验收（`loong-smoke.dWboGu`）：`load_policy success`、三客户端 `exit 0`、新增类型 AVC 0；userdata 读回 `/shuyuan/status.log` 内容 `ts=1796248746 rc=0 present=5 ready=5`。总 AVC 46 条均为基线服务域既有噪声。
+- `guard.log` 未生成：guard 以 UID 2000 运行，`/data/shuyuan` 为 `root:root 0775`，DAC 拒绝写；日志写失败按设计不影响退出码，P1 落盘证据由 root 身份的 `status` 提供。
 - 新增 `19-3A6000真机迁移准备.md`：核对当前基线（manifest `cb20890`）只有 `ls3a5000`、没有 `3a6000` 板级目录，产品 `build_selinux=false` 且不含枢元；给出编译、刷入、首启三前提、permissive→enforcing 复测的完整步骤。
 - 新增 `scripts/loongarch/port-product-shuyuan.sh`：把八个枢元组件幂等接进 `vendor/loongson/ls3a5000/config.json`，改前备份；预加载 `parts.json` 已识别 8 个 part。
 - 新增 `scripts/loongarch/prune-product-component.sh`：幂等裁掉产品配置中源码树不存在的组件；据此定位并向真机产品补齐了 13 个缺失组件（`font_manager`、`image_framework`、location 五项、蓝牙/RIL、`prebuilt_hap` 等）。根因是 `loongarch.xml` remove 原仓后，`multimedia_image_framework` 的 LoongArch 替代仓在 Gitee 返回 404，产品清单与 LoongArch 基线未对齐。

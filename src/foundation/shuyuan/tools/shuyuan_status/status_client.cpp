@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <thread>
 
 // 定义在 guard_test.cpp：非特权身份下的授权/归属拒绝验证（`shuyuan_status --guard`）。
@@ -121,12 +122,33 @@ int ReadTimeout()
     return v > 0 ? v : kDefaultSec;
 }
 
+// P1：把一次运行结果追加到专用日志文件（目录由 init 创建并打 shuyuan_log_dir 标签）。
+// 写失败不影响退出码——日志是旁路证据，不能反过来把验证结果改坏。
+int AppendRunLog(const char *name, int rc, int present, int ready)
+{
+    char path[128] = {0};
+    int n = std::snprintf(path, sizeof(path), "/data/shuyuan/%s.log", name);
+    if (n <= 0 || n >= static_cast<int>(sizeof(path))) {
+        return -1;
+    }
+    FILE *fp = std::fopen(path, "a");
+    if (fp == nullptr) {
+        return -1;
+    }
+    std::fprintf(fp, "ts=%lld rc=%d present=%d ready=%d\n",
+        static_cast<long long>(std::time(nullptr)), rc, present, ready);
+    std::fclose(fp);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
 {
     if (argc > 1 && std::strcmp(argv[1], "--guard") == 0) {
-        return RunShuyuanGuardChecks(argc - 1, argv + 1);
+        const int rc = RunShuyuanGuardChecks(argc - 1, argv + 1);
+        AppendRunLog("guard", rc, 0, 0);
+        return rc;
     }
     const int timeoutSec = ReadTimeout();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
@@ -139,6 +161,7 @@ int main(int argc, char **argv)
         if (QueryAll(lastChance)) {
             // 成功时补一份逐层明细，供冒烟脚本 grep。
             QueryAll(true);
+            AppendRunLog("status", 0, g_present, g_ready);
             return 0;
         }
         std::printf("[shuyuan-status] attempt=%d present=%d/5 ready=%d/5\n", attempt, g_present, g_ready);
@@ -149,5 +172,6 @@ int main(int argc, char **argv)
     }
     std::printf("[shuyuan-status] timeout after %ds\n", timeoutSec);
     QueryAll(true);
+    AppendRunLog("status", 1, g_present, g_ready);
     return 1;
 }

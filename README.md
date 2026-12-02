@@ -17,7 +17,7 @@
 | 核心工程对象 | 一个或多个自定义 SA，与 `samgr`、`installs` 同级，由 `init` 经 `sa_main` 拉起 |
 | 第一版边界 | SA 只做路由、注册、编排与治理；推理循环（ReAct 等）由独立的 Agent 运行时进程承载，不在 SA 内实现 |
 | 核心定义 | 目标是**可靠地组织智能**，不是让系统自身推理；智能成为底座能力，而非外挂应用（见 `08-设计基线-组织智能.md`） |
-| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；SELinux 已在 LoongArch64 QEMU 产品接线，permissive 下五层各自进入独立域并跑通全链路，enforcing 下策略可加载、五个 SA 全部注册、原生客户端查询与跨 SA 调用均返回 0；真机产品 `ls3a5000` 首次接入枢元后编译暴露“产品配置比源码基线新一代”的系统性错位（13 个组件无对应仓库、dsoftbus 特性不被支持），已脚本化裁剪并记录；随后生成最小真机产品 `ls3a5000_min`，GN 配置通过、枢元用户态全部编出，但内核被 BSP 缺件阻断（`ls3a5000_standard_defconfig` 缺失、HDF 补丁与内核源码版本不一致），系统镜像未产出；真实 3A6000 硬件与 `hidumper` 三验仍待后续（见 `17-漏洞与Bug审计.md`、`19-3A6000真机迁移准备.md`） |
+| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；SELinux 已在 LoongArch64 QEMU 产品接线，permissive 下五层各自进入独立域并跑通全链路，enforcing 下策略可加载、五个 SA 全部注册、原生客户端查询与跨 SA 调用均返回 0；真机产品 `ls3a5000` 首次接入枢元后编译暴露“产品配置比源码基线新一代”的系统性错位（13 个组件无对应仓库、dsoftbus 特性不被支持），已脚本化裁剪并记录；随后生成最小真机产品 `ls3a5000_min`：GN 配置通过、枢元用户态全部编出；5.10 内核路线因 BSP 缺件与版本漂移放弃，已切到 **linux-6.6** 路线——6.6 源码树自身的三处编译缺陷脚本化修复后，内核已产出 `vmlinux`（386 MB）与 `vmlinux.efi`（38 MB），系统镜像打包仍在进行，真实 3A6000 硬件与 `hidumper` 三验待后续。P1 专用日志类型已在 QEMU enforcing 下落盘：`/data/shuyuan/status.log` 实测写入 `rc=0 present=5 ready=5`，新增类型 AVC 0（见 `14-QEMU五层SA验收记录.md`、`19-3A6000真机迁移准备.md`、`17-漏洞与Bug审计.md`） |
 
 **不做什么**：第一版不替代 OpenHarmony 原生 `AgentManagerService`（二者并行，原生服务面向通用应用接口，枢元 SA 作为底层专属调度中枢）；不追求完整发行版功能，按阶段三的裁剪清单收敛到最小必要组件集。
 

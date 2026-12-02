@@ -1,0 +1,37 @@
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+#
+# 枢元客户端专用日志类型（P1：enforcing 下的数据落盘）。
+#
+# 为什么不用 data_file_type：
+#   base/public/domain.te 的 neverallow 明确禁止一般域写 data_file：
+#     neverallow { domain -init ... } data_file:file never_write_file;
+#   所以日志类型必须是独立的 file_type，不能挂 data_file_type 属性。
+#
+# 目录由 init 在 samgr.ready 后创建并 restorecon 成本类型；
+# 客户端只能在该目录内创建/追加日志文件，不获得 /data 其他区域的写权限。
+
+# 本基线要求所有文件类类型至少挂 file_attr，且域可访问的文件类型必须属于
+# data_file_attr / log_file_attr 等白名单（domain.te:157、163 的 neverallow）。
+# 这里用 file_attr + data_file_attr；注意不是 data_file 本身——
+# domain.te:257 的 neverallow 只禁写具体类型 data_file，不禁写 data_file_attr。
+type shuyuan_log_dir, file_attr, data_file_attr;
+type shuyuan_log_file, file_attr, data_file_attr;
+
+# init 创建 /data/shuyuan 并把标签从 data_file 迁到 shuyuan_log_dir
+allow init data_file:dir { search write add_name create relabelfrom };
+allow init shuyuan_log_dir:dir { getattr search open read setattr relabelfrom relabelto };
+allow init shuyuan_log_file:file { getattr setattr relabelto };
+
+# 客户端路径解析要穿过 /data（只给 search，不给写）
+allow shuyuan_client data_file:dir search;
+
+# 在专用目录内创建/追加日志
+allow shuyuan_client shuyuan_log_dir:dir { search open getattr create write add_name };
+allow shuyuan_client shuyuan_log_file:file { create open getattr write append map ioctl };
+# glibc 的 stdio 会先对 stdout 做 TIOCGWINSZ 探测；ioctl 必须按 xperm 白名单收敛，
+# 不能只给裸 ioctl（selinux_check 会直接判失败）。
+allowxperm shuyuan_client shuyuan_log_file:file ioctl { 0x5413 };
+
+# 新建文件默认落到专用文件类型，而不是继承目录类型
+type_transition shuyuan_client shuyuan_log_dir:file shuyuan_log_file;

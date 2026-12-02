@@ -340,5 +340,35 @@ status exit 0 (107.0s) / demo exit 0 (107.0s) / guard exit 0 (107.6s)
 
 **必须说清的边界**：全量构建验证的是“从零能产出正确镜像”，这一条成立；而三客户端端到端通过，是在同一源码树上增量重建后的镜像里拿到的。**修复后的代码没有再跑一次 40 分钟全量**，严格意义上“最终代码的全量镜像端到端”仍差一次复跑。
 
+## 17. P1 专用日志类型 enforcing 落盘（2026-12-03）
+
+P1 的目标不是“能打印”，而是让客户端在 enforcing 下有一个**自己的、可审计的**数据落盘点。实现拆成四块：两个新类型（`shuyuan_log_dir` / `shuyuan_log_file`）、init 在 `samgr.ready` 后 `mkdir /data/shuyuan 0775 root root` 并 `restorecon`、客户端 `AppendRunLog()` 追加写、`file_contexts` 两条标签。
+
+策略踩了三次才过，都是本基线特有的约束：
+
+- `file_type` 属性在本基线**没有声明**，直接写 `type x, file_type` 会报 `attribute file_type is not declared`。
+- 裸类型也过不了 `domain.te:157/163` 的两层 neverallow：所有 dir 类型必须挂 `file_attr`，域可访问的文件类型还必须在 `data_file_attr` / `log_file_attr` 等白名单里。最终用 `file_attr, data_file_attr`——注意不是具体类型 `data_file`，`domain.te:257` 只禁写后者。
+- `ioctl` 不能只给裸权限：`selinux_check` 要求按 xperm 白名单收敛，补 `allowxperm shuyuan_client shuyuan_log_file:file ioctl { 0x5413 }` 后才通过。
+
+enforcing 冒烟（`SKIP_INJECT=1`，证据 `/root/oh/out/loong-smoke.dWboGu`）：
+
+```text
+policy load_policy success
+shuyuan_status_native exit code 0
+shuyuan_demo_native    exit code 0
+shuyuan_guard_native   exit code 0
+本域 AVC（scontext 含 shuyuan_client / shuyuan_log_*）：0
+```
+
+userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
+
+```text
+/shuyuan/status.log  ts=1796248746 rc=0 present=5 ready=5
+```
+
+`/data/shuyuan` 目录 `40775 root root`、文件 `100644 root root`，标签分别是 `shuyuan_log_dir` / `shuyuan_log_file`。总 AVC 46 条全部来自基线服务域（`param_watcher`、`heming/lingtai/jingzhi/lingzhong` 的 console/persist_param/socket 噪声），本次新增类型没有一条拒绝。
+
+**一个刻意保留的边界**：`guard.log` 没有生成。guard 以 UID 2000 运行（这是 P0-2 越权测试的前提），而 `/data/shuyuan` 是 `root:root 0775`，DAC 直接挡住；`AppendRunLog` 失败按设计不影响退出码。也就是说 P1 的落盘证据由 root 身份的 `status` 提供，guard 的证据仍是它的退出码与内核日志，不是日志文件。
+
 
 

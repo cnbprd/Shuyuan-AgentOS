@@ -5,3 +5,7 @@
 
 /system/bin/shuyuan_status        u:object_r:shuyuan_client_exec:s0
 /system/bin/shuyuan_demo_client   u:object_r:shuyuan_client_exec:s0
+
+# P1：专用日志目录与文件（目录由 init 创建并 restorecon）
+/data/shuyuan                     u:object_r:shuyuan_log_dir:s0
+/data/shuyuan/.*                  u:object_r:shuyuan_log_file:s0
