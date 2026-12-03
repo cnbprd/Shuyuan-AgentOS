@@ -23,7 +23,7 @@
 | 13 | `loongarch/fix-ls3a5000-kernel-patch.sh [PATCH_FILE]` | 修正板级 HDF 补丁 `hid.h` 与 linux-5.10 源码的上下文错位，改前备份 | 已同步内核补丁仓 |
 | 14 | `loongarch/make-placeholder-board-defconfig.sh [KERNEL_VERSION]` | 板级 defconfig 缺失时用 QEMU defconfig 生成“仅编译占位”配置；**不可用于真机启动** | 已同步内核 config 仓 |
 | 15 | `loongarch/make-6.6-board-defconfig.sh [OHOS_ROOT]` | 用 linux-6.6 源码自带的 `loongson3_defconfig` 生成 `ls3a5000_standard_defconfig`（真实龙芯 3 系列配置，非占位） | 已同步 linux-6.6 源码 |
-| 16 | `loongarch/fix-6.6-source-build.sh [OHOS_ROOT]` | 幂等修 manifest 固定 6.6 源码树的三处自身不一致（XPM 页标志参数、mmflags 守卫、KVM feature 宏名），改前备份 | 已同步 linux-6.6 源码 |
+| 16 | `loongarch/fix-6.6-source-build.sh [OHOS_ROOT]` | 幂等修 manifest 固定 6.6 源码树的四处自身不一致（XPM 页标志参数、mmflags 守卫、KVM feature 宏名、`make-efi-image.sh` 的 `mkfs.vfat` → `mformat` 回退），改前备份 | 已同步 linux-6.6 源码 |
 
 示例（WSL2 内）：
 

@@ -7,8 +7,9 @@
 ### 变更
 
 - 真机内核路线从 5.10 切到 6.6：证据是 `kernel/linux/patches/linux-6.6/ls3a5000_patch/hdf.patch` 的 `hid.h` hunk 与 6.6 源码逐行一致，而 5.10 的补丁/defconfig/源码三者已漂移。新增 `scripts/loongarch/make-6.6-board-defconfig.sh`（用源码自带 `loongson3_defconfig` 生成板级配置，不是占位）。
-- 新增 `scripts/loongarch/fix-6.6-source-build.sh`：修 manifest 固定 6.6 源码树自身的三处编译错误——`page-flags.h` 的 `PAGEFLAG_FALSE(XPM*)` 少一个参数、`mmflags.h` 用 `IF_HAVE_PG_ARCH_X` 展开只在 `CONFIG_SECURITY_XPM` 下定义的 `PG_xpm_*`、`kvm/exit.c` 的 `KVM_FEATURE_IPI` 应为 `KVM_FEATURE_PV_IPI`。三处均改前备份。
-- 6.6 板级构建环境补齐：`pahole`（dwarves）用于 BTF、`hexdump`（bsdmainutils）用于 zboot；内核已产出 `vmlinux`（386 MB）与 `vmlinux.efi`（38 MB），系统镜像仍在构建中。
+- 新增 `scripts/loongarch/fix-6.6-source-build.sh`：修 manifest 固定 6.6 源码树自身的编译错误——`page-flags.h` 的 `PAGEFLAG_FALSE(XPM*)` 少一个参数、`mmflags.h` 用 `IF_HAVE_PG_ARCH_X` 展开只在 `CONFIG_SECURITY_XPM` 下定义的 `PG_xpm_*`、`kvm/exit.c` 的 `KVM_FEATURE_IPI` 应为 `KVM_FEATURE_PV_IPI`；另加 `make-efi-image.sh` 的 `mkfs.vfat` → `mtools/mformat` 回退。各处均改前备份。
+- 6.6 板级构建环境补齐：`pahole`（dwarves）用于 BTF、`hexdump`（bsdmainutils）用于 zboot、`mtools` 的 `mformat` 用于 `efi.img`（宿主无 `mkfs.vfat`）。
+- **`ls3a5000_min` 全量构建通过**（2026-12-03 09:05，`Cost Time: 0:31:52`）：产出 `system.img` 1.5 GB、`vendor.img` 256 MB、`userdata.img` 1.4 GB、`updater.img` 11 MB、`ramdisk.img` 2.7 MB、`eng_system.img` 12 MB、`vmlinux.efi` 38 MB、`efi.img` 64 MB。镜像内核对到五层 SA 库、`shuyuan_status`/`shuyuan_demo_client`、`shuyuan_boot.cfg`/`shuyuan_token_init.cfg`、SELinux `policy.31`（503,220 B）。真机刷入与启动验收尚未发生。
 - P1 专用日志类型落地：新增 `shuyuan_log.te`（`shuyuan_log_dir` / `shuyuan_log_file`，挂 `file_attr, data_file_attr`），init 在 `samgr.ready` 后 `mkdir /data/shuyuan 0775 root root` + `restorecon`；`shuyuan_client` 只在该目录内创建/追加日志，`ioctl` 用 `allowxperm ... { 0x5413 }` 收敛；`file_contexts` 增两条标签。
 - P1 enforcing 验收（`loong-smoke.dWboGu`）：`load_policy success`、三客户端 `exit 0`、新增类型 AVC 0；userdata 读回 `/shuyuan/status.log` 内容 `ts=1796248746 rc=0 present=5 ready=5`。总 AVC 46 条均为基线服务域既有噪声。
 - `guard.log` 未生成：guard 以 UID 2000 运行，`/data/shuyuan` 为 `root:root 0775`，DAC 拒绝写；日志写失败按设计不影响退出码，P1 落盘证据由 root 身份的 `status` 提供。

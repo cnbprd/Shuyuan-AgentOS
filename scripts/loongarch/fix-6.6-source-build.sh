@@ -13,6 +13,8 @@
 #    改用同文件已有的 IF_HAVE_PG_XPM_INTEGRITY 守卫。
 # 3) arch/loongarch/kvm/exit.c：CPUCFG_KVM_FEATURE 返回 KVM_FEATURE_IPI，
 #    但头文件里只有 KVM_FEATURE_PV_IPI（BIT(1)），属拼写漂移。
+# 4) make-efi-image.sh：只调用 mkfs.vfat 格式化 efi.img。宿主没有 dosfstools 时
+#    改用 mtools 的 mformat 直接格式化镜像文件（不是块设备），逻辑等价。
 #
 # 用法：bash scripts/loongarch/fix-6.6-source-build.sh [ROOT]
 #   ROOT 默认 /root/oh；同时修源码树与 out/kernel/src_tmp 的已复制副本。
@@ -63,10 +65,41 @@ fix_kvm_feature() {
     fi
 }
 
+fix_efi_image() {
+    local f="$1"
+    if [ ! -f "$f" ]; then
+        return 0
+    fi
+    if grep -q 'mformat -F -i efi.img' "$f"; then
+        return 0
+    fi
+    if ! grep -q 'mkfs.vfat -F 32 -n EFI efi.img' "$f"; then
+        return 0
+    fi
+    cp -a "$f" "$f.before-fix"
+    python3 - "$f" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = '    mkfs.vfat -F 32 -n EFI efi.img || error "Failed to create FAT32 filesystem"'
+new = '''    if command -v mkfs.vfat >/dev/null 2>&1; then
+        mkfs.vfat -F 32 -n EFI efi.img || error "Failed to create FAT32 filesystem"
+    else
+        # mkfs.vfat 不可用时用 mtools 的 mformat 直接格式化镜像文件（不是块设备）
+        mformat -F -i efi.img -v EFI :: || error "Failed to create FAT32 filesystem via mformat"
+    fi'''
+if old not in s:
+    raise SystemExit("efi-image pattern not found")
+open(p, "w").write(s.replace(old, new, 1))
+PY
+    echo "已修 EFI 镜像打包：$f"
+}
+
 for BASE in "$ROOT/kernel/linux/linux-6.6" "$ROOT/out/kernel/src_tmp/linux-6.6"; do
     fix_page_flags "$BASE/include/linux/page-flags.h"
     fix_mmflags "$BASE/include/trace/events/mmflags.h"
     fix_kvm_feature "$BASE/arch/loongarch/kvm/exit.c"
+    fix_efi_image "$BASE/make-efi-image.sh"
 done
 
 echo "下一步：重新执行 ls3a5000_min 的 6.6 构建（内核目标会增量重编受影响的文件）。"
