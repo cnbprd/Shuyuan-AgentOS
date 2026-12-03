@@ -99,7 +99,10 @@ for BASE in "$ROOT/kernel/linux/linux-6.6" "$ROOT/out/kernel/src_tmp/linux-6.6";
     fix_page_flags "$BASE/include/linux/page-flags.h"
     fix_mmflags "$BASE/include/trace/events/mmflags.h"
     fix_kvm_feature "$BASE/arch/loongarch/kvm/exit.c"
-    fix_efi_image "$BASE/make-efi-image.sh"
 done
+
+# make-efi-image.sh 的模板在板级目录，不在内核源码树；build_kernel.sh 会把它复制到 src_tmp。
+fix_efi_image "$ROOT/device/board/loongson/ls3a5000/kernel/make-efi-image.sh"
+fix_efi_image "$ROOT/out/kernel/src_tmp/linux-6.6/make-efi-image.sh"
 
 echo "下一步：重新执行 ls3a5000_min 的 6.6 构建（内核目标会增量重编受影响的文件）。"
