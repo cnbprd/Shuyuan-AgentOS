@@ -83,6 +83,7 @@
 | [`20-OpenHarmony与3A6000适配学习笔记.md`](20-OpenHarmony与3A6000适配学习笔记.md) | OpenHarmony 技术知识地图、3A6000/7A2000 适配边界、lsdc/loonggpu 分工与真机路线 |
 | [`21-3A6000板级BSP路线判断.md`](21-3A6000板级BSP路线判断.md) | 三条 BSP 路线（最小线/PC 线/商业参考）、`ohos-pc` 分支证据、真机事实采集与决策矩阵 |
 | [`22-loongpc路线可行性审计.md`](22-loongpc路线可行性审计.md) | `loongpc`/`7a2000` 资产盘点、RK3568 HDF 模板证据、分阶段可行性与工作量 |
+| [`23-7a2000-Stage1内核验证.md`](23-7a2000-Stage1内核验证.md) | 7a2000 Stage 1：6.6.76 内核实际编译、`vmlinux.efi` 产物与哈希、BTF 收尾缺陷、下一步边界 |
 
 ## 4.1 源码骨架
 
@@ -111,7 +112,7 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 
 - 架构原理成立：自定义 SA 是 OpenHarmony 体系内实现早启动、高权限全局服务的标准路径，无原理性障碍。
 - 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败。LoongArch64 QEMU 产品已接线（`build_selinux=true` + `selinux_adapter`，策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`），permissive 下五层分别进入 `u:r:<层>_service:s0` 并跑通 5/5 与 demo。enforcing 已闭环并由构建路径产出：补 `--file_context` 配置后镜像自带 SELinux 标签，`--gn-args selinux_adapter_enforce=true` 直接得到 enforcing 镜像，五层注册且原生客户端（`u:r:shuyuan_client:s0`）查询与跨 SA 调用均 `exit code : 0`；文本明细的日志文件（专用 `data_file` 标签）尚未做。详见 `17-漏洞与Bug审计.md` 第 6.7–6.10 节。
-- 第二风险是 **3A6000 BSP 完整度**：`ohos-main` 基线核实到 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；该基线没有 `loongpc`、没有 3A6000 独立板级。**2026-12-07 补证**：`public/ohos-pc` 分支确有 `loongpc` 产品与 `7a2000` 板级（Display HDI/Mesa/ArkUI），但不在当前 manifest，且 `fstab.7a2000` 仍是空模板、`7a2000_standard_defconfig` 缺失。三条路线与取舍见 `21-3A6000板级BSP路线判断.md`。
+- 第二风险是 **3A6000 BSP 完整度**：`ohos-main` 基线核实到 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；该基线没有 `loongpc`、没有 3A6000 独立板级。**2026-12-07 补证**：`public/ohos-pc` 分支确有 `loongpc` 产品与 `7a2000` 板级（Display HDI/Mesa/ArkUI），但不在当前 manifest，且 `fstab.7a2000` 仍是空模板；`7a2000_standard_defconfig` 已生成，但只是 `ls3a5000` 的字节拷贝。**2026-12-07 Stage 1**：已用 6.6.76 编出 `vmlinux.efi`（PE32+，38 MB），但完整 `make` 因模块 BTF 收尾非零退出，详见 `23-7a2000-Stage1内核验证.md`。三条路线与取舍见 `21-3A6000板级BSP路线判断.md`。
 - 时间预估为工程经验估算（非官方数据），整体落地约 11–16 周，详见路线图文档。
 
 ## 6. 信心与来源说明
