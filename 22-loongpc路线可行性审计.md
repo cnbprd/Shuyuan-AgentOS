@@ -14,7 +14,7 @@
 三个硬阻断，按严重度排序：
 
 1. **HDF 配置是 Rockchip RK3568 模板，不是龙芯配置。** `loongpc/hdf_config/khdf/hdf.hcs` 的 root module 是 `rockchip,rk3568_chip`；`device_info.hcs` 里 watchdog/RTC/UART/SPI 的 `deviceMatchAttr` 是 `rockchip_rk3568_*`；Wi-Fi 配置是 AP6275S / Hi3881。**这不是 `loongpc` 独有，`ls3a5000` 也是同一套模板。**
-2. **`7a2000_standard_defconfig` 缺失。** `7a2000/kernel/build_kernel.sh` 明确要求 `kernel/linux/config/${KERNEL_VERSION}/arch/loongarch/configs/7a2000_standard_defconfig`；当前树只有 `ls3a5000_standard_defconfig`。
+2. **`7a2000_standard_defconfig` 缺失。** `7a2000/kernel/build_kernel.sh` 明确要求 `kernel/linux/config/${KERNEL_VERSION}/arch/loongarch/configs/7a2000_standard_defconfig`；当前树只有 `ls3a5000_standard_defconfig`。已生成机械候选（见 9），但它与 `ls3a5000` 字节相同，不是厂商 7a2000 配置。
 3. **`fstab.7a2000` 全文注释，`init.7a2000.cfg` 仍是 HiSilicon/Mali/ISP 模板。** fstab 非注释行为 0；init 里还有 `hisi_inno_phy`、`mali0`、`ispserver`、`mmcblk0p2`、`ttyAMA2`、`ttyS8`、`rtkbt_dev`。
 
 `[公开+本机]` 置信度 9/10。
@@ -227,7 +227,7 @@ git worktree add /root/oh-pc-bsp/vendor_loongson public/ohos-pc
 
 ### Stage 1：只编内核（1–2 天）
 
-1. 从 `loongson3_defconfig` 生成候选 `7a2000_standard_defconfig`；
+1. 从 `loongson3_defconfig` 生成候选 `7a2000_standard_defconfig`（已做，见 9；它是机械候选，不是厂商配置）；
 2. 对比 `ls3a5000_standard_defconfig`，确认 `DRM_LOONGSON`、`FB_EFI`、`BLK_DEV_NVME`、`SATA_AHCI`、`R8169`、`SND_HDA_INTEL`、`USB_XHCI_HCD` 等关键项；
 3. 只跑 `7a2000/kernel/build_kernel.sh`，目标是产出 `vmlinux.efi` 和 `efi.img`，不碰用户态。
 
@@ -323,3 +323,53 @@ ArkUI 桌面、设置、文件管理器、浏览器；这一步才谈“能不�
 ## 8. 一句话
 
 **`loongpc` 不是“3A6000 的成品 BSP”，而是“RK3568 HDF 模板 + 龙芯显示/GPU 用户态 + 一套 PC 产品配置”。它能证明社区做过桌面，但不能证明这套桌面在 3A6000 上跑通过。**
+
+---
+
+## 9. Stage 1.1 实测：`7a2000_standard_defconfig` 是机械候选
+
+### 9.1 已生成
+
+用改造后的 `scripts/loongarch/make-6.6-board-defconfig.sh /root/oh 7a2000` 生成：
+
+```text
+/root/oh/kernel/linux/config/linux-6.6/arch/loongarch/configs/7a2000_standard_defconfig
+```
+
+结果：
+
+```text
+2202 行
+sha256 915521e14efba6e3324d8ccfa421b44dee10dc8720e914556d46b9aee21d901e
+与 ls3a5000_standard_defconfig 字节相同（cmp -s 通过）
+```
+
+`[本机]` 置信度 10/10。
+
+### 9.2 这说明什么
+
+- **defconfig 缺件是机械问题，不是配置难题。** 公开树里没有独立的 7A2000 内核配置；`loongson3_defconfig`、`ls3a5000_standard_defconfig`、本次 `7a2000_standard_defconfig` 是同一份 2202 行配置。
+- **它只移除“文件不存在”这一层阻断。** 它不证明 7A2000 的显示/GPU/音频/网卡全部覆盖；这些仍要靠真机事实裁剪。
+- **真正的风险仍在 HDF/fstab/init**，不在内核 config 入口。
+
+### 9.3 一个构建顺序坑
+
+直接跑 `make ARCH=loongarch O=/tmp/... 7a2000_linux_defconfig` 会失败：
+
+```text
+fs/Kconfig:54: can't open file "fs/proc/memory_security/Kconfig"
+fs/Kconfig:132: can't open file "fs/code_sign/Kconfig"
+```
+
+这不是 defconfig 内容错误，而是因为 `build_kernel.sh` 在配置前会先跑 `apply_hideaddr.sh`、`apply_code_sign.sh` 等模块脚本，把 `memory_security`、`code_sign` 等目录以符号链接方式挂进内核源码。**裸 `make defconfig` 不会做这一步，所以不要用它来判断配置是否有效。**
+
+正确顺序是：
+
+1. 跑 `7a2000/kernel/build_kernel.sh`（它会先 `patch_hdf.sh`，再 apply 各模块，再复制 defconfig）；
+2. 或者手工按 `build_kernel.sh` 的顺序 apply 模块脚本，再跑 `make defconfig`。
+
+`[本机]` 置信度 9/10。
+
+### 9.4 结论
+
+Stage 1 的“配置入口”已经打通到“有候选文件”这一步；下一步是**在隔离 worktree 里用 `build_kernel.sh` 真正编一次内核**，而不是继续在配置文件名上打转。HDF 板级化仍然是路线 B 的主战场。

@@ -22,7 +22,7 @@
 | 12 | `loongarch/make-minimal-board-product.sh [OHOS_ROOT]` | 以 QEMU 最小产品为骨架生成 `ls3a5000_min`（含枢元 8 组件、板级 `loongson_products`、`hdf_core`） | 已同步源码 |
 | 13 | `loongarch/fix-ls3a5000-kernel-patch.sh [PATCH_FILE]` | 修正板级 HDF 补丁 `hid.h` 与 linux-5.10 源码的上下文错位，改前备份 | 已同步内核补丁仓 |
 | 14 | `loongarch/make-placeholder-board-defconfig.sh [KERNEL_VERSION]` | 板级 defconfig 缺失时用 QEMU defconfig 生成“仅编译占位”配置；**不可用于真机启动** | 已同步内核 config 仓 |
-| 15 | `loongarch/make-6.6-board-defconfig.sh [OHOS_ROOT]` | 用 linux-6.6 源码自带的 `loongson3_defconfig` 生成 `ls3a5000_standard_defconfig`（真实龙芯 3 系列配置，非占位） | 已同步 linux-6.6 源码 |
+| 15 | `loongarch/make-6.6-board-defconfig.sh [OHOS_ROOT] [BOARD]` | 用 linux-6.6 源码自带的 `loongson3_defconfig` 生成板级 defconfig（默认 `ls3a5000`；传 `7a2000` 生成机械候选）；带关键项自检 | 已同步 linux-6.6 源码 |
 | 16 | `loongarch/fix-6.6-source-build.sh [OHOS_ROOT]` | 幂等修 manifest 固定 6.6 源码树的四处自身不一致（XPM 页标志参数、mmflags 守卫、KVM feature 宏名、`make-efi-image.sh` 的 `mkfs.vfat` → `mformat` 回退），改前备份 | 已同步 linux-6.6 源码 |
 | 17 | `loongarch/collect-3a6000-board-facts.sh [输出目录]` | 在目标板上采集固件/PCI/存储/显示/GPU/网络/音频/串口/ACPI 事实，输出 `board-facts-*.tar.gz`；用于写 fstab/defconfig/HCS | 目标板能启动 Linux，root 更佳 |
 | 18 | `loongarch/audit-loongson-hdf-template.sh [VENDOR_ROOT] [--strict]` | 扫描龙芯产品 HDF 配置里残留的 RK3568/HiSilicon/AP6275 模板标记；`--strict` 发现即退出 1 | 已同步 `vendor/loongson` |
