@@ -79,6 +79,9 @@
 | [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md) | LoongArch64 构建、QEMU/EFI 环境、移植补丁、盘序与 Rust std 哈希库问题、复现命令 |
 | [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) | 阶段一收口后的 P0/P1 缺陷：SELinux 未构建、授权边界、冒烟假通过、构建可复现性与资源上限 |
 | [`18-磁贴交互设计边界.md`](18-磁贴交互设计边界.md) | 状态磁贴的边界：借鉴“信息前置的状态面板”交互，不复刻视觉标识与商标化名称；命名门禁见合规脚本 |
+| [`19-3A6000真机迁移准备.md`](19-3A6000真机迁移准备.md) | 3A6000 真机迁移：源码树事实、5.10 阻断、6.6 构建成功、镜像清单与 flash_tool 边界 |
+| [`20-OpenHarmony与3A6000适配学习笔记.md`](20-OpenHarmony与3A6000适配学习笔记.md) | OpenHarmony 技术知识地图、3A6000/7A2000 适配边界、lsdc/loonggpu 分工与真机路线 |
+| [`21-3A6000板级BSP路线判断.md`](21-3A6000板级BSP路线判断.md) | 三条 BSP 路线（最小线/PC 线/商业参考）、`ohos-pc` 分支证据、真机事实采集与决策矩阵 |
 
 ## 4.1 源码骨架
 
@@ -107,7 +110,7 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 
 - 架构原理成立：自定义 SA 是 OpenHarmony 体系内实现早启动、高权限全局服务的标准路径，无原理性障碍。
 - 头号工程风险是 **SELinux 策略**：自定义域与 SA ID 授权缺失会导致 `init` 拉起阶段静默失败。LoongArch64 QEMU 产品已接线（`build_selinux=true` + `selinux_adapter`，策略经 `scripts/loongarch/sync-sepolicy.sh` 落到 `ohos_product/shuyuan/`），permissive 下五层分别进入 `u:r:<层>_service:s0` 并跑通 5/5 与 demo。enforcing 已闭环并由构建路径产出：补 `--file_context` 配置后镜像自带 SELinux 标签，`--gn-args selinux_adapter_enforce=true` 直接得到 enforcing 镜像，五层注册且原生客户端（`u:r:shuyuan_client:s0`）查询与跨 SA 调用均 `exit code : 0`；文本明细的日志文件（专用 `data_file` 标签）尚未做。详见 `17-漏洞与Bug审计.md` 第 6.7–6.10 节。
-- 第二风险是 **3A6000 BSP 完整度**：已核实龙架构主线移植提供 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；公开仓内**没有 `loongpc` 产品，也没有 3A6000 独立板级**，3A6000 走 `ls3a5000` 板级，外设驱动完备度需拉源码与实机核实（见 `07-阶段一自研手册.md` 第 2.1、8 节）。
+- 第二风险是 **3A6000 BSP 完整度**：`ohos-main` 基线核实到 `ls3a5000@loongson`（`product_name=ls3a5000`，3A5000/3A6000 7A 主板）PC 镜像与 `qemu-loongarch64-linux-min` 最小虚拟机镜像；该基线没有 `loongpc`、没有 3A6000 独立板级。**2026-12-07 补证**：`public/ohos-pc` 分支确有 `loongpc` 产品与 `7a2000` 板级（Display HDI/Mesa/ArkUI），但不在当前 manifest，且 `fstab.7a2000` 仍是空模板、`7a2000_standard_defconfig` 缺失。三条路线与取舍见 `21-3A6000板级BSP路线判断.md`。
 - 时间预估为工程经验估算（非官方数据），整体落地约 11–16 周，详见路线图文档。
 
 ## 6. 信心与来源说明

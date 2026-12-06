@@ -24,6 +24,7 @@
 | 14 | `loongarch/make-placeholder-board-defconfig.sh [KERNEL_VERSION]` | 板级 defconfig 缺失时用 QEMU defconfig 生成“仅编译占位”配置；**不可用于真机启动** | 已同步内核 config 仓 |
 | 15 | `loongarch/make-6.6-board-defconfig.sh [OHOS_ROOT]` | 用 linux-6.6 源码自带的 `loongson3_defconfig` 生成 `ls3a5000_standard_defconfig`（真实龙芯 3 系列配置，非占位） | 已同步 linux-6.6 源码 |
 | 16 | `loongarch/fix-6.6-source-build.sh [OHOS_ROOT]` | 幂等修 manifest 固定 6.6 源码树的四处自身不一致（XPM 页标志参数、mmflags 守卫、KVM feature 宏名、`make-efi-image.sh` 的 `mkfs.vfat` → `mformat` 回退），改前备份 | 已同步 linux-6.6 源码 |
+| 17 | `loongarch/collect-3a6000-board-facts.sh [输出目录]` | 在目标板上采集固件/PCI/存储/显示/GPU/网络/音频/串口/ACPI 事实，输出 `board-facts-*.tar.gz`；用于写 fstab/defconfig/HCS | 目标板能启动 Linux，root 更佳 |
 
 示例（WSL2 内）：
 
@@ -40,7 +41,7 @@ cd ~/openharmony_loongarch
 - `qemu-x86_64-linux-min`：**已实证**的最小虚拟机镜像（`vendor/ohemu`），五层 SA 全量镜像与跨 SA demo 已跑通；`02-build.sh` 默认产品。
 - `qemu-loongarch64-linux-min`：**2026-11-29 已实证**的 LoongArch64 最小虚拟机镜像；五层发布、`shuyuan_status` 与跨 SA demo 全部通过，作为 3A6000 真机移植的架构基线。
 - `ls3a5000@loongson`：3A5000/3A6000 7A 系列主板 PC 镜像（`vendor/loongson`，`product_name=ls3a5000`），硬件调试阶段使用。该产品原配置**不含枢元组件且 `build_selinux=false`**，编译前先跑 `loongarch/port-product-shuyuan.sh`；真机步骤见 [`19-3A6000真机迁移准备.md`](19-3A6000真机迁移准备.md)。
-- **不存在 `loongpc` 产品**；当前基线（manifest `cb20890`，2025-02-28）也没有 3A6000 独立板级目录，`device/board/loongson` 下只有 `ls3a5000`。外部“已有 3a6000 目录”的说法与本基线不符，需以源码树为准。
+- `ohos-main` 基线（manifest `cb20890`，2025-02-28）**没有 `loongpc` 产品**，`device/board/loongson` 下只有 `ls3a5000`；但 `device_board_loongson` / `vendor_loongson` 的 `public/ohos-pc` 分支新增了 **`7a2000` 板级与 `loongpc` PC 产品**（含 Display HDI、Mesa、ArkUI、音频、Wi-Fi/蓝牙），该分支不在当前 manifest，需单独 worktree 评估。详见 [`21-3A6000板级BSP路线判断.md`](21-3A6000板级BSP路线判断.md)。
 
 ## QEMU 五层 SA 冒烟
 
