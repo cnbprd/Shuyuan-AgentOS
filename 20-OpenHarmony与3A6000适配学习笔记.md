@@ -614,4 +614,4 @@ chown update update /dev/block/mmcblk0p2
 - `7a2000` 板级目录（Display HDI、Mesa/EGL/GLES、bootanimation、kernel 脚本）；
 - `loongpc` PC 产品（ArkUI、graphic、audio、Wi-Fi/蓝牙、USB、TEE，`build_selinux: true`）。
 
-但该分支不在当前 `loongarch.xml` manifest，`fstab.7a2000` 仍是全文注释，`7a2000_standard_defconfig` 仍缺失。三条路线的取舍见 [`21-3A6000板级BSP路线判断.md`](21-3A6000板级BSP路线判断.md)。
+但该分支不在当前 `loongarch.xml` manifest，`fstab.7a2000` 仍是全文注释，`7a2000_standard_defconfig` 仍缺失；更关键的是 `loongpc` 与 `ls3a5000` 的 `hdf_config` 都是 **RK3568 模板**（root module `rockchip,rk3568_chip`、`deviceMatchAttr=rockchip_rk3568_*`、Wi-Fi AP6275S/Hi3881），HDF 并未板级化。三条路线的取舍见 [`21-3A6000板级BSP路线判断.md`](21-3A6000板级BSP路线判断.md)，HDF 逐文件审计见 [`22-loongpc路线可行性审计.md`](22-loongpc路线可行性审计.md)。
