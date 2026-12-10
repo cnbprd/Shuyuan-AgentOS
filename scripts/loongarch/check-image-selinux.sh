@@ -98,7 +98,34 @@ else
             say_warn "未找到 system.img，跳过 system 镜像实测"
         fi
         if [ -n "$vendor_img" ]; then
-            check_xattr "$vendor_img" "/etc/fstab" "vendor_etc_file"
+            # vendor 里不一定叫 /etc/fstab：QEMU 树是 fstab.qemu.loongarch64.linux，
+            # 3A6000 可能是 fstab.ls3a5000；按实际文件名逐个验，不能只赌一个路径。
+            fstab_checked=0
+            check_vendor_fstab() {
+                path="$1"
+                out=$(debugfs -R "ea_list $path" "$vendor_img" 2>/dev/null || true)
+                case "$out" in
+                    *"File not found"*|"") return 0 ;;
+                esac
+                fstab_checked=$((fstab_checked + 1))
+                if echo "$out" | grep -q 'security.selinux' && echo "$out" | grep -q 'vendor_etc_file'; then
+                    say_ok "vendor.img $path -> vendor_etc_file"
+                else
+                    say_fail "vendor.img $path 未读到 security.selinux=vendor_etc_file；实际：${out:-<空>}"
+                fi
+            }
+            for path in /etc/fstab /etc/fstab.qemu.loongarch64.linux /etc/fstab.ls3a5000; do
+                check_vendor_fstab "$path"
+            done
+            if [ "$fstab_checked" -eq 0 ]; then
+                listing=$(debugfs -R "ls -l /etc" "$vendor_img" 2>/dev/null || true)
+                while IFS= read -r path; do
+                    [ -n "$path" ] && check_vendor_fstab "$path"
+                done < <(printf '%s\n' "$listing" | awk '$NF ~ /^fstab/ {print "/etc/" $NF}')
+            fi
+            if [ "$fstab_checked" -eq 0 ]; then
+                say_fail "vendor.img 的 /etc 下找不到 fstab*；无法证明 mount_fstab 用的文件带 vendor_etc_file"
+            fi
         else
             say_warn "未找到 vendor.img，跳过 vendor 镜像实测"
         fi

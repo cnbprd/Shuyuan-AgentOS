@@ -28,7 +28,7 @@
 | 18 | `loongarch/audit-loongson-hdf-template.sh [VENDOR_ROOT] [--strict]` | 扫描龙芯产品 HDF 配置里残留的 RK3568/HiSilicon/AP6275 模板标记；`--strict` 发现即退出 1 | 已同步 `vendor/loongson` |
 | 19 | `loongarch/check-3a6000-efi-release.sh [RELEASE_DIR]` | 只读检查 3A6000 首启发布包：`vmlinux.efi` 格式/大小、EFI 镜像内 GRUB/内核/initrd、`nvme0n1p2/3/7` 设备名、GPT/NVMe/ext4/显示内核配置、缺 `sys_prod/chip_prod` 与 GRUB timeout 警告；不修改磁盘或镜像 | 已生成 release 目录，WSL 内有 `file`/`strings`/`mtools` |
 | 20 | `loongarch/check-bootpic.sh [OHOS_ROOT]` | 只读检查 `data/bootpic.zip` 不是 Git LFS 指针，且是真实 ZIP、`config.json` 的 `FrameRate` 为 30/60 | 已同步源码，安装 `unzip` |
-| 21 | `loongarch/check-image-selinux.sh [OHOS_ROOT] [OUT_DIR]` | 只读检查 system/vendor 的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里 `init_exec`/`samain_exec`/`vendor_etc_file` xattr | 已同步源码；镜像检查需 `debugfs` |
+| 21 | `loongarch/check-image-selinux.sh [OHOS_ROOT] [OUT_DIR]` | 只读检查 system/vendor 的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里 `init_exec`/`samain_exec`/`vendor_etc_file` xattr；vendor 的 fstab 按实际文件名（`/etc/fstab`、`fstab.qemu...`、`fstab.ls3a5000`）逐个验 | 已同步源码；镜像检查需 `debugfs` |
 
 示例（WSL2 内）：
 

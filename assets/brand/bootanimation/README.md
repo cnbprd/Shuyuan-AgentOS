@@ -2,7 +2,7 @@
 
 > **P2 冻结（2026-12-10）**：不再为开机动画重建带 `graphic_2d` 的 QEMU 镜像，也不把 `bootpic.zip` 验证纳入 P0。本文保留为源码核对与恢复预案；等 3A6000 真机有串口/HDMI 输出、能进 shell 之后，再按第 5 节恢复。
 >
-> 状态：工程约束 + 恢复预案，不是已刷入资源。当前没有最终序列帧、没有经过 QEMU 验证的 `bootpic.zip`、没有替换 QEMU 镜像。
+> 状态：工程约束 + 恢复预案，不是已刷入资源。当前没有最终自定义序列帧、没有经过 QEMU 验证的自制 `bootpic.zip`、没有替换 QEMU 镜像；源码自带的 LFS 实体已在 2026-12-10 拉齐。
 >
 > 核对基线：WSL `/root/oh`（2026-12-10）。不同 OpenHarmony 版本/产品可能使用不同退出属性与资源格式，**以目标产品源码为准**。
 
@@ -129,13 +129,15 @@ bootevent.shuyuan.lingzhong.ready = system:system:0775
 
 当前 `/root/oh` 没有 `desc.txt` 解析路径，不应把上述字段写进本产品的资源包；否则会出现“包看起来对、播放器根本不读”的假实现。
 
-### 2.2 当前源码里的 `bootpic.zip` 是 LFS 指针
+### 2.2 `bootpic.zip` 的 LFS 指针风险
 
-`/root/oh/foundation/graphic/graphic_2d/frameworks/bootanimation/data/bootpic.zip` 当前只有 132 字节，内容是 Git LFS pointer，不是真正的 zip。直接拿这棵树构建，镜像里会打进一个指针文件，bootanimation 读取失败。
+`/root/oh/foundation/graphic/graphic_2d/frameworks/bootanimation/data/bootpic.zip` 在 fresh clone / `repo sync` 后可能只有 132 字节，内容是 Git LFS pointer，不是真正的 zip。直接拿这棵树构建，镜像里会打进一个指针文件，bootanimation 读取失败。
+
+2026-12-10 已在该树执行 `git lfs pull`，实际文件为 **1,363,678 字节**，`file` 识别为 Zip archive，`config.json` 为 `FrameRate=30`；`scripts/loongarch/check-bootpic.sh` 复验 PASS。但这只证明当前工作树已拉全，不证明未来同步一定拉全。
 
 QEMU/真机验证前必须二选一：
 
-1. 在源码树执行 `git lfs pull`，拿到真实的 `bootpic.zip`；
+1. 在源码树执行 `git lfs pull`，拿到真实的 `bootpic.zip`；并在同步后跑 `scripts/loongarch/check-bootpic.sh`，失败即停；
 2. 用自制 `bootpic.zip` 替换该文件，或在产品层用 `cust.bootanimation.pics` 指向自制包。
 
 ## 3. 帧规格：按当前播放器修正

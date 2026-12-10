@@ -240,7 +240,7 @@ Stack() {
 
 当前 `/root/oh` 这棵树**不使用** `bootanimation.zip` + 根目录 `desc.txt` + `part0/`。它使用 `/system/etc/graphic/bootpic.zip`，包内是 `config.json` + 图片序列，`FrameRate` 只接受 30 或 60。`desc.txt` 的 `WIDTH HEIGHT FPS`、`p 0 0 part0`、末尾空行等属于 Android/AOSP 及其衍生方案，只有确认目标产品确实加载 `bootanimation.zip` 时才适用。
 
-另外，当前源码里的 `data/bootpic.zip` 是 132 字节的 Git LFS 指针，不是真实 zip；验证前必须 `git lfs pull` 或用自制包替换。逐项源码证据与格式对照见 `assets/brand/bootanimation/README.md` 第 2 节。
+另外，当前源码里的 `data/bootpic.zip` 在 fresh clone 里是 132 字节的 Git LFS 指针，不是真实 zip；2026-12-10 已在 `/root/oh` 执行 `git lfs pull`，拿到 1,363,678 字节、`FrameRate=30` 的真实 ZIP。任何新同步的树在验证前都必须跑 `scripts/loongarch/check-bootpic.sh`，不能假设 LFS 已自动拉全。
 
 ### 6.2 帧规格
 
