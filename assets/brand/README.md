@@ -33,8 +33,9 @@
 
 - 方向：方案三“全息光丝版”。
 - 原则：不画生硬的太极图/八卦，用鎏金与玄青光纤编织太极意境。
-- 母版：`shuyuan-holo-sphere-16x9.png`。
-- QEMU/开机规格：`shuyuan-holo-sphere-1920x1080.png`。
+- **最终选定母版**：`shuyuan-holo-sphere-16x9.png`。选它是因为光丝交织深度更好、内部幽蓝微光更明显，且左侧暗部足够纯净，能托住大任务磁贴和右上角天象磁贴。
+- QEMU 桌面预览/缩放候选：`shuyuan-holo-sphere-1920x1080.png`。
+- 开机基准帧（静态底图，不是序列）：`bootanimation/shuyuan-holo-sphere-1280x720.png`。
 - UI 压暗版：`shuyuan-holo-sphere-16x9-ui.png`（约 35% 黑遮罩预合成）。
 - 竖屏海报：`shuyuan-holo-sphere-9x16.png`。
 - 方形分享图：`shuyuan-holo-sphere-1x1.png`。
@@ -46,6 +47,14 @@
 - 1:1 用于品牌分享图/备选徽记，不替代主 Logo，也不保证缩小到 16px 仍可辨识。
 - 所有图片为 AI 生成选型稿；正式对外发布前需人工筛选、版权复核和细节修图。
 - 不在图片上添加文字、字母、UI 控件或水印。
+
+## 开机动画（未实现）
+
+- 制作规范：`bootanimation/README.md`。
+- 基准帧：`bootanimation/shuyuan-holo-sphere-1280x720.png`，只用于确认构图、色阶和日志区，不是 30–60 帧序列。
+- 目标：1280×720、30–60 帧、15–20fps、1.5–3 秒无缝循环；不逐帧塞 1920 大图。
+- 时序：光丝球死循环 + 底部 hilog；五层 SA 全部 Publish 后才发 ready 信号，动画淡出并拉起 ArkUI；未就绪就继续转，绝不黑屏。
+- 当前没有 `desc.txt`、没有序列帧、没有 `bootanimation.zip`，也没有替换 QEMU 镜像。
 
 ## 中式印章
 
@@ -66,6 +75,6 @@
 
 ## 后续
 
-- 选定最终母版后，按目标产品 `bootanimation` 路径与分辨率重新打包；
-- QEMU 镜像替换前先核对帧规格，不能把“生成壁纸”写成“已替换开机动画”；
+- 16:9 母版已选定；下一步按 `bootanimation/README.md` 生成 30–60 帧序列、`desc.txt` 与 `bootanimation.zip`，再在 QEMU/真机替换；
+- QEMU 镜像替换前先核对 `bootanimation` 路径、`desc.txt` 语法与帧规格，不能把“生成壁纸/基准帧”写成“已替换开机动画”；
 - 主 Logo 的 24px 磁贴、32px 灵枢玉簪、开机终局动画尚未接入 ArkUI/QEMU。
