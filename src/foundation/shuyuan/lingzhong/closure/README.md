@@ -17,7 +17,7 @@
 - 先确定错误码与证据结构，再改 `FinishTask` IPC；
 - 避免为了让旧 demo 通过而把状态机写成“什么都放行”。
 
-核心验证完成后，`lingzhong_service` 已改为持有 `TaskLedger`：旧 `AttachTask/FinishTask` 走 `Attach/CompleteLegacy` 兼容，新 `TransitionTask/GetTaskVersion` 走 IPC 6/7 的 CAS 接口。新方法放在 `LingzhongServiceStub` 而不是 `ILingzhongService`，避免给旧接口 vtable 插入新虚函数；已在 OHOS x86_64 与 LoongArch64 构建树编译/链接通过，并在 QEMU `system_O.img` 中跑通。
+核心验证完成后，`lingzhong_service` 已改为持有 `TaskLedger`：旧 `AttachTask/FinishTask` 走 `Attach/CompleteLegacy` 兼容，新 `TransitionTask/GetTaskVersion` 走 IPC 6/7 的 CAS 接口。新方法放在 `LingzhongServiceStub` 而不是 `ILingzhongService`，避免给旧接口 vtable 插入新虚函数；类型化入口单独由 `LingzhongClosureProxy` 提供。已在 OHOS x86_64 与 LoongArch64 构建树编译/链接通过，并在 QEMU `system_P.img` 中跑通。
 
 ## 状态与规则
 
@@ -63,10 +63,11 @@ ninja -w dupbuild=warn -C out/ls3a5000 shuyuan/lingzhong/liblingzhong_service.z.
 
 两条均链接通过；`shuyuan_demo_client`、`shuyuan_closure_client` 与 `shuyuan_status` 在 x86_64 下也重新链接通过。`-w dupbuild=warn` 是绕过构建树里既有的 `access_token/permission_definition_check.stamp` 重复规则，不是本项目引入。
 
-QEMU 运行（x86_64，`system_O.img`）：
+QEMU 运行（x86_64，`system_P.img`）：
 
 - `shuyuan_demo_test` exit code 0：旧全链路在新服务上跑通；
-- `shuyuan_closure_test` exit code 0：raw IPC 客户端验证 `ATTACH_TASK`、`GET_TASK_VERSION`、`TRANSITION_TASK` 的完整路径，最终 `version=6`、`final=done`、`result="qemu closure result"`，并覆盖旧版本 CAS 冲突与同终态幂等。
+- `shuyuan_closure_test` exit code 0：raw IPC 客户端验证 `ATTACH_TASK`、`GET_TASK_VERSION`、`TRANSITION_TASK` 的完整路径，最终 `version=6`、`final=done`、`result="qemu closure result"`，并覆盖旧版本 CAS 冲突与同终态幂等；
+- `shuyuan_closure_typed_test` exit code 0：类型化客户端用 `LingzhongClosureProxy` 走同一路径，证明旧接口代理和新 IPC 封装可共存。
 
 接口库必须与客户端同批替换。实测只换令终层、不换灵台 `liblingtai_interfaces.z.so` 时，新 demo 会在 `GetBootStatus` 处崩溃；同批部署后恢复。
 

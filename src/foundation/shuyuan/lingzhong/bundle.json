@@ -40,6 +40,7 @@
                         "header_base": "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
                         "header_files": [
                             "i_lingzhong_service.h",
+                            "lingzhong_closure_proxy.h",
                             "lingzhong_service_proxy.h"
                         ]
                     },

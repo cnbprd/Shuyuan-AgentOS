@@ -61,3 +61,31 @@ ohos_executable("shuyuan_closure_client") {
     part_name = "shuyuan_demo_client"
     install_enable = true
 }
+
+# 类型化闭环客户端：旧接口走 LingzhongServiceProxy，新接口走 LingzhongClosureProxy。
+ohos_executable("shuyuan_closure_typed_client") {
+    sources = [
+        "closure_typed_client.cpp",
+    ]
+
+    include_dirs = [
+        "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingzhong/closure/include",
+        "//foundation/shuyuan/interfaces/innerkits/include",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include",
+        "//foundation/communication/ipc/interfaces/innerkits/ipc_core/include",
+        "//commonlibrary/c_utils/base/include",
+    ]
+
+    deps = [
+        "//foundation/shuyuan/lingtai:lingtai_interfaces",
+        "//foundation/shuyuan/lingzhong:lingzhong_interfaces",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
+        "//foundation/communication/ipc/interfaces/innerkits/ipc_core:ipc_core",
+        "//commonlibrary/c_utils/base:utils",
+    ]
+
+    part_name = "shuyuan_demo_client"
+    install_enable = true
+}

@@ -45,6 +45,7 @@ config("lingzhong_interfaces_public_config") {
 
 ohos_shared_library("lingzhong_interfaces") {
     sources = [
+        "interfaces/innerkits/src/lingzhong_closure_proxy.cpp",
         "interfaces/innerkits/src/lingzhong_service_proxy.cpp",
     ]
 
