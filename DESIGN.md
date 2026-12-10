@@ -1,6 +1,6 @@
 # 枢元 OS 设计规范（DESIGN）
 
-> 版本：`0.6`
+> 版本：`0.7`
 > 日期：2026-12-10  
 > 适用范围：品牌视觉、桌面壁纸、磁贴桌面适配、QEMU/真机开机视觉  
 > 关联文档：`24-UIUX设计基线与冲突裁决.md`、`18-磁贴交互设计边界.md`
@@ -120,7 +120,9 @@ A3 是“光丝势”的小尺寸几何底稿：先用实心负空间把回环/�
 | `shuyuan-holo-sphere-16x9.png` | 16:9 | 最终选定桌面母版、品牌海报 |
 | `shuyuan-holo-sphere-1920x1080.png` | 16:9 | QEMU 桌面预览/缩放候选，1920×1080 |
 | `bootanimation/shuyuan-holo-sphere-1280x720.png` | 16:9 | 开机动画基准帧（静态底图，不是序列） |
-| `bootanimation/README.md` | — | 开机动画制作规范（未实现） |
+| `bootanimation/shuyuan-bootpic-test.zip` | — | 两帧 `bootpic.zip` 测试包，只验证解码/显示/退出，不是最终视觉资产 |
+| `bootanimation/make_bootpic.py` | — | 从 PNG 生成真实 `bootpic.zip` 的脚本 |
+| `bootanimation/README.md` | — | 开机动画工程规范与 QEMU 验证预案（未实现） |
 | `abstract/zhizhi-jiejie-mock.png` | 16:9 | 知止结界方向示意，不是最终 UI/ArkUI 实现 |
 | `shuyuan-holo-sphere-16x9-ui.png` | 16:9 | 已压暗的 UI 壁纸底图 |
 | `shuyuan-holo-sphere-9x16.png` | 9:16 | 手机/竖屏官方宣发 |
@@ -232,51 +234,52 @@ Stack() {
 
 ### 6.1 载体与格式
 
-OpenHarmony 的 `bootanimation` 通常不是 `.mp4`，而是 `bootanimation.zip` 或目标产品定义的资源包，内部通常包含：
+当前 `/root/oh` 这棵树**不使用** `bootanimation.zip` + 根目录 `desc.txt` + `part0/`。它使用 `/system/etc/graphic/bootpic.zip`，包内是 `config.json` + 图片序列，`FrameRate` 只接受 30 或 60。`desc.txt` 的 `WIDTH HEIGHT FPS`、`p 0 0 part0`、末尾空行等属于 Android/AOSP 及其衍生方案，只有确认目标产品确实加载 `bootanimation.zip` 时才适用。
 
-- `desc.txt`：分辨率、帧率、循环次数、part 目录与播放顺序；
-- 按顺序命名的序列帧，如 `part0_0001.png`、`part0_0002.png`；
-- 目标产品可能还有额外的压缩/资源格式。
-
-替换前必须核对目标产品的实际路径、`desc.txt` 语法、帧命名和压缩方式，不能直接套 Android 模板。
+另外，当前源码里的 `data/bootpic.zip` 是 132 字节的 Git LFS 指针，不是真实 zip；验证前必须 `git lfs pull` 或用自制包替换。逐项源码证据与格式对照见 `assets/brand/bootanimation/README.md` 第 2 节。
 
 ### 6.2 帧规格
 
-- 基准分辨率：**1280×720**，让底层图形引擎缩放到屏幕；不逐帧塞 1920×1080 大图。
-- 帧数：**30–60 帧**，15–20fps，目标 1.5–3 秒无缝循环。
+- 基准分辨率：**1280×720** 母版；但当前 `bootpic` 播放器会把画面压进屏幕短边形成的正方形区域，1280×720 横屏会被拉伸。落地时要么生成 720×720 方形安全帧（16:9 内容上下留黑），要么改播放器保持宽高比，不能用“母版是 16:9”直接推断“播放器会全屏不变形”。
+- 帧率：**30 或 60**；当前 `CheckFrameRateValid()` 只接受这两个值，15–20 会被判非法并回退 30。
+- 帧数：**30–60 帧**，30fps 下约 1–2 秒；当前播放器是一次性播放，播完后最后一帧保持，不是无缝循环。
 - 内容：光丝缓慢呼吸/旋转；不做快速镜头运动，不在低帧率下做高速流光。
-- 首末帧相位必须能接上；宁可减少细节，也不要循环时跳帧。
-- 单帧体积和内存占用要实测，3A6000/7A2000 早期图形栈不承诺全分辨率逐帧解码。
+- 首末帧相位尽量接近，但不要依赖循环衔接；循环需要改播放器。
+- 单帧体积和内存占用要实测；当前播放器会把所有帧读进内存，3A6000/7A2000 早期图形栈不承诺全分辨率逐帧解码。
 
 ### 6.3 时序：宁可多转，不可黑屏
 
 ```text
 bootanimation 启动
-  → 中间光丝球循环 + 底部 hilog
-  → 五层 SA 全部 Publish 成功
-  → 系统向 bootanimation 发送 ready 信号
-  → 动画淡出
-  → 拉起 ArkUI 桌面
+  → 光丝球序列播放（30/60fps，有限帧）
+  → 播放线程结束，最后一帧保持
+  → CheckExitAnimation() 写 bootevent.bootanimation.finished=true
+  → init 汇总所有 bootevent 后写 bootevent.boot.completed=true
+  → bootanimation 读取该属性后退出
+  → ArkUI 桌面拉起
 ```
 
 约束：
 
-1. 动画必须是**死循环**，不能按固定时长自动结束。
-2. 五层 SA 没有全部就绪时继续循环；宁可多转几秒，也不能黑屏。
-3. ready 信号接口需要新增/确认（SAMgr → bootanimation），当前未实现。
-4. bootanimation 异常退出要有守护/重启或保持最后一帧的兜底，不能直接露出黑屏。
-5. 首帧尽快可见，避免“系统已启动但屏幕全黑”的空窗。
-6. 终局可再接最终主标定帧并飞入左上角天象磁贴；这与光丝球循环不是同一段，当前未接。
-7. bootanimation 只能覆盖它自己启动后的阶段；内核启动到 bootanimation 首帧之间，仍需 bootloader/kernel splash 或早期 logo 兜底，不能把“bootanimation 循环”当成全链路防黑屏。
+1. 当前播放器不是死循环；序列结束后是“最后一帧保持”，不是“继续旋转”。
+2. 五层 SA 没有全部就绪时，动画不会黑屏，但可能停在最后一帧；这是当前实现的真实行为。
+3. 退出信号是 `bootevent.boot.completed`，不是 hilog，也不是 SAMgr 直接发 ready；`CheckExitAnimation()` 只读这个布尔属性。
+4. 不要在五层 SA 里手动写 `bootevent.boot.completed=true`；它由 init 的 bootevent 模块统一裁决，手动写会绕过计数、可能提前退出。
+5. `bootevent.bootanimation.finished` 本身也被登记为 bootevent；真死循环不会按五层就绪退出：默认 60 秒的 `StopBootAnimation()` 会硬停播放线程，`finished` 才写入，boot complete 被推迟到 60 秒（`duration` 配得更大则更久）。只有停止任务失效/被移除时才会永久等待；真循环需要产品补丁，见 `assets/brand/bootanimation/README.md` 第 4.1 节。
+6. bootanimation 异常退出要有守护/重启或保持最后一帧的兜底，不能直接露出黑屏。
+7. 首帧尽快可见，避免“系统已启动但屏幕全黑”的空窗。
+8. 终局可再接最终主标定帧并飞入左上角天象磁贴；这与光丝球循环不是同一段，当前未接。
+9. bootanimation 只能覆盖它自己启动后的阶段；内核启动到 bootanimation 首帧之间，仍需 bootloader/kernel splash 或早期 logo 兜底，不能把“bootanimation 循环”当成全链路防黑屏。
 
 ### 6.4 底部日志
 
 - 屏幕中间是光丝球动画，底部保留一条低对比度日志带。
 - 由 init/服务侧把 `hilog` 重定向到该区域，不是把日志烧进每一帧图片。
 - 日志用等宽字体、低亮度，不压住光丝球主体；滚动速度可读，不刷屏。
+- `hilog` 只负责显示，不参与退出判断；退出只看 `bootevent.boot.completed`。
 - 当前未接 init 重定向，也未做日志带 UI。
 
-完整制作清单见 `assets/brand/bootanimation/README.md`。当前没有 30–60 帧序列、没有 `desc.txt`、没有 `bootanimation.zip`，也没有替换 QEMU 镜像；本文档不把“基准帧”写成“已替换开机动画”。
+完整制作清单见 `assets/brand/bootanimation/README.md`。当前没有最终 30–60 帧序列，只有两帧测试包；没有替换 QEMU 镜像；本文档不把“基准帧”写成“已替换开机动画”。
 
 ## 7. 验收清单
 
@@ -294,9 +297,11 @@ bootanimation 启动
 - [ ] UI 中不出现印章、龙纹、红灯笼、八卦卦象等具象符号；
 - [ ] 知止使用边缘收拢的半透明结界，不使用红色方块/印章；
 - [ ] 深色底 + 单一荧光色为主；红色只做最高级预警，且不单独承载语义；
-- [ ] 目标产品 `bootanimation` 路径、`desc.txt` 语法、帧命名已核实；
-- [ ] 30–60 帧、1280×720、15–20fps 的序列帧已生成，首末帧无缝循环；
-- [ ] 五层 SA 未就绪时持续循环，不黑屏；就绪后能收到 ready 信号并淡出；
+- [ ] 目标产品实际加载的是 `bootpic.zip` 还是 `bootanimation.zip`，已用源码/镜像确认；
+- [ ] 若用 `bootpic.zip`，`config.json` 的 `FrameRate` 为 30 或 60；有限序列播完后最后一帧保持，不黑屏；
+- [ ] 五层 SA 的 `bootevent.shuyuan.*.ready` 能写入，init 最后才写 `bootevent.boot.completed=true`；动画退出晚于五层就绪；
+- [ ] 横屏 16:9 的拉伸/黑边问题已处理（方形安全帧、播放器补丁或视频路径）；
+- [ ] 未把“死循环”写成已实现；真循环所需的 `graphic.cfg`/显示策略/播放器补丁已完成并验证；
 - [ ] 内核到 bootanimation 首帧之间有 splash/早期 logo 兜底，不出现全黑窗口；
 - [ ] 底部 `hilog` 可读，不遮挡光丝球主体；
 - [ ] bootanimation 异常退出有兜底，不会直接黑屏。
@@ -383,4 +388,5 @@ bootanimation 启动
 - 本文档没有把候选图写成“已接入 ArkUI”；当前没有磁贴、玉簪、开机动画的实际接入；
 - “光丝太极势”仍是方向名，不等于某个已定稿资产；最终定稿前不得对外宣称品牌 Logo 已完成；
 - 知止结界只有规范，没有 ArkUI 组件、性能实测或真机验收；
-- QEMU 开机动画替换、ArkUI 实机帧率、3A6000 GPU 表现仍待验证。
+- QEMU 开机动画替换、ArkUI 实机帧率、3A6000 GPU 表现仍待验证；当前 QEMU 最小镜像不含 `bootanimation`/`/system/etc/graphic`，需先构建带 `graphic_2d` 的产品镜像；
+- 当前 `bootpic` 播放器是一次性播放、30/60fps、短边正方形适配；“真循环直到五层就绪”需要改 `graphic.cfg`、显示策略和播放器，当前未实现。

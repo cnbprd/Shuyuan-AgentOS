@@ -8,7 +8,7 @@
 - **新主标：A/A3/B/C 四版黑白线稿已出，A3 为主推候选，待 16/24/32px 真机实测与定稿**，见 `logo/`。
 - **背景主视觉**：`shuyuan-holo-sphere-16x9.png`，最终选定的 16:9 桌面母版。
 - **知止交互**：不再使用印章；规范见 `DESIGN.md` 第 8 节“知止结界”。
-- **开机动画**：规范见 `bootanimation/README.md`；当前只有 1280×720 静态基准帧，没有序列/zip；旧标定帧已取消，新主标未定前不接 Logo。
+- **开机动画**：规范见 `bootanimation/README.md`；当前有 1280×720 静态基准帧与两帧 `bootpic.zip` 测试包，没有最终序列，也未替换 QEMU/真机；旧标定帧已取消，新主标未定前不接 Logo。
 
 ## 新主标候选 v2
 
@@ -46,13 +46,14 @@
 - 所有图片为 AI 生成选型稿；正式对外发布前需人工筛选、版权复核和细节修图。
 - 不在图片上添加文字、字母、UI 控件或水印。
 
-## 开机动画（未实现）
+## 开机动画（未替换）
 
-- 制作规范：`bootanimation/README.md`。
-- 基准帧：`bootanimation/shuyuan-holo-sphere-1280x720.png`，只用于确认构图、色阶和日志区，不是 30–60 帧序列。
-- 目标：1280×720、30–60 帧、15–20fps、1.5–3 秒无缝循环；不逐帧塞 1920 大图。
-- 时序：光丝球死循环 + 底部 hilog；五层 SA 全部 Publish 后才发 ready 信号，动画淡出并拉起 ArkUI；未就绪就继续转。
-- 当前没有 `desc.txt`、没有序列帧、没有 `bootanimation.zip`，也没有替换 QEMU 镜像。
+- 制作规范：`bootanimation/README.md`（已按目标 OpenHarmony 源码校正）。
+- 基准帧：`bootanimation/shuyuan-holo-sphere-1280x720.png`，只用于确认构图、色阶和日志区，不是最终序列。
+- 测试包：`bootanimation/shuyuan-bootpic-test.zip`，两帧、30fps，只验证解码/显示/退出，不是最终视觉资产。
+- 目标：当前树用 `bootpic.zip` + `config.json`，只接受 30/60fps；播放器一次性播放、最后一帧保持，不是无缝循环。
+- 时序：退出信号是 `bootevent.boot.completed`；`hilog` 只负责底部显示；真死循环会与 `bootevent.bootanimation.finished` 形成死锁，需产品补丁。
+- 当前没有最终序列、没有替换 QEMU 镜像；QEMU 最小镜像也不含 `bootanimation`，需先构建带 `graphic_2d` 的产品镜像。
 
 ## 知止结界（替代印章）
 
@@ -83,7 +84,7 @@
 
 ## 后续
 
-- 最终主标：按“光丝太极势”做 2–3 版黑白线稿，24px 实测后再定稿；当前太极芯片只作过渡。
+- 最终主标：A/A3/B/C 候选已落盘，A3 为推荐候选但未定稿；16px 真机光栅化后再定。
 - 知止结界：先做 ArkUI 静态浮层与 220–320ms 收拢动效，再评估 P1 的 `backdropBlur`/折射。
-- 开机动画：按 `bootanimation/README.md` 生成 30–60 帧序列、`desc.txt` 与 `bootanimation.zip`，再替换 QEMU/真机。
+- 开机动画：按 `bootanimation/README.md` 当前树规范生成 30/60fps 有限序列与真实 `bootpic.zip`（不是 `desc.txt`/`bootanimation.zip`），先做 QEMU 静态帧退出验证，再谈真机替换。
 - 全系统图标：统一细线框、深色底、单一荧光色；红色只做最高级预警。
