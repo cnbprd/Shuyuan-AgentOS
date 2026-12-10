@@ -29,6 +29,8 @@
 | 19 | `loongarch/check-3a6000-efi-release.sh [RELEASE_DIR]` | 只读检查 3A6000 首启发布包：`vmlinux.efi` 格式/大小、EFI 镜像内 GRUB/内核/initrd、`nvme0n1p2/3/7` 设备名、GPT/NVMe/ext4/显示内核配置、缺 `sys_prod/chip_prod` 与 GRUB timeout 警告；不修改磁盘或镜像 | 已生成 release 目录，WSL 内有 `file`/`strings`/`mtools` |
 | 20 | `loongarch/check-bootpic.sh [OHOS_ROOT]` | 只读检查 `data/bootpic.zip` 不是 Git LFS 指针，且是真实 ZIP、`config.json` 的 `FrameRate` 为 30/60 | 已同步源码，安装 `unzip` |
 | 21 | `loongarch/check-image-selinux.sh [OHOS_ROOT] [OUT_DIR]` | 只读检查 system/vendor 的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里 `init_exec`/`samain_exec`/`vendor_etc_file` xattr；vendor 的 fstab 先查 `fstab.qemu...`/`fstab.ls3a5000`，找不到再扫 `/etc/fstab*` | 已同步源码；镜像检查需 `debugfs` |
+| 22 | `loongarch/patch-3a6000-flash-tool.py [OHOS_ROOT] [--dry-run]` | 幂等修补 3A6000 `flash_tool/flash.sh`：写 GPT type 码、`-p` 跳过分区时仍推进 `part_num`、依赖检查补 `partprobe`/`blockdev`；改前备份 | 已同步 `vendor/loongson`；只改脚本，不碰磁盘 |
+| 23 | `loongarch/check-3a6000-flash-tool.sh [OHOS_ROOT]` | 只读检查刷机脚本是否已修两处缺陷、`part_num` 自增顺序、`partition_config.json` 类型码；PASS 后才允许上真机 | 已同步 `vendor/loongson` |
 
 示例（WSL2 内）：
 
@@ -38,6 +40,13 @@ chmod +x scripts/*.sh
 ./scripts/01-sync-source.sh ~/openharmony_loongarch
 cd ~/openharmony_loongarch
 ./scripts/02-build.sh qemu-x86_64-linux-min
+```
+
+3A6000 刷机前（只改脚本 + 只读检查，不刷盘）：
+
+```bash
+python3 scripts/loongarch/patch-3a6000-flash-tool.py /root/oh
+bash scripts/loongarch/check-3a6000-flash-tool.sh /root/oh
 ```
 
 ## 产品选择（2026-11-29 已实证）

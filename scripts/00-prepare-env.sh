@@ -25,7 +25,16 @@ apt-get install -y \
     wget \
     curl \
     unzip \
+    jq \
+    fdisk \
+    util-linux \
+    parted \
+    dosfstools \
+    e2fsprogs \
     openjdk-17-jdk-headless
+
+# 说明：jq/fdisk/util-linux/parted/dosfstools/e2fsprogs 是 3A6000 刷机工具
+# vendor/loongson/ls3a5000/tools/flash_tool/flash.sh 的宿主依赖；只构建内核可先不装。
 
 git lfs install
 
