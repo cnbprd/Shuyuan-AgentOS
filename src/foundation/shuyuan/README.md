@@ -2,7 +2,7 @@
 
 本目录镜像 OpenHarmony 源码树中的部件布局。五个部件骨架均已落地，结构同构；`lingtai/` 为参照样板，其余四层按相同骨架替换了 SA ID、进程名与接口。
 
-公共错误码集中在 `interfaces/innerkits/include/shuyuan_common.h`（`SHUYUAN_OK` 及三个错误码），各层接口头经 `#include` 引用，不在层内重复定义；串通测试客户端位于 `tools/shuyuan_demo_client/`，五层状态查询工具位于 `tools/shuyuan_status/`。
+公共错误码集中在 `interfaces/innerkits/include/shuyuan_common.h`（`SHUYUAN_OK`、IPC/查找/参数/权限错误码，以及闭环用的 `TIMEOUT / CONFLICT / STATE_INVALID / DEAD_LETTER`），各层接口头经 `#include` 引用，不在层内重复定义；串通测试客户端位于 `tools/shuyuan_demo_client/`，五层状态查询工具位于 `tools/shuyuan_status/`。
 
 ## 部件与 SA 分配
 
@@ -11,7 +11,7 @@
 | 灵台（调度中枢） | `lingtai/` | 9901 | `lingtai_service` | `liblingtai_service.z.so` | `u:r:lingtai_service:s0` | 骨架已落地 |
 | 监观（感知层） | `jianguan/` | 9902 | `jianguan_service` | `libjianguan_service.z.so` | `u:r:jianguan_service:s0` | 骨架已落地 |
 | 和鸣（协作机制） | `heming/` | 9903 | `heming_service` | `libheming_service.z.so` | `u:r:heming_service:s0` | 骨架已落地 |
-| 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 骨架已落地 |
+| 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 骨架已落地；`closure/` 状态机核心主机 51/51，未接服务 |
 | 敬止（治理） | `jingzhi/` | 9905 | `jingzhi_service` | `libjingzhi_service.z.so` | `u:r:jingzhi_service:s0` | 骨架已落地 |
 
 五层均已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 上实测发布并通过跨 SA 验收；SELinux 域/标签仍只在源码骨架中，尚未接入产品策略构建（见项目根目录 `17-漏洞与Bug审计.md`）。
