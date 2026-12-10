@@ -26,6 +26,7 @@
 | 16 | `loongarch/fix-6.6-source-build.sh [OHOS_ROOT]` | 幂等修 manifest 固定 6.6 源码树的四处自身不一致（XPM 页标志参数、mmflags 守卫、KVM feature 宏名、`make-efi-image.sh` 的 `mkfs.vfat` → `mformat` 回退），改前备份 | 已同步 linux-6.6 源码 |
 | 17 | `loongarch/collect-3a6000-board-facts.sh [输出目录]` | 在目标板上采集固件/PCI/存储/显示/GPU/网络/音频/串口/ACPI 事实，输出 `board-facts-*.tar.gz`；用于写 fstab/defconfig/HCS | 目标板能启动 Linux，root 更佳 |
 | 18 | `loongarch/audit-loongson-hdf-template.sh [VENDOR_ROOT] [--strict]` | 扫描龙芯产品 HDF 配置里残留的 RK3568/HiSilicon/AP6275 模板标记；`--strict` 发现即退出 1 | 已同步 `vendor/loongson` |
+| 19 | `loongarch/check-3a6000-efi-release.sh [RELEASE_DIR]` | 只读检查 3A6000 首启发布包：`vmlinux.efi` 格式/大小、EFI 镜像内 GRUB/内核/initrd、`nvme0n1p2/3/7` 设备名、缺 `sys_prod/chip_prod` 与 GRUB timeout 警告；不修改磁盘或镜像 | 已生成 release 目录，WSL 内有 `file`/`strings`/`mtools` |
 
 示例（WSL2 内）：
 

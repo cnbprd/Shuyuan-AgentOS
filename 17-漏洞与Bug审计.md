@@ -396,3 +396,29 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 3. **taskId 跨重启撞 WAL**：灵台 `taskSeq_` 每次启动归零，重启后重新生成 `T-2001`，与 WAL 旧任务撞 ID，令终按幂等返回旧终态，typed 客户端拿到 version≠2（Q2 曾 `exit 14`）。已改为 `T-<microseconds>-<pid>-<seq>`。
 
 **仍保留的边界**：资源账本没有 WAL、没有孤儿扫描，服务重启归零；`DEAD_LETTERED` 只有终态和列表，不是可重放队列；typed 客户端没有接知止审批、百工回执、和鸣校验。资源 WAL/孤儿扫描、死信重放、完整业务编排仍是后续项。
+
+## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
+
+这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。
+
+### 7.1 `flash.sh` 创建 GPT 但不写分区类型码
+
+`partition_device()` 从 `partition_config.json` 读出 `type`，但后续没有执行 `fdisk` 的 `t` 或 `sgdisk -t`。p1 因此是 `fdisk` 默认的 `8300`，不是 `EF00` ESP。对只认 ESP 的 UEFI 固件，这会让启动项直接找不到。
+
+- 证据：`/root/oh/vendor/loongson/ls3a5000/tools/flash_tool/flash.sh` 的 `partition_device()`；`type` 变量只出现在日志行。
+- 置信度：源码事实 10/10；对 XC-LS3A6M 的实际影响 6/10（固件是否强制 EF00 未验证）。
+- 处置：首刷后、重启前用 `sgdisk -t 1:EF00 /dev/nvme0n1` 补类型；彻底修法是刷机脚本在 `mkfs` 前按 `type` 设置 GPT 类型。
+
+### 7.2 `flash.sh -p` 跳过分区时不推进 `part_num`
+
+`write_images_to_device()` 的跳过分支直接 `continue`，`part_num` 只在写入镜像后递增。只刷 `system` 时，`system` 可能落到 p1 而不是 p2。全量刷写不受影响。
+
+- 证据：同一脚本的 `write_images_to_device()`。
+- 置信度：10/10（源码事实）。
+- 处置：首刷只用全量刷写，不用 `-p`；修法是在跳过分支也执行 `part_num=$((part_num + 1))`。
+
+### 7.3 已排除项：`vmlinux.efi` 本身不能引导
+
+2026-12-10 用 QEMU 8.1.5 + LoongArch EDK2 实际加载 `release/7a2000-stage1-boot-20261209/vmlinux.efi`，串口出现 `EFI stub`、`Linux version 6.6.76`、`Run /init` 和 init 第一阶段；失败点是测试盘没有 `nvme0n1p2/p3/p7`，不是 EFI 镜像格式。证据归档：`release/7a2000-stage1-boot-20261209/qemu-efi-boot-20261210.log`。
+
+`[本机 QEMU 实测]` 置信度 10/10；真机是否因固件/内存映射/28.7 MB 镜像加载失败仍未验证，不能由 QEMU 结果外推。

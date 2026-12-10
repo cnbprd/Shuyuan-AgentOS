@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **3A6000 首启复核（2026-12-10）**：用 QEMU 8.1.5 + LoongArch EDK2 实际加载 `release/7a2000-stage1-boot-20261209/vmlinux.efi`，串口走到 `EFI stub`、`Linux version 6.6.76`、`Run /init` 与 OpenHarmony init 第一阶段；测试盘缺少 `nvme0n1p2/p3/p7`，init 挂载 `/usr` 失败后 `Failed to exec "/bin/init"`。结论：`vmlinux.efi` 本身可引导，当前真机风险转向 UEFI 加载、NVMe 枚举、p1 的 EF00/ESP 类型与 p2/p3/p7 写入。新增只读检查脚本 `scripts/loongarch/check-3a6000-efi-release.sh`，并在 `25-3A6000硬件配置与刷机基线.md` 第 12–14 节、`23-7a2000-Stage1内核验证.md` 第 3.1 节记录证据、`flash.sh` 的 GPT 类型码缺失与 `-p` 分区号错位、以及真机首启顺序。QEMU 原始日志归档为 `release/7a2000-stage1-boot-20261209/qemu-efi-boot-20261210.log`。
+
 - 开机动画工程规范按目标 OpenHarmony 源码校正：退出信号明确为 `bootevent.boot.completed`（`CheckExitAnimation()` 读取，init 在所有 bootevent 触发后写入），删除“SAMgr 直接发 ready / 依赖 hilog 退出”的旧口径；明确不推荐五层 SA 手写 `bootevent.boot.completed`，应登记 `bootevent.shuyuan.*.ready` 交 init 裁决。同时核对出当前树使用 `/system/etc/graphic/bootpic.zip` + `config.json`，不使用 `bootanimation.zip`/`desc.txt`；当前 `bootpic` 播放器为一次性播放、仅接受 30/60fps、按屏幕短边正方形绘制；真死循环不会按五层就绪退出，默认 60 秒的 `StopBootAnimation()` 会把 boot complete 拖到硬停之后（只有停止任务失效才会永久等待）。`assets/brand/bootanimation/README.md` 重写，`DESIGN.md` 升到 `0.7`（第 6.1–6.4/10 节同步）；QEMU 静态帧验证预案与先决条件已写入，当前未执行。
 - 主标二次冻结与抽象重构：太极芯片全量移至 `assets/brand/archive/logo/taiji-chip/`，取消天象磁贴、灵枢玉簪、开机终局、终端水印等所有接入；`DESIGN.md` 升到 `0.6`；新增 `assets/brand/logo/` 的 A/A3/B/C 四版几何矢量候选，A3（负空间方环，128 线宽 + 柔和 S）为主推候选，附 16/24/32px 尺寸测试、深底/浅底单色测试与 24px 天象磁贴预览。A3 在 16px 预览中仍可辨但接近下限，真实 ArkUI 光栅化未测；B（三叶结）/C（回形）不进入主标 shortlist。当前未定稿，不接 ArkUI/开机动画。
 - 视觉转向：冻结中式印章方向，四张印章资产移至 `assets/brand/archive/seal/`，不再用于开机、知止、审批按钮、设置水印或桌面图标；`DESIGN.md` 升到 `0.5`，新增第 8 节“知止结界”（压暗 + 边缘收拢 + 细线框选项，默认焦点在止），把“深色单色、细线科幻、去符号化”写成约束。太极芯片标先降级为过渡标（后于同日二次冻结，见首条）；最终主标方向改为“光丝太极势”，当前未定稿。
