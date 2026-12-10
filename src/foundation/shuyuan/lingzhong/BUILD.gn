@@ -62,3 +62,27 @@ ohos_shared_library("lingzhong_interfaces") {
     part_name = "lingzhong"
     install_enable = true
 }
+
+# P0 任务闭环状态机：先独立做主机测试，再接 lingzhong_service。
+config("lingzhong_closure_public_config") {
+    include_dirs = [
+        "closure/include",
+        "//foundation/shuyuan/interfaces/innerkits/include",
+    ]
+}
+
+ohos_static_library("lingzhong_closure_core") {
+    sources = [
+        "closure/src/shuyuan_task_closure.cpp",
+    ]
+
+    include_dirs = [
+        "closure/include",
+        "//foundation/shuyuan/interfaces/innerkits/include",
+    ]
+
+    public_configs = [ ":lingzhong_closure_public_config" ]
+
+    part_name = "lingzhong"
+    install_enable = false
+}
