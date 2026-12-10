@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "枢元 A3/A 主标像素验收"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "16/24/32 vp 深底栅格化验收"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "枢元 Logo 验收"
+    }
+  ]
+}

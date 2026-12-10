@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/logo/concept-a3-refined128-dark.png" width="96" alt="枢元 A3 主标候选">
+  <img src="assets/brand/logo/shuyuan-logo-primary-dark.png" width="96" alt="枢元主标（A3 负空间方环）">
 </p>
 
 <h1 align="center">枢元智能体操作系统</h1>
@@ -89,7 +89,7 @@
 | 文档 | 内容 |
 | :--- | :--- |
 | [`WHITEPAPER.md`](WHITEPAPER.md) | 项目白皮书：问题定义、第一性原理、五层架构、五条闭环、当前实现、验证证据与边界 |
-| [`DESIGN.md`](DESIGN.md) | 设计规范：抽象去符号化品牌视觉（旧太极芯片已冻结/A3 主标候选/全息光丝球/知止结界）、壁纸资产、无状态栏磁贴适配、ArkUI 与开机视觉边界（含 `bootevent.boot.completed` 退出链路校正） |
+| [`DESIGN.md`](DESIGN.md) | 设计规范：抽象去符号化品牌视觉（旧太极芯片已冻结/A3 主标定稿/全息光丝球/知止结界）、壁纸资产、无状态栏磁贴适配、ArkUI 与开机视觉边界（含 `bootevent.boot.completed` 退出链路校正） |
 | [`01-命名体系.md`](01-命名体系.md) | 七层命名释义、工程标识符转写、命名禁忌 |
 | [`02-架构分层与职责.md`](02-架构分层与职责.md) | 分层依赖、数据流、各层职责边界、原生机制映射 |
 | [`03-工程骨架规划.md`](03-工程骨架规划.md) | 部件目录、SA ID/进程/域分配、三件套清单、IPC 接口草案、裁剪清单 |

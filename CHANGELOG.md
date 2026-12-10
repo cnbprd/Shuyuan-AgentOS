@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **主标 A3 定稿（2026-12-10）**：在 DevEco Studio 26.0.1 + HarmonyOS 7.0.1 x86 模拟器（Mate 90 Pro，1280×2832、560 dpi）建 `prototypes/logo-size-test/` ArkUI 全屏深底页面，按 16/24/32 vp 实测 A3（128 线宽）与 A（140 线宽）。A3 24/32 vp 边缘干净、S 缝不糊；A3 16 vp 接近下限，16 vp 改用 A；24 vp 磁贴背景印记 `opacity 0.6` 不抢时间文字。正式资产落地为 `assets/brand/logo/shuyuan-logo-primary*`（主标 SVG/深底/浅底/透明底/1024/16/24/32），`shuyuan-logo-primary-optical-16.svg` 为 16 vp 光学字重；A3 为唯一主标，A 不再并列，B/C 淘汰。验收截图 `arkui-size-test-20261210.jpeg`、`arkui-tile-test-20261210.jpeg`。`DESIGN.md` 升到 `0.8`，`assets/brand/logo/README.md` 重写。单位边界：ArkUI 用 vp，16/24/32 vp 在 560 dpi 下为 56/84/112 物理像素，本次不是 16 个物理像素的极限测试。
+
 - **3A6000 首启复核（2026-12-10）**：用 QEMU 8.1.5 + LoongArch EDK2 实际加载 `release/7a2000-stage1-boot-20261209/vmlinux.efi`，串口走到 `EFI stub`、`Linux version 6.6.76`、`Run /init` 与 OpenHarmony init 第一阶段；测试盘缺少 `nvme0n1p2/p3/p7`，init 挂载 `/usr` 失败后 `Failed to exec "/bin/init"`。结论：`vmlinux.efi` 本身可引导，当前真机风险转向 UEFI 加载、NVMe 枚举、p1 的 EF00/ESP 类型与 p2/p3/p7 写入。新增只读检查脚本 `scripts/loongarch/check-3a6000-efi-release.sh`，并在 `25-3A6000硬件配置与刷机基线.md` 第 12–14 节、`23-7a2000-Stage1内核验证.md` 第 3.1 节记录证据、`flash.sh` 的 GPT 类型码缺失与 `-p` 分区号错位、以及真机首启顺序。QEMU 原始日志归档为 `release/7a2000-stage1-boot-20261209/qemu-efi-boot-20261210.log`。
 
 - **首启预检补强（2026-12-10）**：检查脚本增加 `CONFIG_EFI_PARTITION`、`CONFIG_BLK_DEV_NVME`、`CONFIG_NVME_CORE`、`CONFIG_EXT4_FS`、`CONFIG_DEVTMPFS`、`CONFIG_FB_EFI`、`CONFIG_DRM_LOONGSON` 逐项核对；`25` 增补第 12.2 节与第 13.4 节，记录 `ls3a5000` 用户态在 NVMe 机器上仍会执行 SDHCI 符号链接、`mmcblk` chown 和 `ispserver` 启动，且 `fstab.ls3a5000` 挂载项全为注释，`/usr` `/vendor` `/data` 实际依赖 GRUB 的 `ohos.required_mount.*`。`06` 新增 R20/R21。真机仍未上电，以上均为镜像/源码级事实。

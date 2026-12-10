@@ -1,0 +1,8 @@
+.hvigor/
+build/
+entry/build/
+oh_modules/
+*.log
+*.jpeg
+*.out.txt
+*.err.txt
