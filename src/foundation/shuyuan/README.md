@@ -11,7 +11,7 @@
 | 灵台（调度中枢） | `lingtai/` | 9901 | `lingtai_service` | `liblingtai_service.z.so` | `u:r:lingtai_service:s0` | 骨架已落地 |
 | 监观（感知层） | `jianguan/` | 9902 | `jianguan_service` | `libjianguan_service.z.so` | `u:r:jianguan_service:s0` | 骨架已落地 |
 | 和鸣（协作机制） | `heming/` | 9903 | `heming_service` | `libheming_service.z.so` | `u:r:heming_service:s0` | 骨架已落地 |
-| 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 状态机核心主机 123/123；WAL、TTL、UNKNOWN 对账、死信列表已接；进程内资源账本与终态自动清退已接 IPC 9/10/11；x86_64/LoongArch64 构建链接通过；QEMU `system_Q` 两次启动三条测试均 exit 0，`system_R` 资源版本三条均 exit 0 |
+| 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 状态机核心主机 123/123；WAL、TTL、UNKNOWN 对账、死信列表已接；进程内资源账本与终态/TTL/对账超时自动清退已接 IPC 9/10/11；x86_64/LoongArch64 构建链接通过；QEMU `system_Q` 两次启动三条测试均 exit 0，`system_S` 资源/TTL 版本三条均 exit 0 |
 | 敬止（治理） | `jingzhi/` | 9905 | `jingzhi_service` | `libjingzhi_service.z.so` | `u:r:jingzhi_service:s0` | 骨架已落地 |
 
 五层均已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 上实测发布并通过跨 SA 验收；SELinux 域/标签仍只在源码骨架中，尚未接入产品策略构建（见项目根目录 `17-漏洞与Bug审计.md`）。
@@ -23,7 +23,7 @@
 | 灵台 9901 | `RegisterAgent` / `UnregisterAgent` / `SubmitIntent` / `GetTaskStatus` / `UpdateTaskStatus` / `GetTaskOwner` / `IsReady` / `GetBootStatus` |
 | 监观 9902 | `GetSnapshot` / `IsReady` |
 | 和鸣 9903 | `DispatchPlan` / `GetCollabStatus` / `IsReady` |
-| 令终 9904 | 旧接口 `AttachTask` / `FinishTask` / `GetTaskFinalState` / `GetTaskResult` / `IsReady`；新增 IPC 6/7 `TransitionTask` / `GetTaskVersion`（方法在 Stub 层，接口 vtable 不变） |
+| 令终 9904 | 旧接口 `AttachTask` / `FinishTask` / `GetTaskFinalState` / `GetTaskResult` / `IsReady`；新增 IPC 6/7 `TransitionTask` / `GetTaskVersion`，IPC 8 `SetTaskDeadline`，IPC 9/10/11 `AcquireResource` / `ReleaseResource` / `GetResourceUnits`（方法在 Stub 层，接口 vtable 不变） |
 | 敬止 9905 | `PreAuthorize` / `Audit` / `IsReady` |
 
 强制边界的约定（P0-2 第一版）：`SubmitIntent` 记录调用方 UID 作为任务属主；`UpdateTaskStatus` / `AttachTask` / `FinishTask` 只放行属主或特权 UID（root / system），跨属主返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。`PreAuthorize` 的放行由服务端动词白名单 + 特权 UID 共同决定，调用方自填的 `allow:` 只是请求，不是判决。
