@@ -110,6 +110,8 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 
 阶段零环境脚本位于 `scripts/`（依赖安装、源码同步、编译入口），在 Ubuntu/WSL2 内执行，说明见 `scripts/README.md`。
 
+安装器交互原型位于 [`prototypes/installer/index.html`](prototypes/installer/index.html)：5 屏流程、演示进度、不写盘，仅用于定稿界面与交互；真实写盘仍走 Linux Live USB，见 [`prototypes/installer/README.md`](prototypes/installer/README.md)。
+
 ## 5. 当前基线结论（来自前期可行性评估）
 
 - 架构原理成立：自定义 SA 是 OpenHarmony 体系内实现早启动、高权限全局服务的标准路径，无原理性障碍。
