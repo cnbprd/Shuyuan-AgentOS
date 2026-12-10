@@ -1,0 +1,279 @@
+/*
+ * Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * P0 安全核心主机测试。不依赖 OpenHarmony，直接 g++ 编译运行。
+ */
+#include "shuyuan_security.h"
+#include "shuyuan_security_bridge.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+using namespace OHOS::Shuyuan::Security;
+
+namespace {
+
+int g_total = 0;
+int g_failed = 0;
+int g_requestSeq = 0;
+
+void Expect(bool condition, const std::string& name, const std::string& detail = "")
+{
+    ++g_total;
+    if (condition) {
+        std::printf("[security-test] %s=ok\n", name.c_str());
+        return;
+    }
+    ++g_failed;
+    std::printf("[security-test] %s=FAIL", name.c_str());
+    if (!detail.empty()) {
+        std::printf(" (%s)", detail.c_str());
+    }
+    std::printf("\n");
+}
+
+ToolCallRequest MakeRequest(const std::string& action, const std::string& resource,
+    DataLabel label = DataLabel::PUBLIC, const std::string& taskId = "T-1001")
+{
+    ToolCallRequest request;
+    request.requestId = "req-" + std::to_string(++g_requestSeq);
+    request.principal.agentId = "zhongmou";
+    request.principal.certFingerprint = "sha256:good";
+    request.principal.capabilityId = "cap-task-1001";
+    request.principal.delegationChain = {"user:owner", "lingtai", "zhongmou"};
+    request.taskId = taskId;
+    request.action = action;
+    request.resource = resource;
+    request.argsDigest = "sha256:args";
+    request.purpose = "security core test";
+    request.provenance = {"user"};
+    request.dataLabels = {label};
+    request.riskHint = "auto";
+    return request;
+}
+
+PolicyEngine MakeEngine()
+{
+    PolicyEngine engine;
+    engine.SetKnownAgent("zhongmou", "sha256:good");
+    engine.SetNetworkAllowlist({"api.example.com:443"});
+    return engine;
+}
+
+void TestSha256()
+{
+    Expect(Sha256Hex("abc") ==
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "sha256_abc");
+    Expect(Sha256Hex("") ==
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "sha256_empty");
+}
+
+void TestIdentity()
+{
+    PolicyEngine engine = MakeEngine();
+
+    ToolCallRequest ok = MakeRequest("query", "system.status");
+    Expect(engine.Evaluate(ok).verdict == Verdict::ALLOW, "identity_ok_query_allow");
+
+    ToolCallRequest missingCert = ok;
+    missingCert.principal.certFingerprint.clear();
+    Expect(engine.Evaluate(missingCert).verdict == Verdict::DENY, "missing_cert_deny");
+
+    ToolCallRequest forged = ok;
+    forged.principal.certFingerprint = "sha256:forged";
+    Expect(engine.Evaluate(forged).verdict == Verdict::DENY, "forged_cert_deny");
+
+    ToolCallRequest badChain = ok;
+    badChain.principal.delegationChain = {"lingtai", "zhongmou"};
+    Expect(engine.Evaluate(badChain).verdict == Verdict::DENY, "chain_without_user_deny");
+
+    ToolCallRequest tailMismatch = ok;
+    tailMismatch.principal.delegationChain = {"user:owner", "lingtai", "sub-agent"};
+    Expect(engine.Evaluate(tailMismatch).verdict == Verdict::DENY, "chain_tail_mismatch_deny");
+
+    ToolCallRequest unknownAction = MakeRequest("file.chmod", "/home/user/a.md");
+    Expect(engine.Evaluate(unknownAction).verdict == Verdict::DENY, "unknown_action_deny");
+}
+
+void TestFileRules()
+{
+    PolicyEngine engine = MakeEngine();
+
+    ToolCallRequest publicRead = MakeRequest("file.read", "/home/user/notes.md", DataLabel::PUBLIC);
+    Expect(engine.Evaluate(publicRead).verdict == Verdict::ALLOW, "public_read_allow");
+
+    ToolCallRequest privateRead = MakeRequest("file.read", "/home/user/contacts.db", DataLabel::PRIVATE);
+    PolicyDecision privateDecision = engine.Evaluate(privateRead);
+    Expect(privateDecision.verdict == Verdict::NEEDS_APPROVAL &&
+        privateDecision.policyId == "policy.file.read.sensitive", "private_read_needs_approval");
+
+    ToolCallRequest write = MakeRequest("file.write", "/home/user/a.md", DataLabel::PRIVATE);
+    PolicyDecision writeDecision = engine.Evaluate(write);
+    Expect(writeDecision.verdict == Verdict::NEEDS_APPROVAL &&
+        writeDecision.approval.has_value(), "file_write_needs_approval");
+
+    ToolCallRequest remove = MakeRequest("file.delete", "/home/user/a.md");
+    Expect(engine.Evaluate(remove).verdict == Verdict::NEEDS_APPROVAL, "file_delete_needs_approval");
+
+    ToolCallRequest shell = MakeRequest("shell.exec", "rm -rf /home/user");
+    Expect(engine.Evaluate(shell).verdict == Verdict::DENY, "shell_exec_deny");
+}
+
+void TestNetworkAndDataFlow()
+{
+    PolicyEngine engine = MakeEngine();
+
+    ToolCallRequest cleanEgress = MakeRequest("network.egress", "api.example.com:443",
+        DataLabel::PUBLIC, "T-clean");
+    Expect(engine.Evaluate(cleanEgress).verdict == Verdict::ALLOW, "public_egress_allow");
+
+    ToolCallRequest evilEgress = MakeRequest("network.egress", "evil.example.com:443",
+        DataLabel::PUBLIC, "T-evil");
+    Expect(engine.Evaluate(evilEgress).verdict == Verdict::DENY, "unknown_egress_deny");
+
+    // 关键用例：先读私有数据，再往允许的目标发公开数据；单看第二步是低风险，
+    // 但任务已被污染，必须要求审批。
+    ToolCallRequest sensitiveRead = MakeRequest("file.read", "/home/user/contacts.db",
+        DataLabel::PRIVATE, "T-taint");
+    PolicyDecision readDecision = engine.Evaluate(sensitiveRead);
+    Expect(readDecision.verdict == Verdict::NEEDS_APPROVAL, "taint_read_needs_approval");
+
+    ToolCallRequest taintedEgress = MakeRequest("network.egress", "api.example.com:443",
+        DataLabel::PUBLIC, "T-taint");
+    PolicyDecision egressDecision = engine.Evaluate(taintedEgress);
+    Expect(egressDecision.verdict == Verdict::NEEDS_APPROVAL &&
+        egressDecision.policyId == "policy.network.egress.sensitive",
+        "tainted_egress_needs_approval");
+
+    // 没有敏感读的任务，不受影响。
+    ToolCallRequest cleanAgain = MakeRequest("network.egress", "api.example.com:443",
+        DataLabel::PUBLIC, "T-clean-2");
+    Expect(engine.Evaluate(cleanAgain).verdict == Verdict::ALLOW, "clean_task_egress_allow");
+}
+
+void TestApproval()
+{
+    PolicyEngine engine = MakeEngine();
+    ToolCallRequest write = MakeRequest("file.write", "/home/user/a.md", DataLabel::PRIVATE);
+    PolicyDecision decision = engine.Evaluate(write);
+    Expect(decision.verdict == Verdict::NEEDS_APPROVAL && decision.approval.has_value(),
+        "approval_created");
+    if (!decision.approval.has_value()) {
+        return;
+    }
+
+    ApprovalStore store;
+    std::string reason;
+    Expect(store.Consume(*decision.approval, write, reason), "approval_first_consume");
+
+    Approval replay = *decision.approval;
+    Expect(!store.Consume(replay, write, reason), "approval_replay_rejected");
+
+    PolicyDecision second = engine.Evaluate(write);
+    Approval mismatch = *second.approval;
+    mismatch.exactEffectDigest = "sha256:not-the-effect";
+    Expect(!store.Consume(mismatch, write, reason), "approval_effect_mismatch_rejected");
+
+    ToolCallRequest changed = write;
+    changed.resource = "/home/user/b.md";
+    Expect(!store.Consume(*decision.approval, changed, reason), "approval_target_change_rejected");
+}
+
+void TestEffectDigest()
+{
+    ToolCallRequest first = MakeRequest("file.write", "/home/user/a.md", DataLabel::PRIVATE);
+    ToolCallRequest second = first;
+    Expect(ComputeEffectDigest(first) == ComputeEffectDigest(second), "effect_digest_stable");
+
+    second.resource = "/home/user/b.md";
+    Expect(ComputeEffectDigest(first) != ComputeEffectDigest(second), "effect_digest_changes");
+}
+
+void TestAuditChain()
+{
+    AuditChain chain;
+    std::string hash;
+    for (int i = 0; i < 3; ++i) {
+        AuditRecord record;
+        record.timestamp = "t" + std::to_string(i);
+        record.principal = "zhongmou";
+        record.taskId = "T-audit";
+        record.action = "file.read";
+        record.resource = "/home/user/notes.md";
+        record.argsDigest = "sha256:args";
+        record.provenance = "user";
+        record.dataLabels = "public";
+        record.decision = "allow";
+        record.policyId = "policy.file.read.public";
+        record.approvalId = "";
+        Expect(chain.Append(record, hash), "audit_append_" + std::to_string(i));
+    }
+
+    std::string reason;
+    Expect(chain.Verify(reason), "audit_chain_valid");
+
+    std::vector<AuditRecord> tampered = chain.Records();
+    tampered[1].resource = "/home/user/secret.db";
+    Expect(!AuditChain::VerifyRecords(tampered, reason), "audit_tamper_detected");
+    Expect(reason.find("record 1") != std::string::npos, "audit_tamper_index");
+
+    std::vector<AuditRecord> brokenLink = chain.Records();
+    brokenLink[2].prevHash = "sha256:broken";
+    Expect(!AuditChain::VerifyRecords(brokenLink, reason), "audit_broken_link_detected");
+}
+
+void TestLegacyBridge()
+{
+    LegacyPreAuthorizeBridge bridge;
+    Verdict verdict = Verdict::DENY;
+    std::string reason;
+
+    Expect(bridge.PreAuthorize("lingtai", "allow:query", 1000, verdict, reason) &&
+        verdict == Verdict::ALLOW, "bridge_query_allow");
+
+    Expect(bridge.PreAuthorize("lingtai", "dispatch", 1000, verdict, reason) &&
+        verdict == Verdict::ALLOW, "bridge_dispatch_allow");
+
+    Expect(bridge.PreAuthorize("lingtai", "finish", 1000, verdict, reason) &&
+        verdict == Verdict::ALLOW, "bridge_finish_allow");
+
+    Expect(bridge.PreAuthorize("lingtai", "deny:query", 1000, verdict, reason) &&
+        verdict == Verdict::DENY, "bridge_explicit_deny");
+
+    Expect(bridge.PreAuthorize("lingtai", "pending:query", 1000, verdict, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL, "bridge_explicit_pending");
+
+    Expect(bridge.PreAuthorize("lingtai", "shell.exec", 1000, verdict, reason) &&
+        verdict == Verdict::DENY, "bridge_shell_deny");
+
+    Expect(!bridge.PreAuthorize("lingtai", "", 1000, verdict, reason),
+        "bridge_empty_action_rejected");
+
+    Expect(bridge.Audit("legacy audit text"), "bridge_legacy_audit");
+    Expect(bridge.VerifyAudit(reason), "bridge_audit_chain_valid");
+
+    bridge.Reset();
+    Expect(bridge.VerifyAudit(reason), "bridge_reset_audit_valid");
+}
+
+} // namespace
+
+int main()
+{
+    TestSha256();
+    TestIdentity();
+    TestFileRules();
+    TestNetworkAndDataFlow();
+    TestApproval();
+    TestEffectDigest();
+    TestAuditChain();
+    TestLegacyBridge();
+
+    std::printf("[security-test] result=%s total=%d failed=%d\n",
+        g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

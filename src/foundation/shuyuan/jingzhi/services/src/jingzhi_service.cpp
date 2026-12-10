@@ -16,8 +16,6 @@ namespace Shuyuan {
 
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001801, "ShuyuanJingzhi"};
-constexpr size_t MAX_AUDIT_QUEUE_SIZE = 1024;
-constexpr size_t MAX_AUDIT_RECORD_SIZE = 512;
 
 std::string NormalizeAction(const std::string& action)
 {
@@ -61,10 +59,11 @@ void JingzhiService::OnStart()
 void JingzhiService::OnStop()
 {
     HiLog::Info(LABEL, "JingzhiService::OnStop enter.");
-    std::lock_guard<std::mutex> lock(mutex_);
-    ready_ = false;
-    auditQueue_.clear();
-    auditCount_ = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ready_ = false;
+    }
+    securityBridge_.Reset();
 }
 
 int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::string& action,
@@ -111,8 +110,24 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
             verdict = VERDICT_DENY;
             reason = "untrusted caller uid=" + std::to_string(callerUid);
         } else {
-            verdict = VERDICT_ALLOW;
-            reason = "server allowlist: " + verb;
+            // 放行路径交给 P0 安全核心：旧动作先映射为结构化请求，
+            // 由 PolicyEngine 给出裁决并写入审计哈希链。
+            Security::Verdict securityVerdict = Security::Verdict::DENY;
+            std::string securityReason;
+            if (!securityBridge_.PreAuthorize(subject, normalized, callerUid,
+                securityVerdict, securityReason)) {
+                verdict = VERDICT_DENY;
+                reason = securityReason;
+            } else if (securityVerdict == Security::Verdict::ALLOW) {
+                verdict = VERDICT_ALLOW;
+                reason = securityReason;
+            } else if (securityVerdict == Security::Verdict::NEEDS_APPROVAL) {
+                verdict = VERDICT_PENDING;
+                reason = securityReason;
+            } else {
+                verdict = VERDICT_DENY;
+                reason = securityReason;
+            }
         }
     }
 
@@ -127,17 +142,9 @@ int32_t JingzhiService::Audit(const std::string& record)
     if (record.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (auditQueue_.size() >= MAX_AUDIT_QUEUE_SIZE) {
-        auditQueue_.pop_front();
-    }
-    const std::string recordToStore =
-        record.size() > MAX_AUDIT_RECORD_SIZE ? record.substr(0, MAX_AUDIT_RECORD_SIZE) : record;
-    auditQueue_.push_back(recordToStore);
-    auditCount_++;
-    if ((auditCount_ % 100) == 0) {
-        HiLog::Info(LABEL, "Audit records accepted=%{public}d, buffered=%{public}zu.",
-            auditCount_, auditQueue_.size());
+    if (!securityBridge_.Audit(record)) {
+        HiLog::Error(LABEL, "Audit record rejected by security bridge.");
+        return SHUYUAN_ERR_INVALID_PARAM;
     }
     return SHUYUAN_OK;
 }

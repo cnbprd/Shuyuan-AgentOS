@@ -14,6 +14,7 @@ ohos_shared_library("jingzhi_service") {
     include_dirs = [
         "interfaces/innerkits/include",
         "services/include",
+        "security/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
         "//commonlibrary/c_utils/base/include",
     ]
@@ -23,6 +24,7 @@ ohos_shared_library("jingzhi_service") {
         "//foundation/communication/ipc/interfaces/innerkits/ipc_core:ipc_core",
         "//base/hiviewdfx/hilog/interfaces/native/innerkits:libhilog",
         "//commonlibrary/c_utils/base:utils",
+        ":jingzhi_security_core",
     ]
 
     part_name = "jingzhi"
@@ -59,4 +61,22 @@ ohos_shared_library("jingzhi_interfaces") {
 
     part_name = "jingzhi"
     install_enable = true
+}
+
+# P0 安全核心：结构化请求、确定性策略、一次性审批、审计哈希链。
+# 已由 jingzhi_service 的旧 PreAuthorize 放行路径调用；旧 IPC 保持兼容。
+config("jingzhi_security_public_config") {
+    include_dirs = [ "security/include" ]
+}
+
+ohos_static_library("jingzhi_security_core") {
+    sources = [
+        "security/src/shuyuan_security.cpp",
+        "security/src/shuyuan_security_bridge.cpp",
+    ]
+
+    public_configs = [ ":jingzhi_security_public_config" ]
+
+    part_name = "jingzhi"
+    install_enable = false
 }

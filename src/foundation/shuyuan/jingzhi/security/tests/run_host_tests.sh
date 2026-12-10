@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+mkdir -p build
+
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -Iinclude \
+    src/shuyuan_security.cpp \
+    src/shuyuan_security_bridge.cpp \
+    tests/security_core_test.cpp \
+    -o build/security_core_test
+
+./build/security_core_test

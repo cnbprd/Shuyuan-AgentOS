@@ -6,8 +6,8 @@
 #define SHUYUAN_JINGZHI_SERVICE_H
 
 #include "jingzhi_service_stub.h"
+#include "shuyuan_security_bridge.h"
 #include "system_ability.h"
-#include <deque>
 #include <mutex>
 #include <string>
 
@@ -16,7 +16,8 @@ namespace Shuyuan {
 
 /**
  * 敬止服务实现类。
- * 第一版为静态策略 + 内存审计队列；策略配置化与远程审批流留待后续版本。
+ * 旧 IPC 保留兼容；放行路径经 LegacyPreAuthorizeBridge 进入 P0 安全核心，
+ * 审计改为哈希链。真实身份、审批持久化与 broker 强制仍在后续版本。
  */
 class JingzhiService : public SystemAbility, public JingzhiServiceStub {
     DECLARE_SYSTEM_ABILITY(JingzhiService);
@@ -35,8 +36,7 @@ public:
 
 private:
     std::mutex mutex_;
-    std::deque<std::string> auditQueue_;
-    int32_t auditCount_ = 0;
+    Security::LegacyPreAuthorizeBridge securityBridge_;
     bool ready_ = false;
 };
 
