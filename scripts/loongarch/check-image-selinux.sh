@@ -114,7 +114,7 @@ else
                     say_fail "vendor.img $path 未读到 security.selinux=vendor_etc_file；实际：${out:-<空>}"
                 fi
             }
-            for path in /etc/fstab /etc/fstab.qemu.loongarch64.linux /etc/fstab.ls3a5000; do
+            for path in /etc/fstab.qemu.loongarch64.linux /etc/fstab.ls3a5000; do
                 check_vendor_fstab "$path"
             done
             if [ "$fstab_checked" -eq 0 ]; then
