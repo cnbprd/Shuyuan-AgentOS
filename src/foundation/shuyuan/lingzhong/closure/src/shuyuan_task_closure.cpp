@@ -84,13 +84,15 @@ bool IsTransitionAllowed(TaskState from, TaskState to)
 
 bool TaskEvidence::HasAny() const
 {
-    return !resultDigest.empty() || !errorCode.empty() || !resourceReceipt.empty() ||
+    return !resultDigest.empty() || !resultSummary.empty() || hasResult ||
+        !errorCode.empty() || !resourceReceipt.empty() ||
         auditSeq != 0 || reconcileDeadlineEpoch != 0;
 }
 
 bool TaskEvidence::Matches(const TaskEvidence& other) const
 {
-    return resultDigest == other.resultDigest && errorCode == other.errorCode &&
+    return resultDigest == other.resultDigest && resultSummary == other.resultSummary &&
+        hasResult == other.hasResult && errorCode == other.errorCode &&
         resourceReceipt == other.resourceReceipt && auditSeq == other.auditSeq &&
         reconcileDeadlineEpoch == other.reconcileDeadlineEpoch;
 }
@@ -121,6 +123,90 @@ int32_t TaskLedger::Create(const std::string& taskId, const std::string& owner, 
     return SHUYUAN_OK;
 }
 
+int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, TaskRecord& out)
+{
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = records_.find(taskId);
+    if (it == records_.end()) {
+        TaskRecord record;
+        record.taskId = taskId;
+        record.owner = owner;
+        record.state = TaskState::CREATED;
+        record.version = 1;
+        record.updatedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+        it = records_.emplace(taskId, record).first;
+    }
+
+    TaskRecord& record = it->second;
+    if (record.state == TaskState::CREATED) {
+        const int32_t ret = TransitionLocked(record, TaskState::ADMITTED, TaskEvidence(), "attached");
+        if (ret != SHUYUAN_OK) {
+            return ret;
+        }
+    }
+    out = record;
+    return SHUYUAN_OK;
+}
+
+int32_t TaskLedger::CompleteLegacy(const std::string& taskId, const std::string& resultSummary,
+    TaskRecord& out)
+{
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = records_.find(taskId);
+    if (it == records_.end()) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    TaskRecord& record = it->second;
+
+    TaskEvidence evidence;
+    evidence.resultSummary = resultSummary;
+    evidence.hasResult = true;
+
+    if (record.state == TaskState::SUCCEEDED) {
+        if (record.evidence.hasResult && record.evidence.resultSummary == resultSummary) {
+            out = record;
+            return SHUYUAN_OK;
+        }
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    if (IsTerminal(record.state)) {
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    if (record.state == TaskState::CREATED) {
+        const int32_t ret = TransitionLocked(record, TaskState::ADMITTED, TaskEvidence(),
+            "legacy attach");
+        if (ret != SHUYUAN_OK) {
+            return ret;
+        }
+    }
+
+    const TaskState path[] = {
+        TaskState::PLANNING, TaskState::EXECUTING, TaskState::VERIFYING, TaskState::SUCCEEDED,
+    };
+    for (TaskState target : path) {
+        if (record.state == target) {
+            continue;
+        }
+        if (!IsTransitionAllowed(record.state, target)) {
+            return SHUYUAN_ERR_STATE_INVALID;
+        }
+        const int32_t ret = TransitionLocked(record, target,
+            target == TaskState::SUCCEEDED ? evidence : TaskEvidence(), "legacy finish");
+        if (ret != SHUYUAN_OK) {
+            return ret;
+        }
+    }
+
+    out = record;
+    return SHUYUAN_OK;
+}
+
 int32_t TaskLedger::TransitionLocked(TaskRecord& record, TaskState to,
     const TaskEvidence& evidence, const std::string& reason)
 {
@@ -136,7 +222,8 @@ int32_t TaskLedger::TransitionLocked(TaskRecord& record, TaskState to,
         if (!evidence.HasAny()) {
             return SHUYUAN_ERR_INVALID_PARAM;
         }
-        if (to == TaskState::SUCCEEDED && evidence.resultDigest.empty()) {
+        if (to == TaskState::SUCCEEDED && evidence.resultDigest.empty() &&
+            !evidence.hasResult) {
             return SHUYUAN_ERR_INVALID_PARAM;
         }
         if ((to == TaskState::FAILED || to == TaskState::REJECTED ||

@@ -21,6 +21,11 @@ public:
         std::string& finalState) override;
     int32_t GetTaskFinalState(const std::string& taskId, std::string& state) override;
     int32_t GetTaskResult(const std::string& taskId, std::string& result) override;
+    int32_t TransitionTask(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
+        std::string& finalState) override;
+    int32_t GetTaskVersion(const std::string& taskId, int64_t& version) override;
     int32_t IsReady(bool& ready) override;
 
 private:

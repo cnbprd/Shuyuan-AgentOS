@@ -11,11 +11,13 @@
 
 ## 为什么先做独立核心
 
-现有 `lingzhong_service` 是 `std::map<std::string, std::string>`：`AttachTask` 写 `"attached"`，`FinishTask` 直接写 `"done"`。直接改服务会把状态机、IPC 兼容、持久化、资源账本搅在一起。先把状态机独立出来，可以：
+`lingzhong_service` 原本是 `std::map<std::string, std::string>`：`AttachTask` 写 `"attached"`，`FinishTask` 直接写 `"done"`。直接改服务会把状态机、IPC 兼容、持久化、资源账本搅在一起。先把状态机独立出来，可以：
 
 - 在主机上快速验证非法转移、终态覆盖、重复完成；
 - 先确定错误码与证据结构，再改 `FinishTask` IPC；
 - 避免为了让旧 demo 通过而把状态机写成“什么都放行”。
+
+核心验证完成后，`lingzhong_service` 已改为持有 `TaskLedger`：旧 `AttachTask/FinishTask` 走 `Attach/CompleteLegacy` 兼容，新 `TransitionTask/GetTaskVersion` 走 CAS 接口；已在 OHOS x86_64 与 LoongArch64 构建树编译/链接通过，尚未 QEMU 运行。
 
 ## 状态与规则
 
@@ -47,13 +49,26 @@ cd src/foundation/shuyuan/lingzhong/closure
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**51/51 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**67/67 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+
+OHOS 构建树验证（WSL，`/root/oh`）：
+
+```bash
+# x86_64
+ninja -w dupbuild=warn -C out/qemu-x86_64-linux shuyuan/lingzhong/liblingzhong_service.z.so
+
+# LoongArch64（3A6000 目标）
+ninja -w dupbuild=warn -C out/ls3a5000 shuyuan/lingzhong/liblingzhong_service.z.so
+```
+
+两条均链接通过；`shuyuan_demo_client` 与 `shuyuan_status` 在 x86_64 下也重新链接通过。`-w dupbuild=warn` 是绕过构建树里既有的 `access_token/permission_definition_check.stamp` 重复规则，不是本项目引入。尚未 QEMU 运行。
 
 测试覆盖：
 
 - 状态名、终态判定、允许/禁止转移；
 - 创建幂等、版本号递增、错误版本冲突；
 - 完整成功路径 `CREATED -> ... -> SUCCEEDED`；
+- `Attach` 旧接口兼容、`CompleteLegacy` 逐条补状态、旧 `FinishTask` 幂等；
 - 非法跳跃、终态覆盖、重复终态；
 - `UNKNOWN` 缺截止时间、对账转 `FAILED`；
 - `CANCELLED` 缺资源回执；
@@ -61,12 +76,12 @@ bash tests/run_host_tests.sh
 
 ## 还没做的
 
-- **没有接进 `lingzhong_service`**：服务仍是字符串状态；`FinishTask` 没有 `expectedVersion`，直接接会破坏现有 demo。
+- **已在 OHOS 构建树编译/链接，但未 QEMU 运行**：旧 `AttachTask/FinishTask` 走 `Attach/CompleteLegacy`，新 `TransitionTask/GetTaskVersion` IPC 已加；x86_64 与 LoongArch64 的 `liblingzhong_service.z.so` 均已链接通过，但 Parcel 运行时兼容与跨进程行为未实测。
 - **没有持久化**：进程退出即丢；没有 WAL/恢复。
 - **没有 TTL 扫描器**：`EXPIRED` 只能由调用方显式写入，还没有后台超时收口。
 - **没有资源账本**：`resourceReceipt` 只是一个字符串，未校验真实释放。
 - **没有对账器**：`UNKNOWN` 有截止时间字段，但没有后台任务扫描。
-- **没有 IPC 证据结构**：`TaskEvidence` 还没有序列化到 Parcel。
+- **IPC 证据只做了字段序列化**：`TransitionTask` 已传结果摘要、错误码、资源回执、审计序号和对账截止时间，但没有跨进程集成测试，Parcel 运行时兼容未验证。
 
 ## 下一步接线
 

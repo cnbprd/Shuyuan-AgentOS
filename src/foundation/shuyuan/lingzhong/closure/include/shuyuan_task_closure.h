@@ -45,6 +45,8 @@ bool IsTransitionAllowed(TaskState from, TaskState to);
 /** 终态证据：至少一项非空，才允许写终态。 */
 struct TaskEvidence {
     std::string resultDigest;
+    std::string resultSummary;
+    bool hasResult = false;
     std::string errorCode;
     std::string resourceReceipt;
     uint64_t auditSeq = 0;
@@ -76,6 +78,20 @@ public:
 
     /** 创建任务；重复创建是幂等成功，返回已有记录。 */
     int32_t Create(const std::string& taskId, const std::string& owner, TaskRecord& out);
+
+    /**
+     * 旧 AttachTask 的兼容入口：创建并转入 ADMITTED；重复挂接幂等。
+     * 已终态任务不做状态变更，直接返回原记录。
+     */
+    int32_t Attach(const std::string& taskId, const std::string& owner, TaskRecord& out);
+
+    /**
+     * 旧 FinishTask 的兼容入口：从 CREATED/ADMITTED/PLANNING/EXECUTING/VERIFYING
+     * 沿合法路径补到 SUCCEEDED，并记录 resultSummary。
+     * 这不是“跳态”：中间状态会逐条写入账本；新客户端应使用 Transition。
+     */
+    int32_t CompleteLegacy(const std::string& taskId, const std::string& resultSummary,
+        TaskRecord& out);
 
     /**
      * 以 expectedVersion 做 CAS 转移。

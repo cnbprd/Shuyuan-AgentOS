@@ -6,8 +6,8 @@
 #define SHUYUAN_LINGZHONG_SERVICE_H
 
 #include "lingzhong_service_stub.h"
+#include "shuyuan_task_closure.h"
 #include "system_ability.h"
-#include <map>
 #include <mutex>
 #include <string>
 
@@ -16,7 +16,8 @@ namespace Shuyuan {
 
 /**
  * 令终服务实现类。
- * 第一版为内存态任务状态机；结果持久化与超时收口后续接入。
+ * 旧 AttachTask/FinishTask 保留兼容；任务状态由 Closure::TaskLedger 管理，
+ * 新客户端走 TransitionTask + expectedVersion CAS。当前仍是内存态。
  */
 class LingzhongService : public SystemAbility, public LingzhongServiceStub {
     DECLARE_SYSTEM_ABILITY(LingzhongService);
@@ -33,14 +34,19 @@ public:
         std::string& finalState) override;
     int32_t GetTaskFinalState(const std::string& taskId, std::string& state) override;
     int32_t GetTaskResult(const std::string& taskId, std::string& result) override;
+    int32_t TransitionTask(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
+        std::string& finalState) override;
+    int32_t GetTaskVersion(const std::string& taskId, int64_t& version) override;
     int32_t IsReady(bool& ready) override;
 
 private:
     int32_t NotifyLingtaiStatus(const std::string& taskId, const std::string& state);
+    static std::string LegacyStateName(Closure::TaskState state);
 
     std::mutex mutex_;
-    std::map<std::string, std::string> taskState_;
-    std::map<std::string, std::string> taskResult_;
+    Closure::TaskLedger taskLedger_;
     bool ready_ = false;
 };
 

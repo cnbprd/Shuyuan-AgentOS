@@ -14,6 +14,7 @@ ohos_shared_library("lingzhong_service") {
     include_dirs = [
         "interfaces/innerkits/include",
         "services/include",
+        "closure/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
         "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
     ]
@@ -25,6 +26,7 @@ ohos_shared_library("lingzhong_service") {
         "//commonlibrary/c_utils/base:utils",
         "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
         "//foundation/shuyuan/lingtai:lingtai_interfaces",
+        ":lingzhong_closure_core",
     ]
 
     part_name = "lingzhong"
@@ -84,5 +86,4 @@ ohos_static_library("lingzhong_closure_core") {
     public_configs = [ ":lingzhong_closure_public_config" ]
 
     part_name = "lingzhong"
-    install_enable = false
 }

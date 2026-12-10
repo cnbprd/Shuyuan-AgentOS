@@ -96,6 +96,58 @@ int32_t LingzhongServiceProxy::GetTaskResult(const std::string& taskId, std::str
     return err;
 }
 
+int32_t LingzhongServiceProxy::TransitionTask(const std::string& taskId,
+    int64_t expectedVersion, int32_t targetState, const std::string& resultSummary,
+    const std::string& errorCode, const std::string& resourceReceipt, int64_t auditSeq,
+    int64_t reconcileDeadlineEpoch, std::string& finalState)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteInt64(expectedVersion);
+    data.WriteInt32(targetState);
+    data.WriteString(resultSummary);
+    data.WriteString(errorCode);
+    data.WriteString(resourceReceipt);
+    data.WriteInt64(auditSeq);
+    data.WriteInt64(reconcileDeadlineEpoch);
+
+    int32_t error = Remote()->SendRequest(TRANSITION_TASK, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        finalState = reply.ReadString();
+    }
+    return err;
+}
+
+int32_t LingzhongServiceProxy::GetTaskVersion(const std::string& taskId, int64_t& version)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+
+    int32_t error = Remote()->SendRequest(GET_TASK_VERSION, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        version = reply.ReadInt64();
+    }
+    return err;
+}
+
 int32_t LingzhongServiceProxy::IsReady(bool& ready)
 {
     MessageParcel data;

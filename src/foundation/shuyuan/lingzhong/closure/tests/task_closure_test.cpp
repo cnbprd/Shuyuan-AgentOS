@@ -243,6 +243,50 @@ void TestGetAndReset()
     Expect(ledger.Get("T-7", found) == SHUYUAN_ERR_NOT_FOUND, "reset_get_missing");
 }
 
+void TestAttachAndLegacyFinish()
+{
+    TaskLedger ledger;
+    TaskRecord record;
+    Expect(ledger.Attach("T-8", "uid:1000", record) == SHUYUAN_OK, "attach_ok");
+    Expect(record.state == TaskState::ADMITTED, "attach_state_admitted");
+    Expect(record.version == 2, "attach_version_2");
+
+    TaskRecord duplicate;
+    Expect(ledger.Attach("T-8", "uid:1000", duplicate) == SHUYUAN_OK, "attach_idempotent");
+    Expect(duplicate.version == 2, "attach_no_version_bump");
+
+    // 服务侧已做属主校验；Attach 只做幂等挂接，不在这里重复做属主冲突。
+    TaskRecord otherOwner;
+    Expect(ledger.Attach("T-8", "uid:2000", otherOwner) == SHUYUAN_OK,
+        "attach_owner_checked_by_service");
+
+    Expect(ledger.CompleteLegacy("T-8", "demo result", record) == SHUYUAN_OK,
+        "legacy_finish_ok");
+    Expect(record.state == TaskState::SUCCEEDED, "legacy_finish_succeeded");
+    Expect(record.version == 6, "legacy_finish_version_6");
+    Expect(record.evidence.hasResult && record.evidence.resultSummary == "demo result",
+        "legacy_finish_result_summary");
+
+    TaskRecord duplicateFinish;
+    Expect(ledger.CompleteLegacy("T-8", "demo result", duplicateFinish) == SHUYUAN_OK,
+        "legacy_finish_idempotent");
+    Expect(duplicateFinish.version == 6, "legacy_finish_no_bump");
+
+    TaskRecord differentResult;
+    Expect(ledger.CompleteLegacy("T-8", "different result", differentResult) ==
+        SHUYUAN_ERR_CONFLICT, "legacy_finish_different_result_conflict");
+
+    TaskLedger pendingLedger;
+    TaskRecord pending;
+    pendingLedger.Attach("T-9", "uid:1000", pending);
+    Expect(Move(pendingLedger, "T-9", TaskState::PLANNING, TaskEvidence(), pending) == SHUYUAN_OK,
+        "pending_planning");
+    Expect(Move(pendingLedger, "T-9", TaskState::AWAITING_APPROVAL, TaskEvidence(), pending) ==
+        SHUYUAN_OK, "pending_awaiting_approval");
+    Expect(pendingLedger.CompleteLegacy("T-9", "should not finish", pending) ==
+        SHUYUAN_ERR_STATE_INVALID, "legacy_finish_pending_rejected");
+}
+
 } // namespace
 
 int main()
@@ -255,6 +299,7 @@ int main()
     TestTerminalIdempotency();
     TestUnknownAndCancelEvidence();
     TestGetAndReset();
+    TestAttachAndLegacyFinish();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

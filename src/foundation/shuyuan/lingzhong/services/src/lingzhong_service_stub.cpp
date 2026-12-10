@@ -54,6 +54,34 @@ int32_t LingzhongServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data
             }
             return SHUYUAN_OK;
         }
+        case TRANSITION_TASK: {
+            std::string taskId = data.ReadString();
+            int64_t expectedVersion = data.ReadInt64();
+            int32_t targetState = data.ReadInt32();
+            std::string resultSummary = data.ReadString();
+            std::string errorCode = data.ReadString();
+            std::string resourceReceipt = data.ReadString();
+            int64_t auditSeq = data.ReadInt64();
+            int64_t reconcileDeadlineEpoch = data.ReadInt64();
+            std::string finalState;
+            int32_t err = TransitionTask(taskId, expectedVersion, targetState, resultSummary,
+                errorCode, resourceReceipt, auditSeq, reconcileDeadlineEpoch, finalState);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteString(finalState);
+            }
+            return SHUYUAN_OK;
+        }
+        case GET_TASK_VERSION: {
+            std::string taskId = data.ReadString();
+            int64_t version = 0;
+            int32_t err = GetTaskVersion(taskId, version);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt64(version);
+            }
+            return SHUYUAN_OK;
+        }
         case IS_READY: {
             bool ready = false;
             int32_t err = IsReady(ready);
