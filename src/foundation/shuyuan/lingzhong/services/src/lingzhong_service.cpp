@@ -128,8 +128,9 @@ void LingzhongService::OnStop()
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = false;
     }
-    // 不 Reset：WAL 是任务生命周期的持久记录，服务重启后由 OpenWal 重放。
+    // 不 Reset 任务账本：WAL 是任务生命周期的持久记录，服务重启后由 OpenWal 重放。
     taskLedger_.CloseWal();
+    resourceLedger_.Reset();
 }
 
 void LingzhongService::StartTtlScanner()
@@ -170,11 +171,23 @@ void LingzhongService::TtlLoop()
         for (const auto& record : expired) {
             HiLog::Info(LABEL, "TTL expired task=%{public}s version=%{public}s.",
                 record.taskId.c_str(), std::to_string(record.version).c_str());
+            std::string resourceReceipt;
+            const int64_t released = resourceLedger_.ReleaseAll(record.taskId, resourceReceipt, now);
+            if (released > 0) {
+                HiLog::Info(LABEL, "TTL released task=%{public}s units=%{public}s.",
+                    record.taskId.c_str(), std::to_string(released).c_str());
+            }
             (void)NotifyLingtaiStatus(record.taskId, "expired");
         }
         for (const auto& record : reconciled) {
             HiLog::Error(LABEL, "UNKNOWN reconcile timeout task=%{public}s version=%{public}s.",
                 record.taskId.c_str(), std::to_string(record.version).c_str());
+            std::string resourceReceipt;
+            const int64_t released = resourceLedger_.ReleaseAll(record.taskId, resourceReceipt, now);
+            if (released > 0) {
+                HiLog::Error(LABEL, "Reconcile released task=%{public}s units=%{public}s.",
+                    record.taskId.c_str(), std::to_string(released).c_str());
+            }
             (void)NotifyLingtaiStatus(record.taskId, "failed");
         }
     }
@@ -235,6 +248,15 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
         return ret;
     }
     finalState = "done";
+
+    // 旧 FinishTask 也要做资源收口：任务结束后不允许租约悬空。
+    std::string resourceReceipt;
+    const int64_t released = resourceLedger_.ReleaseAll(taskId, resourceReceipt,
+        static_cast<int64_t>(std::time(nullptr)));
+    if (released > 0) {
+        HiLog::Info(LABEL, "FinishTask released task=%{public}s units=%{public}s.",
+            taskId.c_str(), std::to_string(released).c_str());
+    }
 
     // 不持锁发 IPC：本地终态已写入账本，再通知灵台更新调度视图。
     // 通知失败时本地终态保留；调用方重试 FinishTask 会走幂等路径并再次通知。
@@ -304,6 +326,13 @@ int32_t LingzhongService::TransitionTask(const std::string& taskId, int64_t expe
 
     finalState = Closure::ToString(record.state);
     if (Closure::IsTerminal(record.state)) {
+        std::string resourceReceipt;
+        const int64_t released = resourceLedger_.ReleaseAll(taskId, resourceReceipt,
+            static_cast<int64_t>(std::time(nullptr)));
+        if (released > 0) {
+            HiLog::Info(LABEL, "TransitionTask released task=%{public}s units=%{public}s.",
+                taskId.c_str(), std::to_string(released).c_str());
+        }
         const int32_t notifyRet = NotifyLingtaiStatus(taskId, LegacyStateName(record.state));
         if (notifyRet != SHUYUAN_OK) {
             HiLog::Error(LABEL, "Task %{public}s terminal locally but notify failed: %{public}d.",
@@ -351,6 +380,76 @@ int32_t LingzhongService::SetTaskDeadline(const std::string& taskId, int64_t dea
     HiLog::Info(LABEL, "SetTaskDeadline task=%{public}s deadline=%{public}s version=%{public}s.",
         taskId.c_str(), std::to_string(deadlineEpoch).c_str(),
         std::to_string(record.version).c_str());
+    return SHUYUAN_OK;
+}
+
+int32_t LingzhongService::AcquireResource(const std::string& taskId,
+    const std::string& resourceId, int64_t units, int64_t& totalUnits)
+{
+    if (taskId.empty() || resourceId.empty() || units <= 0) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "AcquireResource");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    Closure::ResourceLease lease;
+    int32_t ret = SHUYUAN_OK;
+    {
+        // 与终态转移共用 mutex_：终态后不允许再产生新租约，避免 ReleaseAll 之后又借出。
+        std::lock_guard<std::mutex> lock(mutex_);
+        Closure::TaskRecord record;
+        ret = taskLedger_.Get(taskId, record);
+        if (ret != SHUYUAN_OK) {
+            return ret;
+        }
+        if (Closure::IsTerminal(record.state)) {
+            return SHUYUAN_ERR_STATE_INVALID;
+        }
+        ret = resourceLedger_.Acquire(taskId, resourceId, units, lease);
+    }
+    if (ret != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "AcquireResource task=%{public}s resource=%{public}s ret=%{public}d.",
+            taskId.c_str(), resourceId.c_str(), ret);
+        return ret;
+    }
+    totalUnits = lease.units;
+    HiLog::Info(LABEL, "AcquireResource task=%{public}s resource=%{public}s total=%{public}s.",
+        taskId.c_str(), resourceId.c_str(), std::to_string(totalUnits).c_str());
+    return SHUYUAN_OK;
+}
+
+int32_t LingzhongService::ReleaseResource(const std::string& taskId,
+    const std::string& resourceId, int64_t units, std::string& receipt)
+{
+    if (taskId.empty() || resourceId.empty() || units <= 0) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "ReleaseResource");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    const int32_t ret = resourceLedger_.Release(taskId, resourceId, units, receipt);
+    if (ret != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "ReleaseResource task=%{public}s resource=%{public}s ret=%{public}d.",
+            taskId.c_str(), resourceId.c_str(), ret);
+        return ret;
+    }
+    HiLog::Info(LABEL, "ReleaseResource task=%{public}s resource=%{public}s units=%{public}s.",
+        taskId.c_str(), resourceId.c_str(), std::to_string(units).c_str());
+    return SHUYUAN_OK;
+}
+
+int32_t LingzhongService::GetResourceUnits(const std::string& taskId, int64_t& units)
+{
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "GetResourceUnits");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    units = resourceLedger_.OutstandingUnits(taskId);
     return SHUYUAN_OK;
 }
 

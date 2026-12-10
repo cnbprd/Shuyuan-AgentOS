@@ -5,6 +5,7 @@
  * P0 任务闭环状态机主机测试。不依赖 OpenHarmony。
  */
 #include "shuyuan_task_closure.h"
+#include "shuyuan_resource_ledger.h"
 
 #include <cstdio>
 #include <ctime>
@@ -399,6 +400,46 @@ void TestWalPersistence()
     unlink(path.c_str());
 }
 
+void TestResourceLedger()
+{
+    ResourceLedger ledger;
+    ResourceLease lease;
+    Expect(ledger.Acquire("T-R", "gpu-mem", 4, lease, 100) == SHUYUAN_OK, "resource_acquire_ok");
+    Expect(lease.units == 4 && lease.acquiredAtEpoch == 100, "resource_acquire_units");
+    Expect(ledger.Acquire("T-R", "gpu-mem", 2, lease, 101) == SHUYUAN_OK,
+        "resource_accumulate_ok");
+    Expect(lease.units == 6, "resource_accumulate_units");
+    Expect(ledger.OutstandingUnits("T-R") == 6, "resource_outstanding_units");
+    Expect(ledger.Size() == 1, "resource_size_one");
+
+    std::string receipt;
+    Expect(ledger.Release("T-R", "gpu-mem", 7, receipt, 102) == SHUYUAN_ERR_CONFLICT,
+        "resource_over_release_conflict");
+    Expect(ledger.Release("T-R", "gpu-mem", 2, receipt, 102) == SHUYUAN_OK,
+        "resource_release_partial");
+    Expect(!receipt.empty(), "resource_release_receipt");
+    Expect(ledger.OutstandingUnits("T-R") == 4, "resource_after_partial");
+    Expect(ledger.Release("T-R", "gpu-mem", 4, receipt, 103) == SHUYUAN_OK,
+        "resource_release_all_units");
+    Expect(ledger.OutstandingUnits("T-R") == 0 && ledger.Size() == 0, "resource_zero_after_release");
+    Expect(ledger.Release("T-R", "gpu-mem", 1, receipt, 104) == SHUYUAN_ERR_NOT_FOUND,
+        "resource_release_missing");
+
+    Expect(ledger.Acquire("T-R2", "cpu-core", 8, lease, 100) == SHUYUAN_OK, "resource_two_acquire");
+    Expect(ledger.Acquire("T-R2", "gpu-mem", 4, lease, 100) == SHUYUAN_OK, "resource_two_acquire_gpu");
+    const int64_t released = ledger.ReleaseAll("T-R2", receipt, 105);
+    Expect(released == 12, "resource_release_all_total");
+    Expect(receipt == "released-all:T-R2:12@105", "resource_release_all_receipt");
+    Expect(ledger.Size() == 0, "resource_release_all_clears");
+
+    Expect(ledger.Acquire("", "gpu-mem", 1, lease) == SHUYUAN_ERR_INVALID_PARAM,
+        "resource_empty_task_rejected");
+    Expect(ledger.Acquire("T-R", "", 1, lease) == SHUYUAN_ERR_INVALID_PARAM,
+        "resource_empty_resource_rejected");
+    Expect(ledger.Acquire("T-R", "gpu-mem", 0, lease) == SHUYUAN_ERR_INVALID_PARAM,
+        "resource_zero_units_rejected");
+}
+
 } // namespace
 
 int main()
@@ -414,6 +455,7 @@ int main()
     TestAttachAndLegacyFinish();
     TestTtlAndReconcile();
     TestWalPersistence();
+    TestResourceLedger();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

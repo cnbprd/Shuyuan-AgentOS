@@ -6,6 +6,7 @@
 #define SHUYUAN_LINGZHONG_SERVICE_H
 
 #include "lingzhong_service_stub.h"
+#include "shuyuan_resource_ledger.h"
 #include "shuyuan_task_closure.h"
 #include "system_ability.h"
 #include <atomic>
@@ -18,8 +19,9 @@ namespace Shuyuan {
 
 /**
  * 令终服务实现类。
- * 旧 AttachTask/FinishTask 保留兼容；任务状态由 Closure::TaskLedger 管理，
- * 新客户端走 TransitionTask + expectedVersion CAS。当前仍是内存态。
+ * 旧 AttachTask/FinishTask 保留兼容；任务状态由 Closure::TaskLedger 管理并落 WAL，
+ * 新客户端走 TransitionTask + expectedVersion CAS。资源租约由 Closure::ResourceLedger
+ * 做进程内借还登记，任务进入终态时自动 ReleaseAll；资源账本本身尚未落 WAL。
  */
 class LingzhongService : public SystemAbility, public LingzhongServiceStub {
     DECLARE_SYSTEM_ABILITY(LingzhongService);
@@ -42,6 +44,11 @@ public:
         std::string& finalState) override;
     int32_t GetTaskVersion(const std::string& taskId, int64_t& version) override;
     int32_t SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch) override;
+    int32_t AcquireResource(const std::string& taskId, const std::string& resourceId,
+        int64_t units, int64_t& totalUnits) override;
+    int32_t ReleaseResource(const std::string& taskId, const std::string& resourceId,
+        int64_t units, std::string& receipt) override;
+    int32_t GetResourceUnits(const std::string& taskId, int64_t& units) override;
     int32_t IsReady(bool& ready) override;
 
 private:
@@ -53,6 +60,7 @@ private:
 
     std::mutex mutex_;
     Closure::TaskLedger taskLedger_;
+    Closure::ResourceLedger resourceLedger_;
     bool ready_ = false;
     std::atomic<bool> ttlStop_{false};
     std::thread ttlThread_;

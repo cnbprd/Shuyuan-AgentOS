@@ -145,6 +145,13 @@ int main()
         Closure::TaskState::VERIFYING,
         Closure::TaskState::SUCCEEDED,
     };
+    int64_t resourceUnits = 0;
+    if (closure.AcquireResource(taskId, "gpu-mem", 16, resourceUnits) != SHUYUAN_OK ||
+        resourceUnits != 16) {
+        std::printf("[closure-typed] AcquireResource failed: %lld\n",
+            static_cast<long long>(resourceUnits));
+        return 36;
+    }
     const char* names[] = { "PLANNING", "EXECUTING", "VERIFYING", "SUCCEEDED" };
     for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
         std::string finalState;
@@ -202,6 +209,16 @@ int main()
         std::printf("[closure-typed] lingtai status check failed: %s\n", lingtaiState.c_str());
         return 22;
     }
+    if (closure.GetResourceUnits(taskId, resourceUnits) != SHUYUAN_OK || resourceUnits != 0) {
+        std::printf("[closure-typed] terminal resource not released: %lld\n",
+            static_cast<long long>(resourceUnits));
+        return 37;
+    }
+    int64_t lateUnits = 0;
+    if (closure.AcquireResource(taskId, "gpu-mem", 1, lateUnits) != SHUYUAN_ERR_STATE_INVALID) {
+        std::printf("[closure-typed] terminal task accepted new resource lease\n");
+        return 46;
+    }
 
     // TTL 运行验证：把新任务截止时间压到 1 秒，服务扫描线程应主动收口到 expired。
     std::string ttlTask;
@@ -211,6 +228,22 @@ int main()
         return 23;
     }
     const int64_t ttlDeadline = static_cast<int64_t>(std::time(nullptr)) + 1;
+    if (closure.AcquireResource(ttlTask, "cpu-core", 4, resourceUnits) != SHUYUAN_OK ||
+        resourceUnits != 4) {
+        std::printf("[closure-typed] ttl AcquireResource failed\n");
+        return 38;
+    }
+    std::string resourceReceipt;
+    if (closure.ReleaseResource(ttlTask, "cpu-core", 4, resourceReceipt) != SHUYUAN_OK ||
+        resourceReceipt.empty()) {
+        std::printf("[closure-typed] ReleaseResource failed\n");
+        return 39;
+    }
+    if (closure.GetResourceUnits(ttlTask, resourceUnits) != SHUYUAN_OK || resourceUnits != 0) {
+        std::printf("[closure-typed] released resource still held: %lld\n",
+            static_cast<long long>(resourceUnits));
+        return 40;
+    }
     if (closure.SetTaskDeadline(ttlTask, ttlDeadline) != SHUYUAN_OK) {
         std::printf("[closure-typed] SetTaskDeadline failed\n");
         return 24;
@@ -228,6 +261,43 @@ int main()
     if (!ttlExpired) {
         std::printf("[closure-typed] ttl task not expired, last=%s\n", ttlState.c_str());
         return 25;
+    }
+
+    // TTL 到期时仍持有资源：扫描线程清退任务的同时必须 ReleaseAll，不能留下孤儿租约。
+    std::string ttlHoldTask;
+    if (lingtai->SubmitIntent("qemu typed ttl hold intent", "qemu", ttlHoldTask) != SHUYUAN_OK ||
+        lingzhong->AttachTask(ttlHoldTask) != SHUYUAN_OK) {
+        std::printf("[closure-typed] ttl hold task setup failed\n");
+        return 41;
+    }
+    if (closure.AcquireResource(ttlHoldTask, "gpu-mem", 8, resourceUnits) != SHUYUAN_OK ||
+        resourceUnits != 8) {
+        std::printf("[closure-typed] ttl hold AcquireResource failed\n");
+        return 42;
+    }
+    if (closure.SetTaskDeadline(ttlHoldTask, static_cast<int64_t>(std::time(nullptr)) + 1) !=
+        SHUYUAN_OK) {
+        std::printf("[closure-typed] ttl hold SetTaskDeadline failed\n");
+        return 43;
+    }
+    std::string ttlHoldState;
+    bool ttlHoldExpired = false;
+    for (int i = 0; i < 6; ++i) {
+        sleep(1);
+        if (lingzhong->GetTaskFinalState(ttlHoldTask, ttlHoldState) == SHUYUAN_OK &&
+            ttlHoldState == "expired") {
+            ttlHoldExpired = true;
+            break;
+        }
+    }
+    if (!ttlHoldExpired) {
+        std::printf("[closure-typed] ttl hold task not expired, last=%s\n", ttlHoldState.c_str());
+        return 44;
+    }
+    if (closure.GetResourceUnits(ttlHoldTask, resourceUnits) != SHUYUAN_OK || resourceUnits != 0) {
+        std::printf("[closure-typed] ttl expired but resource held: %lld\n",
+            static_cast<long long>(resourceUnits));
+        return 45;
     }
 
     // UNKNOWN 对账：对账截止时间 1 秒，扫描线程应把 UNKNOWN 收口为 FAILED。

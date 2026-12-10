@@ -10,6 +10,7 @@ g++ -std=c++17 -Wall -Wextra -Werror \
     -Iinclude \
     -I../../interfaces/innerkits/include \
     src/shuyuan_task_closure.cpp \
+    src/shuyuan_resource_ledger.cpp \
     tests/task_closure_test.cpp \
     -o build/task_closure_test
 

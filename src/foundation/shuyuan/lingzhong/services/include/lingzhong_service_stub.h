@@ -25,6 +25,11 @@ public:
         std::string& finalState) = 0;
     virtual int32_t GetTaskVersion(const std::string& taskId, int64_t& version) = 0;
     virtual int32_t SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch) = 0;
+    virtual int32_t AcquireResource(const std::string& taskId, const std::string& resourceId,
+        int64_t units, int64_t& totalUnits) = 0;
+    virtual int32_t ReleaseResource(const std::string& taskId, const std::string& resourceId,
+        int64_t units, std::string& receipt) = 0;
+    virtual int32_t GetResourceUnits(const std::string& taskId, int64_t& units) = 0;
 };
 
 } // namespace Shuyuan

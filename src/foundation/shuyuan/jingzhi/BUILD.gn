@@ -78,5 +78,4 @@ ohos_static_library("jingzhi_security_core") {
     public_configs = [ ":jingzhi_security_public_config" ]
 
     part_name = "jingzhi"
-    install_enable = false
 }

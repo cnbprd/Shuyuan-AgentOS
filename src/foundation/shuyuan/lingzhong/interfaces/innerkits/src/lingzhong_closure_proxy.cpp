@@ -101,5 +101,83 @@ int32_t LingzhongClosureProxy::SetTaskDeadline(const std::string& taskId, int64_
     return reply.ReadInt32();
 }
 
+int32_t LingzhongClosureProxy::AcquireResource(const std::string& taskId,
+    const std::string& resourceId, int64_t units, int64_t& totalUnits)
+{
+    if (remote_ == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(ILingzhongService::GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteString(resourceId);
+    data.WriteInt64(units);
+    const int32_t ipc = remote_->SendRequest(ILingzhongService::ACQUIRE_RESOURCE,
+        data, reply, option);
+    if (ipc != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    const int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        totalUnits = reply.ReadInt64();
+    }
+    return err;
+}
+
+int32_t LingzhongClosureProxy::ReleaseResource(const std::string& taskId,
+    const std::string& resourceId, int64_t units, std::string& receipt)
+{
+    if (remote_ == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(ILingzhongService::GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteString(resourceId);
+    data.WriteInt64(units);
+    const int32_t ipc = remote_->SendRequest(ILingzhongService::RELEASE_RESOURCE,
+        data, reply, option);
+    if (ipc != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    const int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        receipt = reply.ReadString();
+    }
+    return err;
+}
+
+int32_t LingzhongClosureProxy::GetResourceUnits(const std::string& taskId, int64_t& units)
+{
+    if (remote_ == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(ILingzhongService::GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    const int32_t ipc = remote_->SendRequest(ILingzhongService::GET_RESOURCE_UNITS,
+        data, reply, option);
+    if (ipc != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    const int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        units = reply.ReadInt64();
+    }
+    return err;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

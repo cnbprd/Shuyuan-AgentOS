@@ -77,6 +77,7 @@ config("lingzhong_closure_public_config") {
 ohos_static_library("lingzhong_closure_core") {
     sources = [
         "closure/src/shuyuan_task_closure.cpp",
+        "closure/src/shuyuan_resource_ledger.cpp",
     ]
 
     include_dirs = [

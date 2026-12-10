@@ -46,6 +46,12 @@ public:
     /** 设置 epoch 秒截止时间；0 取消 TTL。服务侧会递增 version。 */
     int32_t SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch);
 
+    int32_t AcquireResource(const std::string& taskId, const std::string& resourceId,
+        int64_t units, int64_t& totalUnits);
+    int32_t ReleaseResource(const std::string& taskId, const std::string& resourceId,
+        int64_t units, std::string& receipt);
+    int32_t GetResourceUnits(const std::string& taskId, int64_t& units);
+
 private:
     sptr<IRemoteObject> remote_;
 };

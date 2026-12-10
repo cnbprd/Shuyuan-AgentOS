@@ -30,6 +30,9 @@ public:
         TRANSITION_TASK = 6,
         GET_TASK_VERSION = 7,
         SET_TASK_DEADLINE = 8,
+        ACQUIRE_RESOURCE = 9,
+        RELEASE_RESOURCE = 10,
+        GET_RESOURCE_UNITS = 11,
     };
 
     /** 挂接一个任务实例，纳入闭环管理。 */

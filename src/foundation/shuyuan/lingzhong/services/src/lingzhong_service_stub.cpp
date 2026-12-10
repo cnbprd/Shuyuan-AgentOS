@@ -89,6 +89,40 @@ int32_t LingzhongServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data
             reply.WriteInt32(err);
             return SHUYUAN_OK;
         }
+        case ACQUIRE_RESOURCE: {
+            std::string taskId = data.ReadString();
+            std::string resourceId = data.ReadString();
+            int64_t units = data.ReadInt64();
+            int64_t totalUnits = 0;
+            int32_t err = AcquireResource(taskId, resourceId, units, totalUnits);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt64(totalUnits);
+            }
+            return SHUYUAN_OK;
+        }
+        case RELEASE_RESOURCE: {
+            std::string taskId = data.ReadString();
+            std::string resourceId = data.ReadString();
+            int64_t units = data.ReadInt64();
+            std::string receipt;
+            int32_t err = ReleaseResource(taskId, resourceId, units, receipt);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteString(receipt);
+            }
+            return SHUYUAN_OK;
+        }
+        case GET_RESOURCE_UNITS: {
+            std::string taskId = data.ReadString();
+            int64_t units = 0;
+            int32_t err = GetResourceUnits(taskId, units);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt64(units);
+            }
+            return SHUYUAN_OK;
+        }
         case IS_READY: {
             bool ready = false;
             int32_t err = IsReady(ready);
