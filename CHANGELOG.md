@@ -6,6 +6,7 @@
 
 ### 变更
 
+- 品牌视觉补第二主符号：新增 `DESIGN.md` 第 8 节“中式印章（权力与规矩）”，落地方案二的四版选型稿——青玉简版、青玉精工版、朱砂印章、玄铁印章；明确只在开机定帧、知止拦截、审批回执、律历台水印四个权力时刻出现，汉字由后期授权字体排版，禁止 AI 生成伪汉字。
 - 新增根目录 `DESIGN.md` 与 `assets/brand/`：落地方案三“全息光丝球”品牌视觉，包含 16:9 壁纸母版、UI 压暗版、9:16 竖屏海报、1:1 方形徽记，以及无状态栏磁贴桌面的 32%–38% 黑遮罩、5% 视差、算力呼吸接口与 QEMU/开机视觉边界。
 - 新增根目录 `WHITEPAPER.md`（`0.2-draft`，2026-12-10）：把“无闭环，不动作”写成白皮书核心章节，纳入五条闭环、令终任务账本、资源账本、QEMU/主机测试证据与未闭环边界；README 文档索引同步登记。该文件是对 2026-12-10 用户提出的“建议写进白皮书/设计文档的条约”的正式落稿。
 - 新增 `src/foundation/shuyuan/lingzhong/closure/` P0 任务闭环状态机：`TaskState` 枚举、转移表、`expectedVersion` CAS、终态幂等/不可覆盖、`UNKNOWN` 对账截止时间与终态证据校验；主机测试 67/67 PASS。`lingzhong_service` 已接 core 代码：旧 `AttachTask/FinishTask` 通过 `Attach/CompleteLegacy` 兼容；新增 `TransitionTask`/`GetTaskVersion` IPC 6/7，方法下沉到 `LingzhongServiceStub` 以避免改变 `ILingzhongService` vtable。OHOS x86_64 与 LoongArch64 构建树均编译并链接通过；QEMU x86_64 `system_O.img` 中旧全链路 demo 与新增 raw IPC 闭环客户端均 exit 0，客户端推进到 version=6 并验证回读、CAS 冲突与幂等。该条为早期状态；WAL/TTL/对账/死信已由下条补齐。
