@@ -53,7 +53,7 @@ cd src/foundation/shuyuan/jingzhi/security
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**42/42 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**44/44 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
 测试覆盖：
 
@@ -81,7 +81,7 @@ bash tests/run_host_tests.sh
 - **没有结构化 IPC**：9905 对外仍是 `subject + action` 字符串，客户端拿不到完整 `PolicyDecision` / 审批凭证。
 - **没有真实执行出口**：没有 broker/LSM/seccomp，拦不住 shell/浏览器绕过。
 - **审批存储是内存**：重启即丢，真实版本要持久化 + 防重放。
-- **审计链是内存**：没有 WORM、没有外部锚定；本地 root 仍可改内存/文件。
+- **审计链是内存且无上限**：没有 WORM、没有外部锚定，也没有轮转；长时间运行会持续占用内存。本地 root 仍可改内存/文件。
 - **策略是代码**：还不是可配置策略文件，也没有策略签名/热更新。
 - **身份是桩**：旧桥用 UID 占位，`knownAgents_` 还没有证书链/CA/TPM 注入。
 - **没有审批 UI**：`NEEDS_APPROVAL` 还没有“精确效果 + 一次性令牌”的展示与确认入口。
