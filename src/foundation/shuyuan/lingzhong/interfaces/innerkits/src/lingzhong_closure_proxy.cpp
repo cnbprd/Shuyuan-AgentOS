@@ -78,5 +78,28 @@ int32_t LingzhongClosureProxy::GetTaskVersion(const std::string& taskId, int64_t
     return err;
 }
 
+int32_t LingzhongClosureProxy::SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch)
+{
+    if (remote_ == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(ILingzhongService::GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteInt64(deadlineEpoch);
+
+    const int32_t ipc = remote_->SendRequest(ILingzhongService::SET_TASK_DEADLINE,
+        data, reply, option);
+    if (ipc != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return reply.ReadInt32();
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

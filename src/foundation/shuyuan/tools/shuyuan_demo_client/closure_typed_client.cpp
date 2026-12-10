@@ -22,7 +22,10 @@
 #include "iservice_registry.h"
 
 #include <cstdio>
+#include <ctime>
+#include <fcntl.h>
 #include <string>
+#include <unistd.h>
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -76,6 +79,57 @@ int main()
     if (lingzhong->AttachTask(taskId) != SHUYUAN_OK) {
         std::printf("[closure-typed] AttachTask failed\n");
         return 13;
+    }
+
+    // WAL 重启探针：固定 taskId 第一次创建到 EXECUTING，第二次启动应能读回。
+    // marker 用于区分“首次创建”和“重启重放”；marker 在而任务不在，直接失败。
+    const std::string persistTask = "qemu-wal-persist";
+    const char* persistMarker = "/data/qemu_wal_probe.marker";
+    const bool markerExists = access(persistMarker, F_OK) == 0;
+    int64_t persistVersion = 0;
+    const int32_t persistRet = closure.GetTaskVersion(persistTask, persistVersion);
+    if (persistRet == SHUYUAN_ERR_NOT_FOUND) {
+        if (markerExists) {
+            std::printf("[closure-typed] WAL lost: marker exists but task missing\n");
+            return 34;
+        }
+        if (lingzhong->AttachTask(persistTask) != SHUYUAN_OK ||
+            closure.GetTaskVersion(persistTask, persistVersion) != SHUYUAN_OK) {
+            std::printf("[closure-typed] WAL probe create failed\n");
+            return 30;
+        }
+        std::string ignoredState;
+        if (Transition(closure, persistTask, persistVersion, Closure::TaskState::PLANNING,
+            "", ignoredState) != SHUYUAN_OK ||
+            closure.GetTaskVersion(persistTask, persistVersion) != SHUYUAN_OK ||
+            Transition(closure, persistTask, persistVersion, Closure::TaskState::EXECUTING,
+            "", ignoredState) != SHUYUAN_OK) {
+            std::printf("[closure-typed] WAL probe transition failed\n");
+            return 31;
+        }
+        const int markerFd = open(persistMarker, O_CREAT | O_WRONLY, 0600);
+        if (markerFd >= 0) {
+            close(markerFd);
+        }
+        std::printf("[closure-typed] WAL probe created task=%s\n", persistTask.c_str());
+    } else if (persistRet == SHUYUAN_OK) {
+        if (!markerExists) {
+            std::printf("[closure-typed] WAL probe task exists without marker\n");
+            return 35;
+        }
+        std::string persistState;
+        if (persistVersion != 4 ||
+            lingzhong->GetTaskFinalState(persistTask, persistState) != SHUYUAN_OK ||
+            persistState != "executing") {
+            std::printf("[closure-typed] WAL replay mismatch version=%lld state=%s\n",
+                static_cast<long long>(persistVersion), persistState.c_str());
+            return 32;
+        }
+        std::printf("[closure-typed] WAL probe replayed task=%s version=%lld\n",
+            persistTask.c_str(), static_cast<long long>(persistVersion));
+    } else {
+        std::printf("[closure-typed] WAL probe lookup failed: %d\n", persistRet);
+        return 33;
     }
 
     int64_t version = 0;
@@ -149,8 +203,69 @@ int main()
         return 22;
     }
 
-    std::printf("[closure-typed] PASS task=%s version=%lld state=%s result=%s lingtai=%s\n",
-        taskId.c_str(), static_cast<long long>(version), state.c_str(), result.c_str(),
-        lingtaiState.c_str());
+    // TTL 运行验证：把新任务截止时间压到 1 秒，服务扫描线程应主动收口到 expired。
+    std::string ttlTask;
+    if (lingtai->SubmitIntent("qemu typed ttl intent", "qemu", ttlTask) != SHUYUAN_OK ||
+        lingzhong->AttachTask(ttlTask) != SHUYUAN_OK) {
+        std::printf("[closure-typed] ttl task setup failed\n");
+        return 23;
+    }
+    const int64_t ttlDeadline = static_cast<int64_t>(std::time(nullptr)) + 1;
+    if (closure.SetTaskDeadline(ttlTask, ttlDeadline) != SHUYUAN_OK) {
+        std::printf("[closure-typed] SetTaskDeadline failed\n");
+        return 24;
+    }
+    std::string ttlState;
+    bool ttlExpired = false;
+    for (int i = 0; i < 6; ++i) {
+        sleep(1);
+        if (lingzhong->GetTaskFinalState(ttlTask, ttlState) == SHUYUAN_OK &&
+            ttlState == "expired") {
+            ttlExpired = true;
+            break;
+        }
+    }
+    if (!ttlExpired) {
+        std::printf("[closure-typed] ttl task not expired, last=%s\n", ttlState.c_str());
+        return 25;
+    }
+
+    // UNKNOWN 对账：对账截止时间 1 秒，扫描线程应把 UNKNOWN 收口为 FAILED。
+    std::string unknownTask;
+    if (lingtai->SubmitIntent("qemu typed unknown intent", "qemu", unknownTask) != SHUYUAN_OK ||
+        lingzhong->AttachTask(unknownTask) != SHUYUAN_OK) {
+        std::printf("[closure-typed] unknown task setup failed\n");
+        return 26;
+    }
+    int64_t unknownVersion = 0;
+    if (closure.GetTaskVersion(unknownTask, unknownVersion) != SHUYUAN_OK) {
+        std::printf("[closure-typed] unknown task version failed\n");
+        return 27;
+    }
+    const int64_t reconcileDeadline = static_cast<int64_t>(std::time(nullptr)) + 1;
+    std::string unknownState;
+    if (closure.TransitionTask(unknownTask, unknownVersion,
+        static_cast<int32_t>(Closure::TaskState::UNKNOWN), "", "", "", 0, reconcileDeadline,
+        unknownState) != SHUYUAN_OK) {
+        std::printf("[closure-typed] transition to UNKNOWN failed\n");
+        return 28;
+    }
+    bool reconciled = false;
+    for (int i = 0; i < 6; ++i) {
+        sleep(1);
+        if (lingzhong->GetTaskFinalState(unknownTask, unknownState) == SHUYUAN_OK &&
+            unknownState == "failed") {
+            reconciled = true;
+            break;
+        }
+    }
+    if (!reconciled) {
+        std::printf("[closure-typed] UNKNOWN not reconciled, last=%s\n", unknownState.c_str());
+        return 29;
+    }
+
+    std::printf("[closure-typed] PASS task=%s version=%lld state=%s result=%s lingtai=%s "
+        "ttl=%s unknown=%s\n", taskId.c_str(), static_cast<long long>(version), state.c_str(),
+        result.c_str(), lingtaiState.c_str(), ttlState.c_str(), unknownState.c_str());
     return 0;
 }

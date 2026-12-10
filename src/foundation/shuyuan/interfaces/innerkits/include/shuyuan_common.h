@@ -26,6 +26,8 @@ inline constexpr int32_t SHUYUAN_ERR_TIMEOUT = -5;
 inline constexpr int32_t SHUYUAN_ERR_CONFLICT = -6;
 inline constexpr int32_t SHUYUAN_ERR_STATE_INVALID = -7;
 inline constexpr int32_t SHUYUAN_ERR_DEAD_LETTER = -8;
+// 持久化/WAL 写入失败。账本必须在返回成功前完成落盘；写失败时内存变更回滚。
+inline constexpr int32_t SHUYUAN_ERR_IO = -9;
 
 // 阶段一的身份边界：root 与 system 视为特权身份，可跨属主更新任务；
 // 其余 UID 只能操作自己创建的任务。更细的 SA 身份（token / 调用链）留给权限子系统。

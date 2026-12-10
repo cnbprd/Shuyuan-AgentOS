@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <ctime>
 #include <string>
+#include <unistd.h>
+#include <vector>
 
 using namespace OHOS::Shuyuan;
 using namespace OHOS::Shuyuan::Closure;
@@ -285,6 +287,116 @@ void TestAttachAndLegacyFinish()
         SHUYUAN_OK, "pending_awaiting_approval");
     Expect(pendingLedger.CompleteLegacy("T-9", "should not finish", pending) ==
         SHUYUAN_ERR_STATE_INVALID, "legacy_finish_pending_rejected");
+
+    TaskLedger executingLedger;
+    TaskRecord executing;
+    executingLedger.Attach("T-10", "uid:1000", executing);
+    Move(executingLedger, "T-10", TaskState::PLANNING, TaskEvidence(), executing);
+    Move(executingLedger, "T-10", TaskState::EXECUTING, TaskEvidence(), executing);
+    Expect(executingLedger.CompleteLegacy("T-10", "finish from executing", executing) ==
+        SHUYUAN_OK, "legacy_finish_from_executing");
+    Expect(executing.state == TaskState::SUCCEEDED && executing.version == 6,
+        "legacy_finish_from_executing_state");
+}
+
+void TestTtlAndReconcile()
+{
+    TaskLedger ledger;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    TaskRecord record;
+    Expect(ledger.Create("T-TTL", "uid:1000", record, now + 1) == SHUYUAN_OK, "ttl_create_ok");
+    Expect(record.deadlineEpoch == now + 1, "ttl_deadline_recorded");
+
+    std::vector<TaskRecord> expired;
+    Expect(ledger.ExpireOverdue(now, expired) == 0, "ttl_not_yet_expired");
+    Expect(ledger.ExpireOverdue(now + 2, expired) == 1, "ttl_expired_count");
+    Expect(expired.size() == 1 && expired[0].state == TaskState::EXPIRED, "ttl_expired_state");
+    Expect(expired[0].evidence.errorCode == "TTL_EXPIRED", "ttl_expired_error_code");
+    Expect(ledger.ExpireOverdue(now + 3, expired) == 0, "ttl_terminal_not_reexpired");
+
+    TaskRecord deadlineRecord;
+    ledger.Create("T-TTL2", "uid:1000", deadlineRecord);
+    const uint64_t beforeDeadlineVersion = deadlineRecord.version;
+    Expect(ledger.SetDeadline("T-TTL2", now + 5, deadlineRecord) == SHUYUAN_OK,
+        "set_deadline_ok");
+    Expect(deadlineRecord.version == beforeDeadlineVersion + 1, "set_deadline_bumps_version");
+    TaskRecord stale;
+    Expect(ledger.Transition("T-TTL2", beforeDeadlineVersion, TaskState::ADMITTED,
+        TaskEvidence(), "stale", stale) == SHUYUAN_ERR_CONFLICT, "set_deadline_invalidates_cas");
+
+    TaskLedger unknownLedger;
+    TaskRecord unknown;
+    unknownLedger.Create("T-UNKNOWN", "uid:1000", unknown);
+    Move(unknownLedger, "T-UNKNOWN", TaskState::ADMITTED, TaskEvidence(), unknown);
+    TaskEvidence lost;
+    lost.reconcileDeadlineEpoch = now + 1;
+    Expect(unknownLedger.Transition("T-UNKNOWN", unknown.version, TaskState::UNKNOWN, lost,
+        "lost", unknown) == SHUYUAN_OK, "unknown_for_reconcile");
+    std::vector<TaskRecord> reconciled;
+    Expect(unknownLedger.ReconcileUnknown(now, reconciled) == 0, "reconcile_not_yet");
+    Expect(unknownLedger.ReconcileUnknown(now + 2, reconciled) == 1, "reconcile_timeout_count");
+    Expect(reconciled[0].state == TaskState::FAILED, "reconcile_timeout_state");
+    Expect(reconciled[0].evidence.errorCode == "RECONCILE_TIMEOUT",
+        "reconcile_timeout_error_code");
+
+    TaskLedger deadLedger;
+    TaskRecord dead;
+    deadLedger.Create("T-DEAD", "uid:1000", dead);
+    Move(deadLedger, "T-DEAD", TaskState::ADMITTED, TaskEvidence(), dead);
+    Move(deadLedger, "T-DEAD", TaskState::PLANNING, TaskEvidence(), dead);
+    Move(deadLedger, "T-DEAD", TaskState::EXECUTING, TaskEvidence(), dead);
+    TaskEvidence deadEvidence;
+    deadEvidence.errorCode = "DELIVERY_EXHAUSTED";
+    Expect(Move(deadLedger, "T-DEAD", TaskState::DEAD_LETTERED, deadEvidence, dead) ==
+        SHUYUAN_OK, "dead_letter_transition");
+    std::vector<TaskRecord> deadLetters;
+    Expect(deadLedger.ListDeadLetters(deadLetters) == 1, "dead_letter_list_count");
+    Expect(deadLetters[0].taskId == "T-DEAD", "dead_letter_list_task");
+}
+
+void TestWalPersistence()
+{
+    const std::string path = "/tmp/shuyuan_closure_wal_" + std::to_string(getpid()) + ".wal";
+    unlink(path.c_str());
+    {
+        TaskLedger ledger(path);
+        Expect(ledger.IsWalOpen(), "wal_open");
+        TaskRecord record;
+        Expect(ledger.Create("T-WAL", "uid:1000", record) == SHUYUAN_OK, "wal_create");
+        Expect(Move(ledger, "T-WAL", TaskState::ADMITTED, TaskEvidence(), record) == SHUYUAN_OK,
+            "wal_admitted");
+        Expect(Move(ledger, "T-WAL", TaskState::PLANNING, TaskEvidence(), record) == SHUYUAN_OK,
+            "wal_planning");
+        ledger.CloseWal();
+        Expect(!ledger.IsWalOpen(), "wal_closed");
+    }
+
+    {
+        TaskLedger ledger(path);
+        Expect(ledger.IsWalOpen(), "wal_reopen");
+        TaskRecord record;
+        Expect(ledger.Get("T-WAL", record) == SHUYUAN_OK, "wal_replay_get");
+        Expect(record.state == TaskState::PLANNING && record.version == 3,
+            "wal_replay_state_version");
+        Expect(record.owner == "uid:1000", "wal_replay_owner");
+
+        Expect(Move(ledger, "T-WAL", TaskState::EXECUTING, TaskEvidence(), record) == SHUYUAN_OK,
+            "wal_executing");
+        Expect(Move(ledger, "T-WAL", TaskState::VERIFYING, TaskEvidence(), record) == SHUYUAN_OK,
+            "wal_verifying");
+        Expect(Move(ledger, "T-WAL", TaskState::SUCCEEDED, SuccessEvidence(), record) ==
+            SHUYUAN_OK, "wal_succeeded");
+    }
+
+    {
+        TaskLedger ledger(path);
+        TaskRecord record;
+        Expect(ledger.Get("T-WAL", record) == SHUYUAN_OK, "wal_final_replay");
+        Expect(record.state == TaskState::SUCCEEDED && record.version == 6,
+            "wal_final_state_version");
+        Expect(record.evidence.resultDigest == "sha256:result-ok", "wal_final_evidence");
+    }
+    unlink(path.c_str());
 }
 
 } // namespace
@@ -300,6 +412,8 @@ int main()
     TestUnknownAndCancelEvidence();
     TestGetAndReset();
     TestAttachAndLegacyFinish();
+    TestTtlAndReconcile();
+    TestWalPersistence();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

@@ -9,12 +9,29 @@
 #include "hilog/log.h"
 #include "ipc_skeleton.h"
 
+#include <chrono>
+#include <ctime>
+#include <string>
+#include <vector>
+
 namespace OHOS {
 using HiviewDFX::HiLog;
 namespace Shuyuan {
 
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001804, "ShuyuanLingzhong"};
+
+// P0 默认 TTL：任务从挂接起最多存活 5 分钟，到期由扫描线程收口到 EXPIRED。
+// 后续可从配置中心/参数系统读取，不在任务路径上硬编码业务时限。
+constexpr int64_t DEFAULT_TASK_TTL_SECONDS = 300;
+constexpr int64_t TTL_SWEEP_INTERVAL_MS = 500;
+constexpr const char* CLOSURE_WAL_PATHS[] = {
+    // /data 根由 system(1000) 拥有，服务可直接创建自己的子目录；
+    // /data/service/el1/public 是 root 0711，system 无法在此新建目录。
+    "/data/shuyuan/closure.wal",
+    "/data/service/el1/public/shuyuan/lingzhong/closure.wal",
+    "/data/local/tmp/shuyuan_closure.wal",
+};
 
 // 向灵台查任务属主。灵台不可达或任务不存在时返回错误，调用方据此拒绝，
 // 采用 fail-closed：查不到归属不等于“无主可动”。
@@ -65,28 +82,101 @@ LingzhongService::LingzhongService(int32_t saId, bool runOnCreate)
 {
 }
 
+LingzhongService::~LingzhongService()
+{
+    StopTtlScanner();
+    taskLedger_.CloseWal();
+}
+
 void LingzhongService::OnStart()
 {
     HiLog::Info(LABEL, "LingzhongService::OnStart enter.");
+    std::string openedWal;
+    for (const char* path : CLOSURE_WAL_PATHS) {
+        if (taskLedger_.OpenWal(path) == SHUYUAN_OK) {
+            openedWal = path;
+            break;
+        }
+        HiLog::Error(LABEL, "Open closure WAL failed: %{public}s.", path);
+    }
+    if (openedWal.empty()) {
+        HiLog::Error(LABEL, "No closure WAL available; running memory-only (degraded).");
+    } else {
+        HiLog::Info(LABEL, "Closure WAL opened: %{public}s, replayed tasks=%{public}zu.",
+            openedWal.c_str(), taskLedger_.Size());
+    }
+
     bool ret = Publish(this);
     if (!ret) {
         HiLog::Error(LABEL, "LingzhongService Publish to samgr failed.");
+        taskLedger_.CloseWal();
         return;
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = true;
     }
+    StartTtlScanner();
     HiLog::Info(LABEL, "LingzhongService published as SA %{public}d.", LINGZHONG_SA_ID);
 }
 
 void LingzhongService::OnStop()
 {
     HiLog::Info(LABEL, "LingzhongService::OnStop enter.");
+    StopTtlScanner();
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = false;
-        taskLedger_.Reset();
+    }
+    // 不 Reset：WAL 是任务生命周期的持久记录，服务重启后由 OpenWal 重放。
+    taskLedger_.CloseWal();
+}
+
+void LingzhongService::StartTtlScanner()
+{
+    if (ttlThread_.joinable()) {
+        return;
+    }
+    ttlStop_.store(false);
+    ttlThread_ = std::thread([this]() { TtlLoop(); });
+}
+
+void LingzhongService::StopTtlScanner()
+{
+    ttlStop_.store(true);
+    if (ttlThread_.joinable()) {
+        ttlThread_.join();
+    }
+}
+
+void LingzhongService::TtlLoop()
+{
+    while (!ttlStop_.load()) {
+        for (int i = 0; i < 5 && !ttlStop_.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(TTL_SWEEP_INTERVAL_MS / 5));
+        }
+        if (ttlStop_.load()) {
+            break;
+        }
+
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        std::vector<Closure::TaskRecord> expired;
+        std::vector<Closure::TaskRecord> reconciled;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            taskLedger_.ExpireOverdue(now, expired);
+            taskLedger_.ReconcileUnknown(now, reconciled);
+        }
+        for (const auto& record : expired) {
+            HiLog::Info(LABEL, "TTL expired task=%{public}s version=%{public}s.",
+                record.taskId.c_str(), std::to_string(record.version).c_str());
+            (void)NotifyLingtaiStatus(record.taskId, "expired");
+        }
+        for (const auto& record : reconciled) {
+            HiLog::Error(LABEL, "UNKNOWN reconcile timeout task=%{public}s version=%{public}s.",
+                record.taskId.c_str(), std::to_string(record.version).c_str());
+            (void)NotifyLingtaiStatus(record.taskId, "failed");
+        }
     }
 }
 
@@ -100,11 +190,14 @@ int32_t LingzhongService::AttachTask(const std::string& taskId)
         return check;
     }
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int64_t deadlineEpoch =
+        static_cast<int64_t>(std::time(nullptr)) + DEFAULT_TASK_TTL_SECONDS;
     Closure::TaskRecord record;
     int32_t ret = SHUYUAN_OK;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        ret = taskLedger_.Attach(taskId, "uid:" + std::to_string(callerUid), record);
+        ret = taskLedger_.Attach(taskId, "uid:" + std::to_string(callerUid), record,
+            deadlineEpoch);
     }
     if (ret != SHUYUAN_OK) {
         HiLog::Error(LABEL, "AttachTask task=%{public}s ledger ret=%{public}d.",
@@ -232,6 +325,32 @@ int32_t LingzhongService::GetTaskVersion(const std::string& taskId, int64_t& ver
         return ret;
     }
     version = static_cast<int64_t>(record.version);
+    return SHUYUAN_OK;
+}
+
+int32_t LingzhongService::SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch)
+{
+    if (taskId.empty() || deadlineEpoch < 0) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "SetTaskDeadline");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    Closure::TaskRecord record;
+    int32_t ret = SHUYUAN_OK;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ret = taskLedger_.SetDeadline(taskId, deadlineEpoch, record);
+    }
+    if (ret != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "SetTaskDeadline task=%{public}s deadline=%{public}s ret=%{public}d.",
+            taskId.c_str(), std::to_string(deadlineEpoch).c_str(), ret);
+        return ret;
+    }
+    HiLog::Info(LABEL, "SetTaskDeadline task=%{public}s deadline=%{public}s version=%{public}s.",
+        taskId.c_str(), std::to_string(deadlineEpoch).c_str(),
+        std::to_string(record.version).c_str());
     return SHUYUAN_OK;
 }
 

@@ -8,8 +8,10 @@
 #include "lingzhong_service_stub.h"
 #include "shuyuan_task_closure.h"
 #include "system_ability.h"
+#include <atomic>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace OHOS {
 namespace Shuyuan {
@@ -24,7 +26,7 @@ class LingzhongService : public SystemAbility, public LingzhongServiceStub {
 
 public:
     explicit LingzhongService(int32_t saId, bool runOnCreate);
-    ~LingzhongService() override = default;
+    ~LingzhongService() override;
 
     void OnStart() override;
     void OnStop() override;
@@ -39,15 +41,21 @@ public:
         const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
         std::string& finalState) override;
     int32_t GetTaskVersion(const std::string& taskId, int64_t& version) override;
+    int32_t SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch) override;
     int32_t IsReady(bool& ready) override;
 
 private:
     int32_t NotifyLingtaiStatus(const std::string& taskId, const std::string& state);
     static std::string LegacyStateName(Closure::TaskState state);
+    void StartTtlScanner();
+    void StopTtlScanner();
+    void TtlLoop();
 
     std::mutex mutex_;
     Closure::TaskLedger taskLedger_;
     bool ready_ = false;
+    std::atomic<bool> ttlStop_{false};
+    std::thread ttlThread_;
 };
 
 } // namespace Shuyuan

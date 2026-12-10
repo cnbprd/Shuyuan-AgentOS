@@ -43,6 +43,9 @@ public:
 
     int32_t GetTaskVersion(const std::string& taskId, int64_t& version);
 
+    /** 设置 epoch 秒截止时间；0 取消 TTL。服务侧会递增 version。 */
+    int32_t SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch);
+
 private:
     sptr<IRemoteObject> remote_;
 };

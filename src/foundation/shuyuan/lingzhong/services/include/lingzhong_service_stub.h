@@ -24,6 +24,7 @@ public:
         const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
         std::string& finalState) = 0;
     virtual int32_t GetTaskVersion(const std::string& taskId, int64_t& version) = 0;
+    virtual int32_t SetTaskDeadline(const std::string& taskId, int64_t deadlineEpoch) = 0;
 };
 
 } // namespace Shuyuan

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace OHOS {
 namespace Shuyuan {
@@ -64,26 +65,42 @@ struct TaskRecord {
     TaskEvidence evidence;
     std::string reason;
     int64_t updatedAtEpoch = 0;
+    // 0 表示未设置 TTL；非 0 时由 ExpireOverdue 扫描并收口到 EXPIRED。
+    int64_t deadlineEpoch = 0;
 };
 
 /**
- * 内存态任务账本。
+ * 任务账本：内存状态 + 追加式 WAL。
  *
  * 并发：所有方法内部加锁，可被多个 IPC 线程调用。
- * 持久化：没有。进程退出即丢失；这是 P0 的明确边界，不是生产实现。
+ * 持久化：每次成功变更先追加一条带 FNV-1a 校验的记录并 fsync；写失败回滚内存。
+ * 重启时重放 WAL，同一 taskId 以最后一条有效记录为准。
+ * 边界：WAL 是单文件、无快照/压缩；损坏的中间记录会让 OpenWal 返回 IO 错误。
  */
 class TaskLedger {
 public:
-    TaskLedger() = default;
+    explicit TaskLedger(const std::string& walPath = "");
+    ~TaskLedger();
+
+    TaskLedger(const TaskLedger&) = delete;
+    TaskLedger& operator=(const TaskLedger&) = delete;
+
+    /** 打开并重放 WAL；重复调用会先关闭旧文件。空路径表示纯内存模式。 */
+    int32_t OpenWal(const std::string& walPath);
+    void CloseWal();
+    bool IsWalOpen() const;
+    std::string WalPath() const;
 
     /** 创建任务；重复创建是幂等成功，返回已有记录。 */
-    int32_t Create(const std::string& taskId, const std::string& owner, TaskRecord& out);
+    int32_t Create(const std::string& taskId, const std::string& owner, TaskRecord& out,
+        int64_t deadlineEpoch = 0);
 
     /**
      * 旧 AttachTask 的兼容入口：创建并转入 ADMITTED；重复挂接幂等。
      * 已终态任务不做状态变更，直接返回原记录。
      */
-    int32_t Attach(const std::string& taskId, const std::string& owner, TaskRecord& out);
+    int32_t Attach(const std::string& taskId, const std::string& owner, TaskRecord& out,
+        int64_t deadlineEpoch = 0);
 
     /**
      * 旧 FinishTask 的兼容入口：从 CREATED/ADMITTED/PLANNING/EXECUTING/VERIFYING
@@ -105,14 +122,42 @@ public:
 
     int32_t Get(const std::string& taskId, TaskRecord& out) const;
     size_t Size() const;
+    /** 清空内存并截断 WAL；仅用于测试/显式重置。 */
     void Reset();
+
+    /**
+     * 设置任务 TTL 截止时间（epoch 秒），version 递增以让旧 CAS 失效。
+     * deadlineEpoch<=0 表示取消 TTL。
+     */
+    int32_t SetDeadline(const std::string& taskId, int64_t deadlineEpoch, TaskRecord& out);
+
+    /**
+     * 扫描并收口过期任务：非终态且 deadline<=now 的任务转 EXPIRED，
+     * errorCode=TTL_EXPIRED。返回成功收口数量，expired 返回这些记录。
+     */
+    size_t ExpireOverdue(int64_t nowEpoch, std::vector<TaskRecord>& expired);
+
+    /**
+     * UNKNOWN 对账：reconcileDeadline<=now 的 UNKNOWN 任务转 FAILED，
+     * errorCode=RECONCILE_TIMEOUT。返回成功对账数量。
+     */
+    size_t ReconcileUnknown(int64_t nowEpoch, std::vector<TaskRecord>& reconciled);
+
+    /** 列出所有 DEAD_LETTERED 任务，供死信消费/人工复核。 */
+    size_t ListDeadLetters(std::vector<TaskRecord>& out) const;
 
 private:
     int32_t TransitionLocked(TaskRecord& record, TaskState to, const TaskEvidence& evidence,
         const std::string& reason);
+    int32_t CommitLocked(TaskRecord& record, const TaskRecord& before);
+    int32_t AppendLocked(const TaskRecord& record);
+    int32_t LoadLocked();
+    int32_t TruncateLocked();
 
     mutable std::mutex mutex_;
     std::unordered_map<std::string, TaskRecord> records_;
+    std::string walPath_;
+    int walFd_ = -1;
 };
 
 } // namespace Closure

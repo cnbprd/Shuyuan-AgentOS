@@ -6,6 +6,10 @@
 #include "hilog/log.h"
 #include "ipc_skeleton.h"
 
+#include <chrono>
+#include <ctime>
+#include <unistd.h>
+
 namespace OHOS {
 using HiviewDFX::HiLog;
 namespace Shuyuan {
@@ -85,7 +89,13 @@ int32_t LingtaiService::SubmitIntent(const std::string& intent, const std::strin
     }
     std::lock_guard<std::mutex> lock(mutex_);
     taskSeq_++;
-    taskId = "T-" + std::to_string(2000 + taskSeq_);
+    // taskId 必须跨服务重启唯一：WAL/审计会保留旧任务，纯自增序号重启归零
+    // 会与旧 taskId 相撞，被令终误判为幂等重放。时间戳 + pid + 序号共同构成 ID。
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    const int64_t stamp = static_cast<int64_t>(
+        std::chrono::duration_cast<std::chrono::microseconds>(now).count());
+    taskId = "T-" + std::to_string(stamp) + "-" + std::to_string(getpid()) + "-" +
+        std::to_string(taskSeq_);
     // 第一版仅登记为 pending；编排下发由后续接入的和鸣与外部运行时完成。
     // 归属取 IPC 真实 UID，不接受调用方自报身份。
     const int32_t callerUid = IPCSkeleton::GetCallingUid();

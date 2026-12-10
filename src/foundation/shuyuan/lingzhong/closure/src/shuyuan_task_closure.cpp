@@ -4,11 +4,265 @@
  */
 #include "shuyuan_task_closure.h"
 
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
 
 namespace OHOS {
 namespace Shuyuan {
 namespace Closure {
+
+namespace {
+
+constexpr const char* WAL_MAGIC = "SHUY1";
+constexpr size_t WAL_FIELD_COUNT = 15;
+
+uint64_t Fnv1a(const std::string& data)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (unsigned char c : data) {
+        hash ^= static_cast<uint64_t>(c);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+std::string HexEncode(const std::string& input)
+{
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    out.reserve(input.size() * 2);
+    for (unsigned char c : input) {
+        out.push_back(digits[c >> 4]);
+        out.push_back(digits[c & 0x0F]);
+    }
+    return out;
+}
+
+bool HexDecode(const std::string& input, std::string& output)
+{
+    if (input.size() % 2 != 0) {
+        return false;
+    }
+    output.clear();
+    output.reserve(input.size() / 2);
+    auto value = [](char c) -> int {
+        if (c >= '0' && c <= '9') {
+            return c - '0';
+        }
+        if (c >= 'a' && c <= 'f') {
+            return c - 'a' + 10;
+        }
+        if (c >= 'A' && c <= 'F') {
+            return c - 'A' + 10;
+        }
+        return -1;
+    };
+    for (size_t i = 0; i < input.size(); i += 2) {
+        const int high = value(input[i]);
+        const int low = value(input[i + 1]);
+        if (high < 0 || low < 0) {
+            return false;
+        }
+        output.push_back(static_cast<char>((high << 4) | low));
+    }
+    return true;
+}
+
+std::vector<std::string> Split(const std::string& input, char delimiter)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        const size_t pos = input.find(delimiter, start);
+        if (pos == std::string::npos) {
+            parts.push_back(input.substr(start));
+            return parts;
+        }
+        parts.push_back(input.substr(start, pos - start));
+        start = pos + 1;
+    }
+}
+
+bool ParseInt64(const std::string& text, int64_t& value)
+{
+    if (text.empty()) {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const long long parsed = std::strtoll(text.c_str(), &end, 10);
+    if (errno != 0 || end == nullptr || *end != '\0') {
+        return false;
+    }
+    value = static_cast<int64_t>(parsed);
+    return true;
+}
+
+bool ParseUint64(const std::string& text, uint64_t& value)
+{
+    if (text.empty() || text[0] == '-') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
+    if (errno != 0 || end == nullptr || *end != '\0') {
+        return false;
+    }
+    value = static_cast<uint64_t>(parsed);
+    return true;
+}
+
+bool ParseHexUint64(const std::string& text, uint64_t& value)
+{
+    if (text.empty()) {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const unsigned long long parsed = std::strtoull(text.c_str(), &end, 16);
+    if (errno != 0 || end == nullptr || *end != '\0') {
+        return false;
+    }
+    value = static_cast<uint64_t>(parsed);
+    return true;
+}
+
+std::string SerializePayload(const TaskRecord& record)
+{
+    std::string payload = WAL_MAGIC;
+    payload += '\t';
+    payload += HexEncode(record.taskId);
+    payload += '\t';
+    payload += HexEncode(record.owner);
+    payload += '\t';
+    payload += std::to_string(static_cast<int32_t>(record.state));
+    payload += '\t';
+    payload += std::to_string(record.version);
+    payload += '\t';
+    payload += std::to_string(record.updatedAtEpoch);
+    payload += '\t';
+    payload += std::to_string(record.deadlineEpoch);
+    payload += '\t';
+    payload += HexEncode(record.evidence.resultDigest);
+    payload += '\t';
+    payload += HexEncode(record.evidence.resultSummary);
+    payload += '\t';
+    payload += record.evidence.hasResult ? "1" : "0";
+    payload += '\t';
+    payload += HexEncode(record.evidence.errorCode);
+    payload += '\t';
+    payload += HexEncode(record.evidence.resourceReceipt);
+    payload += '\t';
+    payload += std::to_string(record.evidence.auditSeq);
+    payload += '\t';
+    payload += std::to_string(record.evidence.reconcileDeadlineEpoch);
+    payload += '\t';
+    payload += HexEncode(record.reason);
+    return payload;
+}
+
+bool ParsePayload(const std::string& payload, TaskRecord& record)
+{
+    const std::vector<std::string> fields = Split(payload, '\t');
+    if (fields.size() != WAL_FIELD_COUNT || fields[0] != WAL_MAGIC) {
+        return false;
+    }
+    int64_t state = 0;
+    uint64_t version = 0;
+    uint64_t auditSeq = 0;
+    int64_t updatedAt = 0;
+    int64_t deadline = 0;
+    int64_t reconcileDeadline = 0;
+    if (!ParseInt64(fields[3], state) || !ParseUint64(fields[4], version) ||
+        !ParseInt64(fields[5], updatedAt) || !ParseInt64(fields[6], deadline) ||
+        !ParseUint64(fields[12], auditSeq) || !ParseInt64(fields[13], reconcileDeadline)) {
+        return false;
+    }
+    if (state < static_cast<int64_t>(TaskState::CREATED) ||
+        state > static_cast<int64_t>(TaskState::UNKNOWN) || version == 0) {
+        return false;
+    }
+    record.state = static_cast<TaskState>(state);
+    record.version = version;
+    record.updatedAtEpoch = updatedAt;
+    record.deadlineEpoch = deadline;
+    record.evidence.hasResult = fields[9] == "1";
+    record.evidence.auditSeq = auditSeq;
+    record.evidence.reconcileDeadlineEpoch = reconcileDeadline;
+    return HexDecode(fields[1], record.taskId) &&
+        HexDecode(fields[2], record.owner) &&
+        HexDecode(fields[7], record.evidence.resultDigest) &&
+        HexDecode(fields[8], record.evidence.resultSummary) &&
+        HexDecode(fields[10], record.evidence.errorCode) &&
+        HexDecode(fields[11], record.evidence.resourceReceipt) &&
+        HexDecode(fields[14], record.reason);
+}
+
+int32_t EnsureParentDirs(const std::string& path)
+{
+    const size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) {
+        return SHUYUAN_OK;
+    }
+    const std::string dir = path.substr(0, slash);
+    if (dir.empty()) {
+        return SHUYUAN_OK;
+    }
+    std::string current;
+    size_t pos = 0;
+    while (pos <= dir.size()) {
+        const size_t next = dir.find('/', pos);
+        const std::string part = dir.substr(pos, next == std::string::npos ? std::string::npos :
+            next - pos);
+        if (!part.empty()) {
+            current += "/";
+            current += part;
+            if (mkdir(current.c_str(), 0755) != 0 && errno != EEXIST) {
+                return SHUYUAN_ERR_IO;
+            }
+        }
+        if (next == std::string::npos) {
+            break;
+        }
+        pos = next + 1;
+    }
+    return SHUYUAN_OK;
+}
+
+bool WriteAll(int fd, const std::string& data)
+{
+    size_t written = 0;
+    while (written < data.size()) {
+        const ssize_t n = write(fd, data.data() + written, data.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        if (n == 0) {
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+} // namespace
 
 const char* ToString(TaskState state)
 {
@@ -97,7 +351,161 @@ bool TaskEvidence::Matches(const TaskEvidence& other) const
         reconcileDeadlineEpoch == other.reconcileDeadlineEpoch;
 }
 
-int32_t TaskLedger::Create(const std::string& taskId, const std::string& owner, TaskRecord& out)
+TaskLedger::TaskLedger(const std::string& walPath)
+{
+    if (!walPath.empty()) {
+        (void)OpenWal(walPath);
+    }
+}
+
+TaskLedger::~TaskLedger()
+{
+    CloseWal();
+}
+
+int32_t TaskLedger::OpenWal(const std::string& walPath)
+{
+    CloseWal();
+    if (walPath.empty()) {
+        return SHUYUAN_OK;
+    }
+    if (EnsureParentDirs(walPath) != SHUYUAN_OK) {
+        return SHUYUAN_ERR_IO;
+    }
+    const int fd = open(walPath.c_str(), O_CREAT | O_RDWR | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    walFd_ = fd;
+    walPath_ = walPath;
+    const int32_t ret = LoadLocked();
+    if (ret != SHUYUAN_OK) {
+        close(walFd_);
+        walFd_ = -1;
+        walPath_.clear();
+        records_.clear();
+        return ret;
+    }
+    return SHUYUAN_OK;
+}
+
+void TaskLedger::CloseWal()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (walFd_ >= 0) {
+        close(walFd_);
+        walFd_ = -1;
+    }
+}
+
+bool TaskLedger::IsWalOpen() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return walFd_ >= 0;
+}
+
+std::string TaskLedger::WalPath() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return walPath_;
+}
+
+int32_t TaskLedger::LoadLocked()
+{
+    if (lseek(walFd_, 0, SEEK_SET) < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    std::string content;
+    char buffer[4096];
+    while (true) {
+        const ssize_t n = read(walFd_, buffer, sizeof(buffer));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return SHUYUAN_ERR_IO;
+        }
+        if (n == 0) {
+            break;
+        }
+        content.append(buffer, static_cast<size_t>(n));
+    }
+
+    std::unordered_map<std::string, TaskRecord> loaded;
+    size_t start = 0;
+    while (true) {
+        const size_t newline = content.find('\n', start);
+        if (newline == std::string::npos) {
+            // 崩溃留下的半行：忽略；下一条完整记录仍然有效。
+            break;
+        }
+        const std::string line = content.substr(start, newline - start);
+        start = newline + 1;
+        if (line.empty()) {
+            continue;
+        }
+        const size_t split = line.find_last_of('\t');
+        if (split == std::string::npos) {
+            return SHUYUAN_ERR_IO;
+        }
+        const std::string payload = line.substr(0, split);
+        const std::string checksumText = line.substr(split + 1);
+        uint64_t checksum = 0;
+        if (!ParseHexUint64(checksumText, checksum) || checksum != Fnv1a(payload)) {
+            return SHUYUAN_ERR_IO;
+        }
+        TaskRecord record;
+        if (!ParsePayload(payload, record)) {
+            return SHUYUAN_ERR_IO;
+        }
+        loaded[record.taskId] = record;
+    }
+    records_.swap(loaded);
+    return SHUYUAN_OK;
+}
+
+int32_t TaskLedger::AppendLocked(const TaskRecord& record)
+{
+    if (walFd_ < 0) {
+        return SHUYUAN_OK;
+    }
+    const std::string payload = SerializePayload(record);
+    std::string line = payload;
+    line += '\t';
+    char checksum[17] = {0};
+    std::snprintf(checksum, sizeof(checksum), "%016llx",
+        static_cast<unsigned long long>(Fnv1a(payload)));
+    line += checksum;
+    line += '\n';
+    if (!WriteAll(walFd_, line) || fsync(walFd_) != 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    return SHUYUAN_OK;
+}
+
+int32_t TaskLedger::CommitLocked(TaskRecord& record, const TaskRecord& before)
+{
+    const int32_t ret = AppendLocked(record);
+    if (ret != SHUYUAN_OK) {
+        record = before;
+    }
+    return ret;
+}
+
+int32_t TaskLedger::TruncateLocked()
+{
+    if (walFd_ < 0) {
+        return SHUYUAN_OK;
+    }
+    if (ftruncate(walFd_, 0) != 0 || lseek(walFd_, 0, SEEK_SET) < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    return SHUYUAN_OK;
+}
+
+int32_t TaskLedger::Create(const std::string& taskId, const std::string& owner, TaskRecord& out,
+    int64_t deadlineEpoch)
 {
     if (taskId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
@@ -118,18 +526,25 @@ int32_t TaskLedger::Create(const std::string& taskId, const std::string& owner, 
     record.state = TaskState::CREATED;
     record.version = 1;
     record.updatedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+    record.deadlineEpoch = deadlineEpoch;
+    const int32_t ret = AppendLocked(record);
+    if (ret != SHUYUAN_OK) {
+        return ret;
+    }
     records_.emplace(taskId, record);
     out = record;
     return SHUYUAN_OK;
 }
 
-int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, TaskRecord& out)
+int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, TaskRecord& out,
+    int64_t deadlineEpoch)
 {
     if (taskId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = records_.find(taskId);
+    bool created = false;
     if (it == records_.end()) {
         TaskRecord record;
         record.taskId = taskId;
@@ -137,14 +552,32 @@ int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, 
         record.state = TaskState::CREATED;
         record.version = 1;
         record.updatedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+        record.deadlineEpoch = deadlineEpoch;
+        const int32_t appendRet = AppendLocked(record);
+        if (appendRet != SHUYUAN_OK) {
+            return appendRet;
+        }
         it = records_.emplace(taskId, record).first;
+        created = true;
     }
 
     TaskRecord& record = it->second;
     if (record.state == TaskState::CREATED) {
-        const int32_t ret = TransitionLocked(record, TaskState::ADMITTED, TaskEvidence(), "attached");
-        if (ret != SHUYUAN_OK) {
-            return ret;
+        const TaskRecord before = record;
+        const int32_t transitionRet = TransitionLocked(record, TaskState::ADMITTED, TaskEvidence(),
+            "attached");
+        if (transitionRet != SHUYUAN_OK) {
+            if (created) {
+                records_.erase(taskId);
+            }
+            return transitionRet;
+        }
+        const int32_t commitRet = CommitLocked(record, before);
+        if (commitRet != SHUYUAN_OK) {
+            if (created) {
+                records_.erase(taskId);
+            }
+            return commitRet;
         }
     }
     out = record;
@@ -178,11 +611,19 @@ int32_t TaskLedger::CompleteLegacy(const std::string& taskId, const std::string&
     if (IsTerminal(record.state)) {
         return SHUYUAN_ERR_CONFLICT;
     }
+    if (record.state == TaskState::AWAITING_APPROVAL || record.state == TaskState::UNKNOWN) {
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
     if (record.state == TaskState::CREATED) {
+        const TaskRecord before = record;
         const int32_t ret = TransitionLocked(record, TaskState::ADMITTED, TaskEvidence(),
             "legacy attach");
         if (ret != SHUYUAN_OK) {
             return ret;
+        }
+        const int32_t commitRet = CommitLocked(record, before);
+        if (commitRet != SHUYUAN_OK) {
+            return commitRet;
         }
     }
 
@@ -190,16 +631,22 @@ int32_t TaskLedger::CompleteLegacy(const std::string& taskId, const std::string&
         TaskState::PLANNING, TaskState::EXECUTING, TaskState::VERIFYING, TaskState::SUCCEEDED,
     };
     for (TaskState target : path) {
-        if (record.state == target) {
+        // 只向前补状态：从 EXECUTING 调旧 FinishTask 时不能倒回 PLANNING。
+        if (static_cast<int32_t>(target) <= static_cast<int32_t>(record.state)) {
             continue;
         }
         if (!IsTransitionAllowed(record.state, target)) {
             return SHUYUAN_ERR_STATE_INVALID;
         }
+        const TaskRecord before = record;
         const int32_t ret = TransitionLocked(record, target,
             target == TaskState::SUCCEEDED ? evidence : TaskEvidence(), "legacy finish");
         if (ret != SHUYUAN_OK) {
             return ret;
+        }
+        const int32_t commitRet = CommitLocked(record, before);
+        if (commitRet != SHUYUAN_OK) {
+            return commitRet;
         }
     }
 
@@ -270,11 +717,16 @@ int32_t TaskLedger::Transition(const std::string& taskId, uint64_t expectedVersi
         return SHUYUAN_ERR_CONFLICT;
     }
 
+    const TaskRecord before = record;
     const int32_t ret = TransitionLocked(record, to, evidence, reason);
-    if (ret == SHUYUAN_OK) {
+    if (ret != SHUYUAN_OK) {
+        return ret;
+    }
+    const int32_t commitRet = CommitLocked(record, before);
+    if (commitRet == SHUYUAN_OK) {
         out = record;
     }
-    return ret;
+    return commitRet;
 }
 
 int32_t TaskLedger::Get(const std::string& taskId, TaskRecord& out) const
@@ -301,6 +753,96 @@ void TaskLedger::Reset()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     records_.clear();
+    (void)TruncateLocked();
+}
+
+int32_t TaskLedger::SetDeadline(const std::string& taskId, int64_t deadlineEpoch,
+    TaskRecord& out)
+{
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = records_.find(taskId);
+    if (it == records_.end()) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    TaskRecord& record = it->second;
+    if (IsTerminal(record.state)) {
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    const TaskRecord before = record;
+    record.deadlineEpoch = deadlineEpoch > 0 ? deadlineEpoch : 0;
+    record.version++;
+    record.updatedAtEpoch = static_cast<int64_t>(std::time(nullptr));
+    const int32_t ret = CommitLocked(record, before);
+    if (ret == SHUYUAN_OK) {
+        out = record;
+    }
+    return ret;
+}
+
+size_t TaskLedger::ExpireOverdue(int64_t nowEpoch, std::vector<TaskRecord>& expired)
+{
+    expired.clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& entry : records_) {
+        TaskRecord& record = entry.second;
+        if (IsTerminal(record.state) || record.deadlineEpoch <= 0 ||
+            nowEpoch < record.deadlineEpoch) {
+            continue;
+        }
+        TaskEvidence evidence;
+        evidence.errorCode = "TTL_EXPIRED";
+        evidence.auditSeq = static_cast<uint64_t>(nowEpoch);
+        const TaskRecord before = record;
+        if (TransitionLocked(record, TaskState::EXPIRED, evidence, "ttl expired") != SHUYUAN_OK) {
+            continue;
+        }
+        if (CommitLocked(record, before) != SHUYUAN_OK) {
+            continue;
+        }
+        expired.push_back(record);
+    }
+    return expired.size();
+}
+
+size_t TaskLedger::ReconcileUnknown(int64_t nowEpoch, std::vector<TaskRecord>& reconciled)
+{
+    reconciled.clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& entry : records_) {
+        TaskRecord& record = entry.second;
+        if (record.state != TaskState::UNKNOWN || record.evidence.reconcileDeadlineEpoch <= 0 ||
+            nowEpoch < record.evidence.reconcileDeadlineEpoch) {
+            continue;
+        }
+        TaskEvidence evidence;
+        evidence.errorCode = "RECONCILE_TIMEOUT";
+        evidence.auditSeq = static_cast<uint64_t>(nowEpoch);
+        const TaskRecord before = record;
+        if (TransitionLocked(record, TaskState::FAILED, evidence, "reconcile timeout") !=
+            SHUYUAN_OK) {
+            continue;
+        }
+        if (CommitLocked(record, before) != SHUYUAN_OK) {
+            continue;
+        }
+        reconciled.push_back(record);
+    }
+    return reconciled.size();
+}
+
+size_t TaskLedger::ListDeadLetters(std::vector<TaskRecord>& out) const
+{
+    out.clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : records_) {
+        if (entry.second.state == TaskState::DEAD_LETTERED) {
+            out.push_back(entry.second);
+        }
+    }
+    return out.size();
 }
 
 } // namespace Closure

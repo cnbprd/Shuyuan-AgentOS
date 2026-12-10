@@ -82,6 +82,13 @@ int32_t LingzhongServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data
             }
             return SHUYUAN_OK;
         }
+        case SET_TASK_DEADLINE: {
+            std::string taskId = data.ReadString();
+            int64_t deadlineEpoch = data.ReadInt64();
+            int32_t err = SetTaskDeadline(taskId, deadlineEpoch);
+            reply.WriteInt32(err);
+            return SHUYUAN_OK;
+        }
         case IS_READY: {
             bool ready = false;
             int32_t err = IsReady(ready);
