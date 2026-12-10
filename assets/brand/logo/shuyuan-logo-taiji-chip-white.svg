@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="枢元 OS 太极芯片标志（白色线框）">
+  <g fill="none" stroke="#F5F7F2" stroke-width="56" stroke-linecap="butt" stroke-linejoin="round">
+    <circle cx="512" cy="512" r="320"/>
+    <path d="M512 192 A160 160 0 0 1 512 512 A160 160 0 0 0 512 832"/>
+  </g>
+  <g fill="none" stroke="#F5F7F2" stroke-width="36" stroke-linecap="butt">
+    <path d="M512 192 V104 M512 832 V920 M192 512 H104 M832 512 H920"/>
+  </g>
+  <g fill="#F5F7F2">
+    <circle cx="512" cy="512" r="28"/>
+    <rect x="490" y="52" width="44" height="44"/>
+    <rect x="490" y="928" width="44" height="44"/>
+    <rect x="52" y="490" width="44" height="44"/>
+    <rect x="928" y="490" width="44" height="44"/>
+    <path d="M512 318 L546 352 L512 386 L478 352 Z"/>
+    <path d="M512 638 L546 672 L512 706 L478 672 Z"/>
+  </g>
+</svg>
