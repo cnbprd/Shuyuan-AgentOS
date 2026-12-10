@@ -303,7 +303,7 @@ bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--nati
 
 **验证方式**：不需要全量构建，只重建镜像即可——`--build-target build/ohos/images:system_image --build-target build/ohos/images:vendor_image`，1090 步。重建后抽样：`/system/bin/sa_main → samain_exec`、`/system/bin/init → init_exec`、`/etc/fstab.qemu.loongarch64.linux → vendor_etc_file`，全部由构建产出，**不再需要 relabel 脚本**。
 
-**防回退门禁**：`scripts/loongarch/check-image-selinux.sh /root/oh [OUT_DIR]` 只读检查两份配置的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里的 `init_exec`/`samain_exec`/`vendor_etc_file`。vendor 的 fstab 不固定叫 `/etc/fstab`：QEMU 实际是 `/etc/fstab.qemu.loongarch64.linux`，3A6000 可能是 `/etc/fstab.ls3a5000`，脚本会按实际文件名逐个验。2026-12-10 对 `/root/oh/out/qemu-loongarch64-linux` 实跑结果：配置 3 项、`/system/bin/init`、`/system/bin/sa_main`、`/etc/fstab.qemu.loongarch64.linux` 全部 PASS。如果这份门禁报 FAIL，先修配置，不要用事后 `relabel` 掩盖构建缺口。
+**防回退门禁**：`scripts/loongarch/check-image-selinux.sh /root/oh [OUT_DIR]` 只读检查两份配置的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里的 `init_exec`/`samain_exec`/`vendor_etc_file`。vendor 的 fstab 不固定叫 `/etc/fstab`：QEMU 实际是 `/etc/fstab.qemu.loongarch64.linux`，3A6000 实际是 `/etc/fstab.ls3a5000`，脚本会先查这两个硬件专用名，找不到再扫 `/etc/fstab*`。2026-12-10 实跑两套镜像均 PASS：`out/qemu-loongarch64-linux` 的 `init_exec`、`samain_exec`、`/etc/fstab.qemu.loongarch64.linux`，以及 `out/ls3a5000` 的 `init_exec`、`samain_exec`、`/etc/fstab.ls3a5000` 全部带预期标签。如果这份门禁报 FAIL，先修配置，不要用事后 `relabel` 掩盖构建缺口。
 
 **enforcing 也走通了构建路径**：同一命令加 `--gn-args selinux_adapter_enforce=true`，镜像内 `/system/etc/selinux/config` 即为 `SELINUX=enforcing`；起机后策略加载、五个 SA 注册（`insert SA:9901`–`9905`）、`shuyuan_status_native` 与 `shuyuan_demo_native` 均 `exit code : 0`。证据 `/root/oh/out/loong-smoke.gCqznQ/qemu.log`。
 
