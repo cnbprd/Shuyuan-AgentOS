@@ -1,0 +1,286 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" role="img" aria-label="枢元 OS 屏幕导航地图">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#080B10"/>
+      <stop offset="0.55" stop-color="#0D1319"/>
+      <stop offset="1" stop-color="#111820"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141C24" stop-opacity="0.96"/>
+      <stop offset="1" stop-color="#0F151C" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="goldline" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#C9A86A" stop-opacity="0"/>
+      <stop offset="0.2" stop-color="#C9A86A" stop-opacity="0.9"/>
+      <stop offset="0.8" stop-color="#C9A86A" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#C9A86A" stop-opacity="0"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#C9A86A"/>
+    </marker>
+    <marker id="arrowj" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6FAF9A"/>
+    </marker>
+    <style>
+      .display { font-family: "SimSun", "Noto Serif CJK SC", "Source Han Serif SC", serif; }
+      .ui { font-family: "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif; }
+      .mono { font-family: "Cascadia Mono", "Consolas", monospace; }
+      .title { fill: #F2EBDD; font-size: 34px; font-weight: 600; letter-spacing: 2px; }
+      .subtitle { fill: #9AA7AE; font-size: 15px; }
+      .meta { fill: #7F8D95; font-size: 12px; }
+      .h1 { fill: #F2EBDD; font-size: 27px; font-weight: 600; letter-spacing: 1px; }
+      .h2 { fill: #E9E1D1; font-size: 20px; font-weight: 600; }
+      .h3 { fill: #E9E1D1; font-size: 16px; font-weight: 600; }
+      .body { fill: #C9D2D7; font-size: 13px; }
+      .muted { fill: #8D9BA3; font-size: 12px; }
+      .tiny { fill: #718089; font-size: 10.5px; letter-spacing: 0.4px; }
+      .gold { fill: #C9A86A; }
+      .jade { fill: #7BC0AA; }
+      .red { fill: #D46A5F; }
+      .center { text-anchor: middle; }
+      .end { text-anchor: end; }
+      .panel { fill: url(#panel); stroke: #3C4B56; stroke-width: 1.2; }
+      .hair { fill: none; stroke: #2C3942; stroke-width: 1; }
+      .rail { fill: none; stroke: #C9A86A; stroke-width: 1.4; stroke-dasharray: 7 7; opacity: 0.62; }
+      .railj { fill: none; stroke: #6FAF9A; stroke-width: 1.2; stroke-dasharray: 5 6; opacity: 0.75; }
+      .redline { fill: none; stroke: #C8554A; stroke-width: 1.4; opacity: 0.9; }
+      .chip { fill: #17212A; stroke: #3A4A55; stroke-width: 1; }
+      .chipg { fill: #13201F; stroke: #4E8F7F; stroke-width: 1; }
+      .chipr { fill: #241515; stroke: #8E3F37; stroke-width: 1; }
+      .tile { fill: #121A21; stroke: #34434D; stroke-width: 1.2; }
+      .tileg { fill: #101C1B; stroke: #3F7467; stroke-width: 1.2; }
+      .tilered { fill: #1E1212; stroke: #7E3B34; stroke-width: 1.2; }
+      .ic { fill: none; stroke: #C9D2D7; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .icg { fill: none; stroke: #7BC0AA; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .icr { fill: none; stroke: #D46A5F; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .fillg { fill: #7BC0AA; }
+      .fillgold { fill: #C9A86A; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1920" height="1080" fill="url(#bg)"/>
+  <rect x="24" y="24" width="1872" height="1032" rx="18" fill="none" stroke="#3A4A55" stroke-width="1.2" opacity="0.65"/>
+  <rect x="40" y="40" width="1840" height="1000" rx="12" fill="none" stroke="#C9A86A" stroke-width="0.8" opacity="0.22"/>
+
+  <!-- 标题 -->
+  <text x="56" y="66" class="display title">枢元 OS · 屏幕导航地图</text>
+  <text x="58" y="94" class="ui subtitle">无状态栏 · 无 Dock · 无右上角通知中心 · 全部入口靠边缘手势与键盘兜底</text>
+  <text x="1860" y="58" class="ui meta end">UI 基线 24 · 2026-12-11</text>
+  <text x="1860" y="82" class="ui meta end">金线 = 边缘手势　朱砂 = 知止　青玉 = 键盘 / 焦点</text>
+
+  <!-- 屏幕与网格 -->
+  <rect x="48" y="112" width="1824" height="918" rx="10" fill="#070A0E" stroke="#2C3942" stroke-width="1"/>
+  <g opacity="0.16">
+    <path d="M 48 212 H 1872 M 48 312 H 1872 M 48 412 H 1872 M 48 512 H 1872 M 48 612 H 1872 M 48 712 H 1872 M 48 812 H 1872 M 48 912 H 1872" stroke="#4A5B66" stroke-width="0.7"/>
+    <path d="M 148 112 V 1030 M 248 112 V 1030 M 348 112 V 1030 M 448 112 V 1030 M 548 112 V 1030 M 648 112 V 1030 M 748 112 V 1030 M 848 112 V 1030 M 948 112 V 1030 M 1048 112 V 1030 M 1148 112 V 1030 M 1248 112 V 1030 M 1348 112 V 1030 M 1448 112 V 1030 M 1548 112 V 1030 M 1648 112 V 1030 M 1748 112 V 1030 M 1848 112 V 1030" stroke="#4A5B66" stroke-width="0.7"/>
+  </g>
+
+  <!-- 四边缘手势轨 -->
+  <path class="rail" d="M 64 140 H 1856" marker-end="url(#arrow)"/>
+  <path class="rail" d="M 64 1002 H 1856" marker-end="url(#arrow)"/>
+  <path class="rail" d="M 76 182 V 962" marker-end="url(#arrow)"/>
+  <path class="rail" d="M 1844 182 V 962" marker-end="url(#arrow)"/>
+  <text x="80" y="130" class="ui tiny gold">顶部边缘下滑 → 少府</text>
+  <text x="80" y="1026" class="ui tiny gold">底部边缘上滑 → 九皋阁</text>
+  <text x="58" y="590" class="ui tiny gold" transform="rotate(-90 58 590)">左侧边缘内滑 → 通政司</text>
+  <text x="1874" y="590" class="ui tiny gold" text-anchor="end" transform="rotate(90 1874 590)">右侧边缘内滑 → 灵枢</text>
+
+  <!-- 桌面主区域 -->
+  <g>
+    <text x="960" y="196" class="display h1 center">大明宫 · 磁贴矩阵</text>
+    <text x="960" y="220" class="ui muted center">品牌别名：大明宫　正式工程名：磁贴矩阵　桌面主区域不是应用图标墙</text>
+
+    <!-- 少府面板 -->
+    <rect x="360" y="238" width="1200" height="150" rx="14" class="panel"/>
+    <rect x="360" y="238" width="1200" height="3" rx="1.5" fill="#C9A86A" opacity="0.75"/>
+    <text x="390" y="276" class="display h1">少府</text>
+    <text x="482" y="275" class="ui muted">快捷控制 · 顶部下滑</text>
+    <text x="1520" y="262" class="ui tiny end">御用器物，不承载奏报</text>
+
+    <!-- 现代图标组：Wi-Fi / 蓝牙 / 亮度 / 音量 / 算力组网 / 静音 -->
+    <g transform="translate(410,305)">
+      <path class="ic" d="M 0 22 A 30 30 0 0 1 42 22 M 8 28 A 18 18 0 0 1 34 28 M 16 34 A 7 7 0 0 1 26 34"/>
+      <circle cx="21" cy="41" r="2.2" class="fillgold"/>
+      <text x="21" y="60" class="ui tiny center">Wi-Fi</text>
+    </g>
+    <g transform="translate(545,305)">
+      <path class="ic" d="M 18 0 L 18 34 L 32 22 M 18 0 L 6 12 L 18 18 L 34 6"/>
+      <text x="18" y="60" class="ui tiny center">蓝牙</text>
+    </g>
+    <g transform="translate(680,305)">
+      <circle cx="20" cy="20" r="9" class="ic"/>
+      <path class="ic" d="M 20 0 V 7 M 20 33 V 40 M 0 20 H 7 M 33 20 H 40 M 6 6 L 11 11 M 29 29 L 34 34 M 34 6 L 29 11 M 11 29 L 6 34"/>
+      <text x="20" y="60" class="ui tiny center">亮度</text>
+    </g>
+    <g transform="translate(815,305)">
+      <path class="ic" d="M 0 14 H 8 L 18 6 V 34 L 8 26 H 0 Z"/>
+      <path class="ic" d="M 24 12 A 12 12 0 0 1 24 28 M 30 6 A 20 20 0 0 1 30 34"/>
+      <text x="18" y="60" class="ui tiny center">音量</text>
+    </g>
+    <g transform="translate(950,305)">
+      <circle cx="20" cy="20" r="12" class="icg"/>
+      <path class="icg" d="M 20 8 V 32 M 8 20 H 32 M 12 12 L 28 28 M 28 12 L 12 28"/>
+      <text x="20" y="60" class="ui tiny center">太仓组网</text>
+    </g>
+    <g transform="translate(1085,305)">
+      <path class="ic" d="M 0 14 H 8 L 18 6 V 34 L 8 26 H 0 Z"/>
+      <path class="icr" d="M 25 8 L 37 32 M 37 8 L 25 32"/>
+      <text x="18" y="60" class="ui tiny center">静音</text>
+    </g>
+
+    <!-- 律历台入口卡 -->
+    <rect x="1190" y="252" width="340" height="112" rx="10" class="tileg"/>
+    <text x="1210" y="280" class="ui h3">律历台 · 六司</text>
+    <text x="1210" y="302" class="ui muted">设置入口：少府底部 / Super+,</text>
+    <text x="1210" y="324" class="ui tiny">少府司 · 耳目司 · 太仓司</text>
+    <text x="1210" y="342" class="ui tiny">枢机房 · 知止司 · 宗人府</text>
+    <text x="1508" y="342" class="ui tiny end jade">非常驻角标</text>
+
+    <!-- 问天浮层 -->
+    <rect x="690" y="396" width="540" height="40" rx="20" class="chipg"/>
+    <path class="icg" d="M 714 416 A 10 10 0 1 1 734 416 A 10 10 0 1 1 714 416 M 731 423 L 740 432"/>
+    <text x="756" y="421" class="ui body">问天 · 全局搜索 / 意图搜索</text>
+    <rect x="1150" y="403" width="62" height="26" rx="7" fill="#0C1518" stroke="#4E8F7F" stroke-width="1"/>
+    <text x="1181" y="421" class="ui tiny center jade">Super</text>
+
+    <!-- 左侧：通政司 -->
+    <rect x="112" y="404" width="326" height="356" rx="14" class="panel"/>
+    <rect x="112" y="404" width="4" height="356" rx="2" fill="#C9A86A" opacity="0.8"/>
+    <text x="138" y="440" class="display h1">通政司</text>
+    <text x="138" y="464" class="ui muted">奏报流 · 左侧边缘内滑</text>
+    <text x="414" y="442" class="ui tiny end">不是消息总线</text>
+
+    <rect x="132" y="486" width="286" height="84" rx="8" class="tilered"/>
+    <rect x="132" y="486" width="4" height="84" rx="2" fill="#C8554A"/>
+    <text x="150" y="512" class="ui h3 red">知止拦截 · 待准</text>
+    <text x="150" y="534" class="ui muted">Agent 请求写入外设</text>
+    <text x="150" y="556" class="ui tiny">【准】/【止】　高风险不可静默</text>
+
+    <rect x="132" y="584" width="286" height="70" rx="8" class="tile"/>
+    <text x="150" y="610" class="ui h3">任务完成 · 灵台</text>
+    <text x="150" y="632" class="ui muted">T-1024 已回写简书</text>
+
+    <rect x="132" y="668" width="286" height="70" rx="8" class="tile"/>
+    <text x="150" y="694" class="ui h3">系统 · 少府</text>
+    <text x="150" y="716" class="ui muted">网络已切换至有线</text>
+
+    <text x="132" y="748" class="ui tiny">已读 / 归档 / 按来源筛选　通政司只管奏报，不管 Wi-Fi</text>
+
+    <!-- 中心任务磁贴 -->
+    <rect x="470" y="530" width="600" height="190" rx="12" class="panel"/>
+    <text x="494" y="562" class="ui h2">灵台 · 正在执行</text>
+    <text x="1046" y="562" class="ui tiny end">任务磁贴 · 不是应用图标</text>
+    <text x="494" y="590" class="ui body">T-1024　整理本周奏报，按部门归档</text>
+    <rect x="494" y="610" width="552" height="8" rx="4" fill="#1C2831"/>
+    <rect x="494" y="610" width="342" height="8" rx="4" fill="#C9A86A" opacity="0.85"/>
+    <text x="494" y="642" class="ui tiny">进度 62%　下一步：生成摘要 → 知止复核 → 归档</text>
+    <text x="494" y="670" class="ui tiny">状态：executing　版本：v4　WAL 已落盘</text>
+    <text x="494" y="698" class="ui tiny">操作：查看详情 / 暂停 / 转交 / 终止</text>
+
+    <!-- 天象磁贴 -->
+    <rect x="470" y="446" width="380" height="70" rx="10" class="tile"/>
+    <text x="490" y="470" class="ui h3">天象 · 时间 / 网络 / 算力 / 存储</text>
+    <text x="490" y="494" class="ui muted">09:42　有线　太仓 68%　维岳 1.2 TB 可用</text>
+    <text x="828" y="494" class="ui tiny end">可选磁贴</text>
+
+    <!-- 审批卡 -->
+    <rect x="1096" y="446" width="300" height="164" rx="10" class="tilered"/>
+    <text x="1118" y="474" class="ui h3 red">知止 · 待准</text>
+    <text x="1118" y="500" class="ui muted">百工请求读取 /home/奏报</text>
+    <text x="1118" y="522" class="ui tiny">策略：屏藩 / 文件读取 / 最小权限</text>
+    <rect x="1118" y="542" width="104" height="38" rx="7" class="chipg"/>
+    <text x="1170" y="566" class="ui body center jade">【准】</text>
+    <rect x="1234" y="542" width="104" height="38" rx="7" class="chipr"/>
+    <text x="1286" y="566" class="ui body center red">【止】</text>
+    <text x="1118" y="598" class="ui tiny">语音不能单独完成放行，需物理确认</text>
+
+    <!-- 能力磁贴 -->
+    <rect x="1096" y="626" width="300" height="134" rx="10" class="tile"/>
+    <text x="1118" y="654" class="ui h3">能力磁贴</text>
+    <g transform="translate(1118,672)">
+      <rect width="118" height="34" rx="6" class="chip"/><text x="59" y="22" class="ui tiny center">九皋阁</text>
+      <rect x="128" width="118" height="34" rx="6" class="chip"/><text x="187" y="22" class="ui tiny center">问天</text>
+      <rect y="44" width="118" height="34" rx="6" class="chip"/><text x="59" y="66" class="ui tiny center">岁除</text>
+      <rect x="128" y="44" width="118" height="34" rx="6" class="chip"/><text x="187" y="66" class="ui tiny center">撷芳阁</text>
+    </g>
+
+    <!-- 底部：九皋阁 -->
+    <rect x="112" y="790" width="1696" height="188" rx="14" class="panel"/>
+    <rect x="112" y="790" width="1696" height="3" rx="1.5" fill="#C9A86A" opacity="0.75"/>
+    <text x="138" y="826" class="display h1">九皋阁</text>
+    <text x="250" y="825" class="ui muted">全量应用 / Skill · 底部边缘上滑</text>
+    <text x="1780" y="824" class="ui tiny end">搜索框固定在阁内顶部</text>
+
+    <rect x="138" y="846" width="300" height="38" rx="19" class="chipg"/>
+    <path class="icg" d="M 158 865 A 8 8 0 1 1 174 865 A 8 8 0 1 1 158 865 M 172 871 L 180 879"/>
+    <text x="192" y="870" class="ui body">问天 · 搜应用 / 能力 / 设置</text>
+
+    <g transform="translate(470,846)">
+      <rect width="150" height="38" rx="7" class="chip"/><text x="75" y="24" class="ui tiny center">文房</text>
+      <rect x="166" width="150" height="38" rx="7" class="chip"/><text x="241" y="24" class="ui tiny center">耳目</text>
+      <rect x="332" width="150" height="38" rx="7" class="chip"/><text x="407" y="24" class="ui tiny center">经络</text>
+      <rect x="498" width="150" height="38" rx="7" class="chip"/><text x="573" y="24" class="ui tiny center">戏游</text>
+      <rect x="664" width="150" height="38" rx="7" class="chip"/><text x="739" y="24" class="ui tiny center">全部</text>
+    </g>
+
+    <g transform="translate(138,902)">
+      <rect width="190" height="52" rx="8" class="chip"/><text x="95" y="21" class="ui tiny center">简书</text><text x="95" y="39" class="ui tiny center muted">任务账本</text>
+      <rect x="206" width="190" height="52" rx="8" class="chip"/><text x="301" y="21" class="ui tiny center">通政司</text><text x="301" y="39" class="ui tiny center muted">奏报流</text>
+      <rect x="412" width="190" height="52" rx="8" class="chip"/><text x="507" y="21" class="ui tiny center">少府</text><text x="507" y="39" class="ui tiny center muted">快捷控制</text>
+      <rect x="618" width="190" height="52" rx="8" class="chip"/><text x="713" y="21" class="ui tiny center">律历台</text><text x="713" y="39" class="ui tiny center muted">六司设置</text>
+      <rect x="824" width="190" height="52" rx="8" class="chip"/><text x="919" y="21" class="ui tiny center">撷芳阁</text><text x="919" y="39" class="ui tiny center muted">隔离区</text>
+      <rect x="1030" width="190" height="52" rx="8" class="chip"/><text x="1125" y="21" class="ui tiny center">岁除</text><text x="1125" y="39" class="ui tiny center muted">关机清理</text>
+    </g>
+
+    <!-- 简书输入浮层 -->
+    <rect x="700" y="726" width="520" height="46" rx="23" class="chipg"/>
+    <path class="icg" d="M 724 749 A 10 10 0 1 1 744 749 A 10 10 0 1 1 724 749 M 741 756 L 750 765"/>
+    <text x="768" y="749" class="ui body">简书输入 · 说一句，或写一句</text>
+    <rect x="1144" y="736" width="58" height="26" rx="7" fill="#0C1518" stroke="#4E8F7F" stroke-width="1"/>
+    <text x="1173" y="754" class="ui tiny center jade">Space</text>
+
+    <!-- 百工视窗浮层 -->
+    <rect x="1230" y="726" width="200" height="46" rx="10" class="chip"/>
+    <text x="1252" y="754" class="ui body">百工视窗 · 多任务</text>
+    <text x="1414" y="754" class="ui tiny end">Super+Tab</text>
+
+    <!-- 右侧：灵枢 -->
+    <rect x="1458" y="404" width="332" height="356" rx="14" class="panel"/>
+    <rect x="1786" y="404" width="4" height="356" rx="2" fill="#6FAF9A" opacity="0.9"/>
+    <text x="1484" y="440" class="display h1">灵枢</text>
+    <text x="1484" y="464" class="ui muted">人格 · 右缘/玉簪/右键画弧 · 唤醒「灵枢」</text>
+
+    <circle cx="1624" cy="548" r="58" fill="#0D1718" stroke="#C9A86A" stroke-width="1.2" opacity="0.95"/>
+    <circle cx="1624" cy="548" r="46" fill="none" stroke="#6FAF9A" stroke-width="1" opacity="0.7"/>
+    <text x="1624" y="556" class="display h2 center">灵枢</text>
+    <circle cx="1668" cy="510" r="4" class="fillgold"/>
+    <path d="M 1624 490 A 58 58 0 0 1 1682 548" fill="none" stroke="#C9A86A" stroke-width="1" opacity="0.45"/>
+
+    <text x="1484" y="636" class="ui tiny">纳言 · 听 / 说 / 译</text>
+    <g transform="translate(1484,648)">
+      <rect width="4" height="10" y="8" rx="2" class="fillg"/>
+      <rect x="10" width="4" height="22" y="2" rx="2" class="fillg"/>
+      <rect x="20" width="4" height="30" y="-2" rx="2" class="fillg"/>
+      <rect x="30" width="4" height="16" y="5" rx="2" class="fillg"/>
+      <rect x="40" width="4" height="24" y="1" rx="2" class="fillg"/>
+      <rect x="50" width="4" height="12" y="7" rx="2" class="fillg"/>
+      <rect x="60" width="4" height="20" y="3" rx="2" class="fillg"/>
+    </g>
+    <text x="1560" y="688" class="ui tiny muted">端侧 ASR / TTS / 意图转译；不单独起进程</text>
+
+    <rect x="1484" y="704" width="282" height="46" rx="8" fill="#0C1218" stroke="#3C4B56" stroke-width="1" stroke-dasharray="4 4"/>
+    <text x="1500" y="724" class="ui tiny">仲谋 · 模型 / Agent 引擎（后台）</text>
+    <text x="1500" y="742" class="ui tiny muted">用户不直接看见，灵枢不冒充模型</text>
+
+    <!-- 太极玉簪 -->
+    <circle cx="1772" cy="944" r="18" fill="#0D1718" stroke="#C9A86A" stroke-width="1.2"/>
+    <path d="M 1772 930 A 14 14 0 0 1 1772 958 A 7 7 0 0 0 1772 944 A 7 7 0 0 1 1772 930" fill="#C9A86A" opacity="0.7"/>
+    <text x="1772" y="982" class="ui tiny center">玉簪</text>
+
+    <!-- 底部说明 -->
+    <text x="960" y="1042" class="ui tiny center">命名分层：通政=总线 / 通政司=通知　·　九皋=网关 / 九皋阁=应用　·　太仓=算力池 / 太仓司=设置</text>
+    <text x="960" y="1060" class="ui tiny center">简书=任务账本 / 简书输入=入口　·　百工=执行者　·　屏藩=安全边界　·　知止=敬止的 UI 别名　·　律历台=六司设置</text>
+    <text x="960" y="1078" class="ui tiny center muted">键盘兜底：Super=问天　·　Super+Tab=百工视窗　·　Super+,=律历台　·　Esc=关闭浮层</text>
+  </g>
+</svg>
