@@ -35,3 +35,29 @@ ohos_executable("shuyuan_demo_client") {
     part_name = "shuyuan_demo_client"
     install_enable = true
 }
+
+# 闭环运行验证：只走原始 IRemoteObject::SendRequest，不链接新版 lingzhong_interfaces。
+ohos_executable("shuyuan_closure_client") {
+    sources = [
+        "closure_test_client.cpp",
+    ]
+
+    include_dirs = [
+        "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingzhong/closure/include",
+        "//foundation/shuyuan/interfaces/innerkits/include",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include",
+        "//foundation/communication/ipc/interfaces/innerkits/ipc_core/include",
+        "//commonlibrary/c_utils/base/include",
+    ]
+
+    deps = [
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
+        "//foundation/communication/ipc/interfaces/innerkits/ipc_core:ipc_core",
+        "//commonlibrary/c_utils/base:utils",
+    ]
+
+    part_name = "shuyuan_demo_client"
+    install_enable = true
+}

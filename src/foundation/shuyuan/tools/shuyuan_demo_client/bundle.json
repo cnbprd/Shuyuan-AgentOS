@@ -29,7 +29,8 @@
         },
         "build": {
             "sub_component": [
-                "//foundation/shuyuan/tools/shuyuan_demo_client:shuyuan_demo_client"
+                "//foundation/shuyuan/tools/shuyuan_demo_client:shuyuan_demo_client",
+                "//foundation/shuyuan/tools/shuyuan_demo_client:shuyuan_closure_client"
             ],
             "inner_kits": [],
             "test": []

@@ -15,6 +15,15 @@ class LingzhongServiceStub : public IRemoteStub<ILingzhongService> {
 public:
     int32_t OnRemoteRequest(uint32_t code, MessageParcel& data, MessageParcel& reply,
         MessageOption& option) override;
+
+    // 结构化闭环接口。放在 Stub 层而不是 ILingzhongService：
+    // 保持旧接口 vtable 完全不变，旧客户端可加载新接口库；
+    // 新能力通过 IPC code 6/7 暴露，由闭环客户端或后续 V2 接口消费。
+    virtual int32_t TransitionTask(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
+        std::string& finalState) = 0;
+    virtual int32_t GetTaskVersion(const std::string& taskId, int64_t& version) = 0;
 };
 
 } // namespace Shuyuan
