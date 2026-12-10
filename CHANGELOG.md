@@ -6,6 +6,7 @@
 
 ### 变更
 
+- 新增 `27-全链路闭环工程约束.md`：把“无闭环，不动作”写成可验收约束，定义统一任务状态机（含 `UNKNOWN` 对账）、五条闭环链路、C++ 硬约束、现状差距与 14 条验收用例；`08` 设计红线、`02` 生命周期说明与 README 索引同步引用。明确当前 `lingzhong` 仍是内存字符串状态，状态机与持久化尚未落地。
 - 真机内核路线从 5.10 切到 6.6：证据是 `kernel/linux/patches/linux-6.6/ls3a5000_patch/hdf.patch` 的 `hid.h` hunk 与 6.6 源码逐行一致，而 5.10 的补丁/defconfig/源码三者已漂移。新增 `scripts/loongarch/make-6.6-board-defconfig.sh`（用源码自带 `loongson3_defconfig` 生成板级配置，不是占位）。
 - 新增 `scripts/loongarch/fix-6.6-source-build.sh`：修 manifest 固定 6.6 源码树自身的编译错误——`page-flags.h` 的 `PAGEFLAG_FALSE(XPM*)` 少一个参数、`mmflags.h` 用 `IF_HAVE_PG_ARCH_X` 展开只在 `CONFIG_SECURITY_XPM` 下定义的 `PG_xpm_*`、`kvm/exit.c` 的 `KVM_FEATURE_IPI` 应为 `KVM_FEATURE_PV_IPI`；另加 `make-efi-image.sh` 的 `mkfs.vfat` → `mtools/mformat` 回退。各处均改前备份。
 - 6.6 板级构建环境补齐：`pahole`（dwarves）用于 BTF、`hexdump`（bsdmainutils）用于 zboot、`mtools` 的 `mformat` 用于 `efi.img`（宿主无 `mkfs.vfat`）。
