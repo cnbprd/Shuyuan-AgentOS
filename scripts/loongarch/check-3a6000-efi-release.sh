@@ -16,6 +16,7 @@ REL="${1:-release/7a2000-stage1-boot-20261209}"
 EFI="${2:-${REL}/efi-7a2000-nvme.img}"
 VMLINUX="${REL}/vmlinux.efi"
 RAMDISK="${REL}/ramdisk.img"
+KCONFIG="${REL}/kernel.config"
 
 FAIL=0
 WARN=0
@@ -82,6 +83,27 @@ if [[ -f "$VMLINUX" ]]; then
         warn "大小: ${size} B，与记录 28,707,328 B 不一致"
     fi
     sha256sum "$VMLINUX"
+fi
+
+echo
+echo "-- 2b. 内核关键配置（GPT/NVMe/ext4/显示）--"
+if [[ -f "$KCONFIG" ]]; then
+    for item in \
+        "CONFIG_EFI_PARTITION=y:GPT 分区解析" \
+        "CONFIG_BLK_DEV_NVME=y:NVMe 块设备" \
+        "CONFIG_NVME_CORE=y:NVMe 核心" \
+        "CONFIG_EXT4_FS=y:ext4 根/系统分区" \
+        "CONFIG_DEVTMPFS=y:/dev 自动创建" \
+        "CONFIG_FB_EFI=y:UEFI 帧缓冲控制台" \
+        "CONFIG_DRM_LOONGSON=y:龙芯显示驱动"; do
+        key="${item%%:*}"
+        desc="${item#*:}"
+        grep -qx "$key" "$KCONFIG" \
+            && ok "$key（$desc）" \
+            || bad "缺少 $key（$desc）"
+    done
+else
+    warn "缺少 kernel.config，无法核对 GPT/NVMe 配置"
 fi
 
 echo
