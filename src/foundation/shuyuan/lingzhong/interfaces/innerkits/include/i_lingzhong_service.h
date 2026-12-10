@@ -53,7 +53,7 @@ public:
      * 结构化状态转移（新接口）。
      * @param expectedVersion CAS 版本；先用 GetTaskVersion 读取，冲突时重读重试。
      * @param targetState TaskState 的整数值（0..12）。
-     * @param resultSummary 成功结果摘要（SUCCEEDED 必填，可为空字符串但 hasResult=true）。
+     * @param resultSummary 成功结果摘要（SUCCEEDED 时不得为空，作为 hasResult 证据）。
      * @param errorCode 失败/拒绝/超时/死信错误码。
      * @param resourceReceipt 取消时的资源释放回执。
      * @param auditSeq 审计序号，0 表示尚无。

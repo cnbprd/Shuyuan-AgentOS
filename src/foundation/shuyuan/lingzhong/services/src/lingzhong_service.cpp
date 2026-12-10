@@ -188,7 +188,8 @@ int32_t LingzhongService::TransitionTask(const std::string& taskId, int64_t expe
 
     Closure::TaskEvidence evidence;
     evidence.resultSummary = resultSummary;
-    evidence.hasResult = (targetState == static_cast<int32_t>(Closure::TaskState::SUCCEEDED));
+    evidence.hasResult = (targetState == static_cast<int32_t>(Closure::TaskState::SUCCEEDED) &&
+        !resultSummary.empty());
     evidence.errorCode = errorCode;
     evidence.resourceReceipt = resourceReceipt;
     evidence.auditSeq = auditSeq > 0 ? static_cast<uint64_t>(auditSeq) : 0;
