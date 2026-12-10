@@ -124,7 +124,7 @@ A3 是主标的静态几何母版：先用实心负空间把回环/太极势压�
 | `bootanimation/shuyuan-holo-sphere-1280x720.png` | 16:9 | 开机动画基准帧（静态底图，不是序列） |
 | `bootanimation/shuyuan-bootpic-test.zip` | — | 两帧 `bootpic.zip` 测试包，只验证解码/显示/退出，不是最终视觉资产 |
 | `bootanimation/make_bootpic.py` | — | 从 PNG 生成真实 `bootpic.zip` 的脚本 |
-| `bootanimation/README.md` | — | 开机动画工程规范与 QEMU 验证预案（未实现） |
+| `bootanimation/README.md` | — | 开机动画工程规范与恢复预案（P2 冻结，未实现） |
 | `abstract/zhizhi-jiejie-mock.png` | 16:9 | 知止结界方向示意，不是最终 UI/ArkUI 实现 |
 | `shuyuan-holo-sphere-16x9-ui.png` | 16:9 | 已压暗的 UI 壁纸底图 |
 | `shuyuan-holo-sphere-9x16.png` | 9:16 | 手机/竖屏官方宣发 |
@@ -231,6 +231,8 @@ Stack() {
 - P2：再评估实时 Shader/3D，不在当前 1080p 30fps 预算内承诺。
 
 ## 6. QEMU / 真机开机视觉
+
+> **P2 冻结（2026-12-10）**：P0 只认串口/命令行首启，不重建带 `graphic_2d` 的 QEMU 镜像来验证开机动画。本节保留为规格与恢复前提；真机有串口/HDMI 输出后再恢复。详见 `assets/brand/bootanimation/README.md` 第 0.1 节。
 
 当前最终 16:9 桌面母版为 `shuyuan-holo-sphere-16x9.png`；`shuyuan-holo-sphere-1920x1080.png` 是缩放候选；`bootanimation/shuyuan-holo-sphere-1280x720.png` 是开机基准帧（静态底图，不是序列帧）。
 

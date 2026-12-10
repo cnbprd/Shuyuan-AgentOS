@@ -303,6 +303,8 @@ bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--nati
 
 **验证方式**：不需要全量构建，只重建镜像即可——`--build-target build/ohos/images:system_image --build-target build/ohos/images:vendor_image`，1090 步。重建后抽样：`/system/bin/sa_main → samain_exec`、`/system/bin/init → init_exec`、`/etc/fstab.qemu.loongarch64.linux → vendor_etc_file`，全部由构建产出，**不再需要 relabel 脚本**。
 
+**防回退门禁**：`scripts/loongarch/check-image-selinux.sh /root/oh [OUT_DIR]` 只读检查两份配置的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里的 `init_exec`/`samain_exec`/`vendor_etc_file`。如果这份门禁报 FAIL，先修配置，不要用事后 `relabel` 掩盖构建缺口。
+
 **enforcing 也走通了构建路径**：同一命令加 `--gn-args selinux_adapter_enforce=true`，镜像内 `/system/etc/selinux/config` 即为 `SELINUX=enforcing`；起机后策略加载、五个 SA 注册（`insert SA:9901`–`9905`）、`shuyuan_status_native` 与 `shuyuan_demo_native` 均 `exit code : 0`。证据 `/root/oh/out/loong-smoke.gCqznQ/qemu.log`。
 
 一个操作细节：验证客户端 cfg 属于测试件，不进包。直接 `cp` 到 `packages/phone/system/etc/init/` 会被安装步骤清掉，正确做法是打包后用 `debugfs -w -R "write ..."` 注入再 `ea_set ... security.selinux u:object_r:system_etc_file:s0`（`debugfs` 1.46 支持 `ea_set`，实测可用）。

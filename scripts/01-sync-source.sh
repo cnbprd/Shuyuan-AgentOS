@@ -6,6 +6,7 @@
 # 说明：manifest 与产品名来自公开移植组织 openharmony-loongarch（Gitee，ohos-main 分支）。
 set -e
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKDIR="${1:-openharmony_loongarch}"
 mkdir -p "$WORKDIR"
 cd "$WORKDIR"
@@ -26,6 +27,17 @@ repo init -u https://gitee.com/openharmony-loongarch/manifest.git \
 
 repo sync -c -j4
 repo forall -c 'git lfs pull'
+
+# bootpic.zip 是 LFS 文件；repo forall 可能因网络/endpoint 漏拉，单独再拉一次并验真。
+BOOTPIC_REPO="foundation/graphic/graphic_2d"
+if [ -e "$BOOTPIC_REPO/.git" ]; then
+    (cd "$BOOTPIC_REPO" && git lfs pull)
+fi
+if [ -f "$SCRIPT_DIR/loongarch/check-bootpic.sh" ]; then
+    bash "$SCRIPT_DIR/loongarch/check-bootpic.sh" "$PWD"
+else
+    echo "[warn] 未找到 scripts/loongarch/check-bootpic.sh，跳过 bootpic LFS 校验"
+fi
 
 # 预编译二进制（SDK / 工具链）下载。
 if [ -f "./build/prebuilts_download.sh" ]; then

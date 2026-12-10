@@ -29,7 +29,7 @@ for name in system vendor; do
     echo "skip: $conf 不存在"
     continue
   fi
-  if grep -q 'file_context' "$conf"; then
+  if grep -Eq '^[[:space:]]*--file_context[[:space:]]' "$conf"; then
     echo "ok: ${name}_image_conf.txt 已带 --file_context"
     continue
   fi
@@ -40,6 +40,7 @@ for name in system vendor; do
 done
 
 echo "changed=$changed"
+echo "校验（只读）：bash scripts/loongarch/check-image-selinux.sh /root/oh"
 echo "下一步：只重建镜像即可验证 ——"
 echo "  ./build.sh --product-name <product> --no-prebuilt-sdk --load-test-config false \\"
 echo "    --build-target build/ohos/images:system_image \\"

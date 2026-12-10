@@ -24,6 +24,7 @@ apt-get install -y \
     ninja-build \
     wget \
     curl \
+    unzip \
     openjdk-17-jdk-headless
 
 git lfs install

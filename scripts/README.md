@@ -9,7 +9,7 @@
 | 步骤 | 脚本 | 作用 | 前置条件 |
 | :--- | :--- | :--- | :--- |
 | 1 | `00-prepare-env.sh` | 安装编译基础依赖、git-lfs | 有 sudo 权限 |
-| 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、下载预编译 | 已完成步骤 1 |
+| 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、校验 `bootpic.zip`、下载预编译 | 已完成步骤 1 |
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件 | 已完成步骤 2 |
 | 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
@@ -27,6 +27,8 @@
 | 17 | `loongarch/collect-3a6000-board-facts.sh [输出目录]` | 在目标板上采集固件/PCI/存储/显示/GPU/网络/音频/串口/ACPI 事实，输出 `board-facts-*.tar.gz`；用于写 fstab/defconfig/HCS | 目标板能启动 Linux，root 更佳 |
 | 18 | `loongarch/audit-loongson-hdf-template.sh [VENDOR_ROOT] [--strict]` | 扫描龙芯产品 HDF 配置里残留的 RK3568/HiSilicon/AP6275 模板标记；`--strict` 发现即退出 1 | 已同步 `vendor/loongson` |
 | 19 | `loongarch/check-3a6000-efi-release.sh [RELEASE_DIR]` | 只读检查 3A6000 首启发布包：`vmlinux.efi` 格式/大小、EFI 镜像内 GRUB/内核/initrd、`nvme0n1p2/3/7` 设备名、GPT/NVMe/ext4/显示内核配置、缺 `sys_prod/chip_prod` 与 GRUB timeout 警告；不修改磁盘或镜像 | 已生成 release 目录，WSL 内有 `file`/`strings`/`mtools` |
+| 20 | `loongarch/check-bootpic.sh [OHOS_ROOT]` | 只读检查 `data/bootpic.zip` 不是 Git LFS 指针，且是真实 ZIP、`config.json` 的 `FrameRate` 为 30/60 | 已同步源码，安装 `unzip` |
+| 21 | `loongarch/check-image-selinux.sh [OHOS_ROOT] [OUT_DIR]` | 只读检查 system/vendor 的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里 `init_exec`/`samain_exec`/`vendor_etc_file` xattr | 已同步源码；镜像检查需 `debugfs` |
 
 示例（WSL2 内）：
 
@@ -121,6 +123,14 @@ base/security/selinux_adapter/sepolicy/ohos_product/shuyuan/
 策略只有在 `sepolicy/base`、`sepolicy/ohos_policy`、`ohos_product` 这三类目录下才会被 `scripts/build_policy_api.py` 收集；`ohos_product` 始终参与扫描，因此 QEMU 产品不需要额外配置策略路径，只需要 `build_selinux: true` 与 `security` 子系统里的 `selinux_adapter` 组件。
 
 ## enforcing 两步
+
+先做只读门禁：
+
+```bash
+bash scripts/loongarch/check-image-selinux.sh /root/oh
+```
+
+它检查 `system/vendor_image_conf.txt` 是否带有效 `--file_context`、`mkextimage.py` 是否还有 `-S` 拼接路径；如果镜像已存在，还会用 `debugfs` 读 `init_exec` / `samain_exec` / `vendor_etc_file`。**0 FAIL 才继续。**
 
 镜像配置默认没传 `--file_context`，导致构建期不写 `security.selinux` 标签（`mkextimage.py` 只在收到该参数时才给 `e2fsdroid` 加 `-S`）。补一次配置即可：
 

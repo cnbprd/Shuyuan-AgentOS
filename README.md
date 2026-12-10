@@ -24,6 +24,7 @@
 - 版本：`0.2-draft`（2026-12-10，工程验证稿）
 - 核心命题：无闭环，不动作
 - 当前证据：五层 SA 在 QEMU 中 `5/5 ready`，闭环状态机主机测试 `123/123 PASS`
+- P0 真机口径：串口/HDMI 文本控制台跑通 `EFI stub`、`Linux version 6.6.76`、NVMe 挂载与 `shuyuan_status` 的 `5/5 ready`；不要求桌面、Logo、开机动画
 - 明确边界：真机 3A6000 尚未点亮；资源账本无 WAL、审批未闭环、死信不可重放
 
 [**阅读白皮书全文 →**](WHITEPAPER.md)
