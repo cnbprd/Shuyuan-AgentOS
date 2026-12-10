@@ -246,6 +246,7 @@ bootanimation 启动
 4. bootanimation 异常退出要有守护/重启或保持最后一帧的兜底，不能直接露出黑屏。
 5. 首帧尽快可见，避免“系统已启动但屏幕全黑”的空窗。
 6. 终局可再接主 Logo 定帧并飞入左上角天象磁贴；这与光丝球循环不是同一段，当前未接。
+7. bootanimation 只能覆盖它自己启动后的阶段；内核启动到 bootanimation 首帧之间，仍需 bootloader/kernel splash 或早期 logo 兜底，不能把“bootanimation 循环”当成全链路防黑屏。
 
 ### 6.4 底部日志
 
@@ -273,6 +274,7 @@ bootanimation 启动
 - [ ] 目标产品 `bootanimation` 路径、`desc.txt` 语法、帧命名已核实；
 - [ ] 30–60 帧、1280×720、15–20fps 的序列帧已生成，首末帧无缝循环；
 - [ ] 五层 SA 未就绪时持续循环，不黑屏；就绪后能收到 ready 信号并淡出；
+- [ ] 内核到 bootanimation 首帧之间有 splash/早期 logo 兜底，不出现全黑窗口；
 - [ ] 底部 `hilog` 可读，不遮挡光丝球主体；
 - [ ] bootanimation 异常退出有兜底，不会直接黑屏。
 

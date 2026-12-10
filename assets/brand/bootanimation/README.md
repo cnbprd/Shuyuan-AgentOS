@@ -44,6 +44,7 @@ bootanimation 启动
 3. ready 信号接口需要新增/确认（SAMgr → bootanimation），当前未实现。
 4. 如果 bootanimation 进程异常退出，需要有守护/重启或保持最后一帧的兜底策略。
 5. 首帧要尽快可见，避免“系统已启动但屏幕全黑”的空窗。
+6. bootanimation 只能覆盖它自己启动后的阶段；内核启动到 bootanimation 首帧之间，仍需 bootloader/kernel splash 或早期 logo 兜底。不要把“bootanimation 循环”写成“全链路绝不黑屏”。
 
 ## 底部日志
 
@@ -58,6 +59,7 @@ bootanimation 启动
 - [ ] 30–60 帧、1280×720、15–20fps 的序列帧已生成；
 - [ ] 首末帧无缝循环，无跳帧/闪烁；
 - [ ] 五层 SA 未就绪时持续循环，不黑屏；
+- [ ] 内核到 bootanimation 首帧之间有 splash/早期 logo 兜底，不出现全黑窗口；
 - [ ] 五层 SA 就绪后能收到 ready 信号并淡出；
 - [ ] 底部 hilog 可读，不遮挡主体；
 - [ ] bootanimation 异常退出有兜底；
