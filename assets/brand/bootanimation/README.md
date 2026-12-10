@@ -7,7 +7,7 @@
 - 最终 16:9 桌面母版：`../shuyuan-holo-sphere-16x9.png`（2048×1152，已选定）。
 - 1280×720 基准帧：`shuyuan-holo-sphere-1280x720.png`。
   - 这是“从母版缩放的静态底图”，只用于确认构图、色阶和日志区，不是动画序列。
-- 主 Logo 定帧：`../logo/shuyuan-logo-taiji-chip.svg`。
+- 过渡标定帧：`../logo/shuyuan-logo-taiji-chip.svg`。
 
 ## 载体与格式
 

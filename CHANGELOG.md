@@ -6,10 +6,11 @@
 
 ### 变更
 
+- 视觉转向：冻结中式印章方向，四张印章资产移至 `assets/brand/archive/seal/`，不再用于开机、知止、审批按钮、设置水印或桌面图标；`DESIGN.md` 升到 `0.5`，新增第 8 节“知止结界”（压暗 + 边缘收拢 + 细线框选项，默认焦点在止），把“深色单色、细线科幻、去符号化”写成约束。太极芯片标降级为过渡标；最终主标方向改为“光丝太极势”，当前未定稿。
 - 方案三 16:9 母版定稿：选定 `shuyuan-holo-sphere-16x9.png` 作为最终桌面母版，理由是光丝交织深度、内部幽蓝微光和左侧负空间更适合大任务磁贴/天象磁贴；`shuyuan-holo-sphere-16x9-ui.png` 仅作 UI 压暗底图。
 - 新增 `bootanimation/README.md` 与 1280×720 静态基准帧：把 `bootanimation.zip`/`desc.txt`/序列帧格式、30–60 帧、1280×720、15–20fps、五层 SA ready 信号、底部 hilog、异常兜底写成工程约束；明确当前没有序列帧、没有 zip、没有替换 QEMU，不能把基准帧写成“已替换开机动画”。`DESIGN.md` 升到 `0.4`。
-- 品牌视觉补主 Logo：新增 `DESIGN.md` 第 1.1 节“太极芯片（主 Logo）”，落地 24/32/64/128/512/1024 尺寸与 24px 磁贴预览；矢量母版 `assets/brand/logo/shuyuan-logo-taiji-chip.svg`，透明底/白色线框版同步；明确 UI 必须用 SVG 渲染，禁止把 1024 栅格缩到 24px。单引脚过多的圆形稿与方形芯片稿在 24px 下识别失败，已归档到 `logo/concepts/`。
-- 品牌视觉补权力符号：新增 `DESIGN.md` 第 8 节“中式印章（权力与规矩）”，落地方案二的四版选型稿——青玉简版、青玉精工版、朱砂印章、玄铁印章；明确只在开机定帧、知止拦截、审批回执、律历台水印四个权力时刻出现，汉字由后期授权字体排版，禁止 AI 生成伪汉字。
+- 品牌视觉补主 Logo：新增 `DESIGN.md` 第 1.1 节“太极芯片（主 Logo）”，落地 24/32/64/128/512/1024 尺寸与 24px 磁贴预览；矢量母版 `assets/brand/logo/shuyuan-logo-taiji-chip.svg`，透明底/白色线框版同步；明确 UI 必须用 SVG 渲染，禁止把 1024 栅格缩到 24px。单引脚过多的圆形稿与方形芯片稿在 24px 下识别失败，已归档到 `logo/concepts/`。（后于 2026-12-10 降级为过渡标，见首条。）
+- 品牌视觉补权力符号：新增 `DESIGN.md` 第 8 节“中式印章（权力与规矩）”，落地方案二的四版选型稿——青玉简版、青玉精工版、朱砂印章、玄铁印章；明确只在开机定帧、知止拦截、审批回执、律历台水印四个权力时刻出现，汉字由后期授权字体排版，禁止 AI 生成伪汉字。（该方向已于 2026-12-10 冻结，见首条。）
 - 新增根目录 `DESIGN.md` 与 `assets/brand/`：落地方案三“全息光丝球”品牌视觉，包含 16:9 壁纸母版、UI 压暗版、9:16 竖屏海报、1:1 方形徽记，以及无状态栏磁贴桌面的 32%–38% 黑遮罩、5% 视差、算力呼吸接口与 QEMU/开机视觉边界。
 - 新增根目录 `WHITEPAPER.md`（`0.2-draft`，2026-12-10）：把“无闭环，不动作”写成白皮书核心章节，纳入五条闭环、令终任务账本、资源账本、QEMU/主机测试证据与未闭环边界；README 文档索引同步登记。该文件是对 2026-12-10 用户提出的“建议写进白皮书/设计文档的条约”的正式落稿。
 - 新增 `src/foundation/shuyuan/lingzhong/closure/` P0 任务闭环状态机：`TaskState` 枚举、转移表、`expectedVersion` CAS、终态幂等/不可覆盖、`UNKNOWN` 对账截止时间与终态证据校验；主机测试 67/67 PASS。`lingzhong_service` 已接 core 代码：旧 `AttachTask/FinishTask` 通过 `Attach/CompleteLegacy` 兼容；新增 `TransitionTask`/`GetTaskVersion` IPC 6/7，方法下沉到 `LingzhongServiceStub` 以避免改变 `ILingzhongService` vtable。OHOS x86_64 与 LoongArch64 构建树均编译并链接通过；QEMU x86_64 `system_O.img` 中旧全链路 demo 与新增 raw IPC 闭环客户端均 exit 0，客户端推进到 version=6 并验证回读、CAS 冲突与幂等。该条为早期状态；WAL/TTL/对账/死信已由下条补齐。

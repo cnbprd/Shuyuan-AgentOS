@@ -19,7 +19,7 @@ canvas_w = pad * 2 + sum(sizes) + pad * (len(sizes) - 1)
 canvas_h = 260
 im = Image.new("RGB", (canvas_w, canvas_h), "#071C1E")
 d = ImageDraw.Draw(im)
-d.text((pad, 18), "枢元 OS 主 Logo · 尺寸识别测试", fill="#E8D3A4", font=f(20))
+d.text((pad, 18), "枢元 OS 过渡标 · 尺寸识别测试", fill="#E8D3A4", font=f(20))
 x = pad
 for s in sizes:
     thumb = icon.resize((s, s), Image.Resampling.LANCZOS)
