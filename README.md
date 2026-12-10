@@ -1,7 +1,32 @@
-# 枢元智能体操作系统（Shuyuan AgentOS）
+<p align="center">
+  <img src="assets/brand/logo/concept-a3-refined128-dark.png" width="96" alt="枢元 A3 主标候选">
+</p>
+
+<h1 align="center">枢元智能体操作系统</h1>
+
+<p align="center"><strong>Shuyuan AgentOS</strong> · 无闭环，不动作</p>
+
+<p align="center">
+  <a href="WHITEPAPER.md"><strong>白皮书 0.2-draft</strong></a> ·
+  <a href="DESIGN.md">设计规范</a> ·
+  <a href="https://github.com/cnbprd/Shuyuan-AgentOS">GitHub</a>
+</p>
 
 > 以智能体调度为第一性职责的专用系统底座。
 > 基于 OpenHarmony 部件化架构，面向龙芯 3A6000（loongarch64）交叉编译，通过自定义 SystemAbility（SA）将意图路由、Agent 注册发现、Skill 调度与执行治理植入系统启动链路，而非寄居在应用沙箱内。
+
+## 白皮书
+
+> **Agent OS 的难点不在模型能力，而在动作闭环。**
+
+枢元 OS 不试图再做一个“会聊天的应用”，而是把意图、执行、审批、验收和收口写进操作系统底座。白皮书完整说明五层 SA 的分工、五条闭环链路、当前实现证据，以及仍然不能宣称的部分。
+
+- 版本：`0.2-draft`（2026-12-10，工程验证稿）
+- 核心命题：无闭环，不动作
+- 当前证据：五层 SA 在 QEMU 中 `5/5 ready`，闭环状态机主机测试 `123/123 PASS`
+- 明确边界：真机 3A6000 尚未点亮；资源账本无 WAL、审批未闭环、死信不可重放
+
+[**阅读白皮书全文 →**](WHITEPAPER.md)
 
 ## 1. 项目定位
 
