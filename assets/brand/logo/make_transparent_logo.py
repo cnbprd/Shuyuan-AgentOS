@@ -85,13 +85,24 @@ def panel(
     label: str,
     mark: Image.Image,
     label_color: str,
+    outline: str | None = None,
 ) -> None:
     x0, y0, x1, y1 = box
     draw = ImageDraw.Draw(canvas)
     if isinstance(fill, Image.Image):
-        canvas.paste(fill, (x0, y0))
+        mask = Image.new("L", fill.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, fill.width - 1, fill.height - 1), radius=24, fill=255
+        )
+        canvas.paste(fill, (x0, y0), mask)
     else:
-        draw.rounded_rectangle(box, radius=24, fill=fill)
+        draw.rounded_rectangle(
+            box,
+            radius=24,
+            fill=fill,
+            outline=outline,
+            width=2 if outline else 0,
+        )
     mx = x0 + (x1 - x0 - mark.width) // 2
     my = y0 + 84
     canvas.alpha_composite(mark, (mx, my))
@@ -106,14 +117,20 @@ def panel(
 
 def make_preview(alpha: Image.Image) -> None:
     width, height = 1800, 1080
-    canvas = checkerboard((width, height)).convert("RGBA")
+    canvas = Image.new("RGBA", (width, height), "#E7ECE6")
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((40, 28, width - 40, height - 28), radius=30, fill="#071C1E")
-    draw.text((84, 64), "枢元主标 · 透明底优化", fill=WHITE, font=font(38))
+    draw.rounded_rectangle(
+        (40, 28, width - 40, height - 28),
+        radius=30,
+        fill="#F6F8F3",
+        outline="#D6DED7",
+        width=2,
+    )
+    draw.text((84, 64), "枢元主标 · 透明底定稿", fill=DARK, font=font(38))
     draw.text(
         (84, 116),
-        "保留 A3 几何；去掉黑色背景；按 alpha 重导，消除缩小时黑边",
-        fill=MUTED,
+        "几何不变；去掉烘焙底色；按 alpha 重着色，缩小时无黑边",
+        fill="#5C6C69",
         font=font(20),
     )
 
@@ -123,20 +140,35 @@ def make_preview(alpha: Image.Image) -> None:
 
     panel(canvas, (84, 190, 584, 810), "#0B2426", "深色底 / 白色标", white_mark, WHITE)
     panel(canvas, (650, 190, 1150, 810), transparent_panel, "透明底 / 白色标", white_mark, WHITE)
-    panel(canvas, (1216, 190, 1716, 810), "#F4F6F2", "浅色底 / 深色标", dark_mark, DARK)
+    panel(
+        canvas,
+        (1216, 190, 1716, 810),
+        "#F4F6F2",
+        "浅色底 / 深色标",
+        dark_mark,
+        DARK,
+        outline="#D6DED7",
+    )
 
     # 小尺寸目检：16 / 24 / 32 / 64 px
     y = 866
-    draw.text((84, y - 34), "小尺寸目检（左白右深）", fill=MUTED, font=font(18))
+    draw.text(
+        (84, y - 34),
+        "小尺寸目检（左暗底白标 · 右浅底深标）",
+        fill="#5C6C69",
+        font=font(18),
+    )
     x = 84
     for size in (16, 24, 32, 64):
-        for color, mark_color in ((WHITE, WHITE), (DARK, DARK)):
-            cell = checkerboard((96, 96), 12)
-            canvas.paste(cell, (x, y))
+        for dark_bg, mark_color in ((True, WHITE), (False, DARK)):
+            cell = Image.new("RGBA", (96, 96), "#0B2426" if dark_bg else "#F4F6F2")
+            canvas.alpha_composite(cell, (x, y))
+            if not dark_bg:
+                draw.rectangle((x, y, x + 95, y + 95), outline="#D6DED7", width=1)
             small = render(alpha, mark_color, size)
             canvas.alpha_composite(small, (x + (96 - size) // 2, y + (96 - size) // 2))
             x += 108
-        draw.text((x - 190, y + 100), f"{size}px", fill=MUTED, font=font(14))
+        draw.text((x - 190, y + 100), f"{size}px", fill="#5C6C69", font=font(14))
         x += 24
 
     canvas.convert("RGB").save(
