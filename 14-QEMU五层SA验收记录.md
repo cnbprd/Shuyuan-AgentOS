@@ -307,7 +307,9 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 `uid 2000` 由 init 日志直接确认，不是推断；本域 AVC 为 0。三个 0 同时成立意味着：正向链路没被安全改动打断，越权路径确实被服务端挡住。设计细节与残留风险见 `17-漏洞与Bug审计.md` 6.12。
 
-> **2026-12-12 和鸣 plan 归属补充**：`system_X`/`userdata_X4` 中 guard 以 uid 2000 跑新增四项：非属主派发返回 `-4`、缺失任务返回 `-2`、属主本人派发返回 0、协作状态为 `dispatched`，四项均 PASS；`shuyuan_demo_test`、`shuyuan_closure_test`、`shuyuan_closure_typed_test` 仍 `exit code : 0`。但 guard 的两项旧授权检查（`allow:rm-rf`、非特权 `allow:query:demo`）被当前敬止策略判为 `explicit allow rule`，guard 总退出码为 31；因此这次只能写“派发归属四项 PASS”，不能写“guard 全绿”。证据 `/root/oh/qemu_X4.log`、`userdata_X4.img` 的 `/local/tmp/shuyuan_guard.log`。
+> **2026-12-12 和鸣 plan 归属补充**：`system_X`/`userdata_X4` 中 guard 以 uid 2000 跑新增四项：非属主派发返回 `-4`、缺失任务返回 `-2`、属主本人派发返回 0、协作状态为 `dispatched`，四项均 PASS；`shuyuan_demo_test`、`shuyuan_closure_test`、`shuyuan_closure_typed_test` 仍 `exit code : 0`。该轮两项旧授权检查 FAIL，经查明不是源码策略缺失：镜像里的 `libjingzhi_service.z.so` 仍是 11-29 的旧包，不含 12-01 已落地的服务端动词白名单。证据 `/root/oh/qemu_X4.log`、`userdata_X4.img` 的 `/local/tmp/shuyuan_guard.log`。
+>
+> **2026-12-12 guard 全绿修正**：从 `out/qemu-x86_64-linux/shuyuan/jingzhi/libjingzhi_service.z.so` 取 12-12 重建的敬止库注入 `system_Y.img`，配新 staged `userdata_Y.img` 重跑。guard 12 项全部 PASS、`guard_rc=0`：`allow:rm-rf` → `verb not in server allowlist: rm-rf`；`allow:query:demo` → `untrusted caller uid=2000`；`victim_owner=1000` 且非自己；update/attach/finish 均 `-4`；非属主 dispatch `-4`、缺失任务 `-2`、属主本人派发 0、协作 `dispatched`、原任务仍 `done`。demo/closure/typed 三条仍 `exit code : 0`。证据 `/root/oh/qemu_Y2.log`、`userdata_Y.img` 的 `/local/tmp/shuyuan_guard.log`。**部署约束**：`packages/phone/system/lib64/libjingzhi_service.z.so` 是旧打包副本，增量 `ninja` 只更新 `out/.../shuyuan/jingzhi/` 下的库，不自动回写 `packages/phone`；注入镜像必须用前者。
 
 ## 16. 干净全量构建（2026-12-02）
 

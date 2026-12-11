@@ -28,6 +28,8 @@
 
 强制边界的约定（P0-2 第一版）：`SubmitIntent` 记录调用方 UID 作为任务属主；`UpdateTaskStatus` / `AttachTask` / `FinishTask` 只放行属主或特权 UID（root / system），跨属主返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。`DispatchPlan` 先向灵台查 `planId` 对应任务的属主，只放行属主或特权 UID；任务不存在返回 `SHUYUAN_ERR_NOT_FOUND`（-2）。`PreAuthorize` 的放行由服务端动词白名单 + 特权 UID 共同决定，调用方自填的 `allow:` 只是请求，不是判决。
 
+镜像验收的部署口径：增量 `ninja` 产出的服务库在 `out/<product>/shuyuan/<part>/` 下，`packages/phone/system/lib64/` 是上一次整包产物的旧副本，不会随增量构建自动回写。向 QEMU 镜像注入敬止库时，必须用 `out/qemu-x86_64-linux/shuyuan/jingzhi/libjingzhi_service.z.so` 这类新产物；否则会出现“源码已修、镜像仍在跑旧策略”的假回归。
+
 ## 复制一个新部件的步骤
 
 1. 复制 `lingtai/` 整目录，改名为目标层拼音标识。
