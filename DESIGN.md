@@ -74,6 +74,14 @@ A3 是主标的静态几何母版：先用实心负空间把回环/太极势压�
 
 ![A3 在 16/24/32/64/128px 的尺寸测试](assets/brand/logo/logo-size-test-v2.png)
 
+**透明底导出（2026-12-11）**：主标几何不变，新增按 alpha 通道重着色的透明资产，解决旧深色 PNG 把 `#071C1E` 背景烘焙进图、以及透明区 RGB 为 0 导致的缩小黑边问题。
+
+- 深色底/深色主题：`assets/brand/logo/shuyuan-logo-primary-transparent-white-{2048,1024,512,256,128,64,32,24,16}.png`。
+- 浅色底/浅色主题：`assets/brand/logo/shuyuan-logo-primary-transparent-dark-{2048,1024,512,256,128,64,32,24,16}.png`。
+- 内联 SVG：`shuyuan-logo-primary-transparent-currentcolor.svg`（`currentColor`，颜色跟随文本）；独立文件用 `shuyuan-logo-primary-transparent-dark.svg`。
+- 重新导出：`python assets/brand/logo/make_transparent_logo.py`；脚本只读取原主标 alpha 再着色，半透明像素 RGB 唯一，不再混入黑底。
+- 小尺寸边界：16px 白色标在浅色底/棋盘格上对比偏弱，浅色底 16–24px 优先用深色标；这是尺寸光学限制，不是几何缺陷。
+
 ### 1.4 图标系统对齐
 
 - 24px 应用图标基准线宽 2px，32px 用 2.5–3px，48px 以上用 3px；禁止 1px 发丝线；
@@ -118,7 +126,7 @@ A3 是主标的静态几何母版：先用实心负空间把回环/太极势压�
 | 文件 | 比例 | 用途 |
 | :--- | :--- | :--- |
 | `archive/logo/taiji-chip/` | 1:1 | 旧太极芯片全量档案，冻结，不用于 UI |
-| `logo/` | 1:1 | A3 主标定稿（`shuyuan-logo-primary*`）；A 光学字重仅 16 vp；B/C 淘汰；含 ArkUI 实测截图 |
+| `logo/` | 1:1 | A3 主标定稿（`shuyuan-logo-primary*`；`*-transparent-{white,dark}-*` 为透明底按色重着色版）；A 光学字重仅 16 vp；B/C 淘汰；含 ArkUI 实测截图 |
 | `shuyuan-holo-sphere-16x9.png` | 16:9 | 最终选定桌面母版、品牌海报 |
 | `shuyuan-holo-sphere-1920x1080.png` | 16:9 | QEMU 桌面预览/缩放候选，1920×1080 |
 | `bootanimation/shuyuan-holo-sphere-1280x720.png` | 16:9 | 开机动画基准帧（静态底图，不是序列） |

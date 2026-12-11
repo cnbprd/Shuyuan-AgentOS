@@ -84,7 +84,7 @@
 - 交叉编译器：`/root/oh/prebuilts/gcc/linux-x86/loongarch64/gcc-loongarch64-linux-gnu/bin/loongarch64-unknown-linux-gnu-gcc`（GCC 14.1.0）。
 - 完整重编 `make ... modules -j4`：日志 68 行，**0 warning / 0 error**，生成 `gsgpu.ko` 36 MB（含 debug_info）。
 - `vermagic=6.6.76 SMP mod_unload modversions LOONGARCH 64BIT`，与目标内核一致。
-- `depends=drm_ttm_helper,gpu-sched,drm_buddy,regmap-i2c`；这四个依赖必须出现在目标 rootfs，否则 `insmod` 会先报依赖错误。
+- `depends=drm_ttm_helper,gpu-sched,drm_buddy,regmap-i2c`；这四个依赖必须出现在目标 rootfs，否则 `insmod` 会先报依赖错误。（这是旧 `OBJ-7a2000` 构建；对测试内核重编后 `depends` 已增加 `ttm`，共六模块，见第 7 节。）
 - `Module.symvers` 只导出一个符号：`loongson_dc_pdev`；没有 unresolved modpost 错误。
 
 **这次实编的边界**：
@@ -97,7 +97,7 @@
 
 - 实编用的 `OBJ-7a2000/.config` 有 `CONFIG_DRM_AMDGPU=m`，因此 `CONFIG_DRM_SCHED=m`、`CONFIG_DRM_BUDDY=m` 被带起来；`gsgpu.ko` 的 `depends` 里也正好有 `gpu-sched`、`drm_buddy`。
 - P0 发布包的 `kernel.config` 是 `# CONFIG_DRM_AMDGPU is not set`，且**没有** `CONFIG_DRM_SCHED` / `CONFIG_DRM_BUDDY`；`system.img`/`vendor.img` 根下也没有 `/lib/modules`。所以**不能把这次编出的 `gsgpu.ko` 直接加载到 P0 内核**——`vermagic` 相同，不代表依赖模块存在。
-- A 路线要上机，必须另做一版测试内核：关掉 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作为 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM_HELPER` 的 select 载体（这三个是隐藏符号，不能直接写 `=m`），并保留 `CONFIG_FB_EFI=y` 作为失败回退。若不能接受 amdgpu，需要给 gsgpu 增加 Kconfig `select` 补丁。这不是 P0 发布配置，不能混入 `7a2000_boot_defconfig`。
+- A 路线要上机，必须另做一版测试内核：关掉 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作为 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM_HELPER` 的 select 载体（这三个是隐藏符号，不能直接写 `=m`），并保留 `CONFIG_FB_EFI=y` 作为失败回退。若不能接受 amdgpu，需要给 gsgpu 增加 Kconfig `select` 补丁。这不是 P0 发布配置，不能混入 `7a2000_boot_defconfig`。**该测试内核已于同日编出，见第 7 节；此处保留发现过程。**
 
 ### 2.4 B 路线的代码级复核：DC 不是旁路
 
@@ -207,10 +207,8 @@
 新增 `scripts/loongarch/check-gsgpu-module.sh`，检查 ELF 架构、`vermagic`、`depends` 对应的 `CONFIG_*`、`CONFIG_DRM_LOONGSON` 是否关闭、`CONFIG_FB_EFI` 回退。实跑结果：
 
 - 对 P0 `release/7a2000-stage1-boot-20261209/kernel.config`：**3 FAIL**——`gpu-sched` 缺 `CONFIG_DRM_SCHED`、`drm_buddy` 缺 `CONFIG_DRM_BUDDY`、`CONFIG_DRM_LOONGSON=y` 仍开；`drm_ttm_helper`/`regmap-i2c`/`FB_EFI` PASS。
-- 对实编 O 树 `OBJ-7a2000/.config`：**1 FAIL**——依赖全 PASS，但 `CONFIG_DRM_LOONGSON=y` 仍开。也就是说，**即使换成实编配置，A 路线也需要先关 lsdc**。
-- 把实编 `.config` 复制一份、只关掉 `CONFIG_DRM_LOONGSON` 后，门禁 **0 FAIL / 0 WARN PASS**。这只验证门禁的正向路径，不等于测试内核已构建或已上机。
-
-配套的测试配置片段是 `scripts/loongarch/gsgpu-test.config`；它用 `CONFIG_DRM_AMDGPU=m` 作为三个隐藏符号的 select 载体，不用于 P0。
+- 对测试配置 `kernel-gsgpu-test.config` 与重编 `gsgpu.ko`：**PASS（0 FAIL, 0 WARN）**；六个依赖全 PASS，`CONFIG_DRM_LOONGSON` 未开启，`CONFIG_FB_EFI=y`。
+- 测试配置片段 `scripts/loongarch/gsgpu-test.config` 已用 P0 `kernel.config` + `olddefconfig` 实测复现 11 个关键项，说明可重放；它用 `CONFIG_DRM_AMDGPU=m` 作为三个隐藏符号的 select 载体，不用于 P0。
 
 ## 5. 风险与未验证
 
@@ -219,10 +217,11 @@
 | 仓库整体许可 | **风险** | 根目录无 `LICENSE`；组件级 MIT/GPL-2.0；不能默认整仓可按 MIT 使用 |
 | CP 固件 `lg100_cp.bin` | **风险** | 41,600 B，EULA 允许未修改再分发；OpenHarmony 是否落在 Linux-derived 范围需法务确认 |
 | 可执行二进制 | **已补** | README 未导出二进制；本机已实编出 `gsgpu.ko`（36 MB，含 debug_info） |
-| 内核版本 | **编译通过，未上机** | 目标 6.6.76；`vermagic` 一致；未 `insmod`、未 probe |
-| 模块依赖 | **阻断直接加载** | `depends=drm_ttm_helper,gpu-sched,drm_buddy,regmap-i2c`；四个 `.ko` 已在本机构建树生成，但 P0 `kernel.config` 未启用 `DRM_SCHED`/`DRM_BUDDY`，`system.img`/`vendor.img` 根下也无 `/lib/modules` |
-| 配置漂移 | **已发现** | 实编 O 树 `CONFIG_DRM_AMDGPU=m` → `DRM_SCHED=m`/`DRM_BUDDY=m`；P0 `kernel.config` 是 `# CONFIG_DRM_AMDGPU is not set`，两份配置不是同一套 |
-| 模块打包 | **待核** | `gsgpu.ko` 未进 P0 镜像；加载路径、`modules.load`、依赖顺序都未定 |
+| 内核版本 | **测试内核已编，未上机** | 目标 6.6.76；`#3` EFI 28,587,008 B；`vermagic` 一致；未 `insmod`、未 probe |
+| 模块依赖 | **六模块已备，P0 仍阻断** | `depends=drm_ttm_helper,gpu-sched,drm_buddy,ttm,regmap-i2c`；六模块已进 `system-gsgpu-test.img`；P0 `kernel.config` 仍缺 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM`，不能直接加载 |
+| 配置漂移 | **测试配置已收敛** | 测试 `.config` 的 11 个关键项与 `gsgpu-test.config` 复现结果一致；P0 发布配置仍不同，不能混用 |
+| 模块打包 | **已准备，未上机** | `release/gsgpu-prep-20261211/` 六模块、`modules.load`、加载/卸载脚本、门禁、`system-gsgpu-test.img`、`efi-gsgpu-test.img`、`flash-test/` 均已备；未加 init 自动加载 |
+| QEMU 引导 | **未通过/不适用** | `-kernel` 直载进 UEFI Shell；直挂 EFI 镜像因 superfloppy 无分区表停在 GRUB `no such partition`；不能作为内核失败证据 |
 | 3A6000 | **未验证** | 作者 3A5000；CPU 侧应相近，但内存/PCIe/固件仍需真机验证 |
 | HDF Display 兼容 | **结构核对通过，未运行** | `drmOpen` 名称是硬编码点；`OUT_FENCE_PTR` 由核心创建；connector/plane 属性未真机跑 |
 | OpenHarmony ABI | **未验证** | 作者 glibc 2.36；OpenHarmony 通常是 musl，不能直接复用 `.so` |
@@ -231,7 +230,7 @@
 ## 6. 下一步
 
 1. **不碰 P0 主线**：`25` 的真机首启仍是最高优先级；图形研究不进 `7a2000_boot_defconfig` 的发布配置。
-2. **A 的编译已完成，下一步是上机**：先另做一版**测试内核**（不是 P0 发布配置）：关 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作为 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM_HELPER` 的 select 载体，保留 `CONFIG_FB_EFI=y` 回退；配置片段见 `scripts/loongarch/gsgpu-test.config`。再把 `gsgpu.ko` 和四个依赖放进 3A6000 的 Linux 6.6.76 测试环境。当前 P0 `system.img`/`vendor.img` 根下未发现 `/lib/modules`，不能假设镜像自带这些模块；需要先定模块目录与 `insmod` 顺序。加载后看 `dmesg` 是否 probe 到 7A25/7A36、`/dev/dri/card0` 与 `renderD128` 是否出现，再跑 `glmark2-es2` 800×600。**这一步不通过，A 就停。**
+2. **A 已到“可刷机”**：测试内核 #3 与六模块已备，`system-gsgpu-test.img` 已注入六模块，`efi-gsgpu-test.img` 与 `flash-test/` 已备。下一步不是继续编，而是按 `25` 的 Live USB 流程刷入 `flash-test/`，串口执行 `sh /system/lib/modules/gsgpu/load-gsgpu.sh`；看六模块、`/dev/dri/card0`、`renderD128` 是否出现，再跑 `glmark2-es2` 800×600。**这一步不通过，A 就停。**
 3. **B 单独立项**：只有作者公开 3D-only 变体，或你能安排专职 DRM 工程师时，才启动 render-only 端口；先写“要改的文件 + 验证用例”，不要直接动 `7a2000_boot_defconfig`。
 4. **C 只做对照**：如需证明硬件/厂商栈，可在 Linux 上跑 `loonggpu` 1.0.2 lnd25.1；不把它当 OpenHarmony 用户态方案。
 5. **HDF 改名放到上机之后**：A 路线把 `DrmDevice::Create()` 的 `"loongson"` 改为 `"gsgpu"`；B 路线保持 `lsdc`，不动 HDF。任何情况下都先用 `modetest`/`eglinfo` 验证，再改 HDF。
@@ -276,7 +275,7 @@
 **系统镜像**
 
 - 基线：原 P0 `system.img`，SHA256 `f441a03c31a0b83a28fb0aa9bffabc68ce3056c1b329f10b937d773484cd27ff`；原文件未修改。
-- 新镜像：`release/gsgpu-prep-20261211/system-gsgpu-test.img`，SHA256 `f0dc12ac923d1feb3bbd30daa41be1b28c332b6df75f54e2bfbcc9e287ff01a3`。
+- 新镜像：`release/gsgpu-prep-20261211/system-gsgpu-test.img`，SHA256 `eccc3864385f4dd35b3d87e2b53c0e02ec89c71612ae38bc4ca29616e9cecb04`。
 - 镜像内路径：`/system/lib/modules/gsgpu/`；`.ko` 与 `modules.load` 模式 0644，脚本 0755。
 - 没有加 init 自动加载 cfg；镜像启动不会自动 `insmod`，模块在 P0 内核下保持惰性。刷入后手动执行 `sh /system/lib/modules/gsgpu/load-gsgpu.sh`。
 - 这个镜像只解决“模块随系统镜像到位”，不解决 P0 内核缺 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM` 的问题；必须同时刷测试内核才能 probe。

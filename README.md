@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="assets/brand/logo/shuyuan-logo-primary-dark.png" width="96" alt="枢元主标（A3 负空间方环）">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/logo/shuyuan-logo-primary-transparent-white-256.png">
+    <img src="assets/brand/logo/shuyuan-logo-primary-transparent-dark-256.png" width="96" alt="枢元主标（A3 负空间方环，透明底）">
+  </picture>
 </p>
 
 <h1 align="center">枢元智能体操作系统</h1>
@@ -43,7 +46,7 @@
 | 核心工程对象 | 一个或多个自定义 SA，与 `samgr`、`installs` 同级，由 `init` 经 `sa_main` 拉起 |
 | 第一版边界 | SA 只做路由、注册、编排与治理；推理循环（ReAct 等）由独立的 Agent 运行时进程承载，不在 SA 内实现 |
 | 核心定义 | 目标是**可靠地组织智能**，不是让系统自身推理；智能成为底座能力，而非外挂应用（见 `08-设计基线-组织智能.md`） |
-| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；SELinux 已在 LoongArch64 QEMU 产品接线，permissive 下五层各自进入独立域并跑通全链路，enforcing 下策略可加载、五个 SA 全部注册、原生客户端查询与跨 SA 调用均返回 0；真机产品 `ls3a5000` 首次接入枢元后编译暴露“产品配置比源码基线新一代”的系统性错位（13 个组件无对应仓库、dsoftbus 特性不被支持），已脚本化裁剪并记录；随后生成最小真机产品 `ls3a5000_min`：GN 配置通过、枢元用户态全部编出；5.10 内核路线因 BSP 缺件与版本漂移放弃，已切到 **linux-6.6** 路线——6.6 源码树自身的编译缺陷脚本化修复后，`ls3a5000_min` 于 2026-12-03 09:05 全量构建成功，已产出 `system.img`（1.5 GB）、`vendor.img`（256 MB）、`userdata.img`（1.4 GB）、`vmlinux.efi`（38 MB）、`efi.img`（64 MB）等完整镜像；镜像内已核对五层 SA 库、`shuyuan_status`/`shuyuan_demo_client`、SELinux `policy.31`（503,220 B）；真实 3A6000 硬件刷入、启动与 `hidumper` 三验待后续。P1 专用日志类型已在 QEMU enforcing 下落盘：`/data/shuyuan/status.log` 实测写入 `rc=0 present=5 ready=5`，新增类型 AVC 0（见 `14-QEMU五层SA验收记录.md`、`19-3A6000真机迁移准备.md`、`17-漏洞与Bug审计.md`）。**2026-12-10 闭环补充**：令终任务账本已落追加式 WAL、TTL 扫描、`UNKNOWN` 超时对账与死信终态；资源账本已接 IPC 9/10/11，任务终态、TTL 过期、对账超时均自动清退，主机测试 `123/123 PASS`，x86_64/LoongArch64 构建通过，QEMU `system_Q` 双启动与 `system_S` 资源/TTL 版本三条测试均 `exit 0`；当前提交 `bdd1fd7`。资源账本仍为进程内状态、无 WAL，完整业务编排（知止审批/百工回执/和鸣校验）尚未接入 |
+| 当前状态 | 五层 SA 已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 全量镜像中实际启动；LoongArch64 的五层 `Publish`、`shuyuan_status`（5/5 ready）与跨 SA demo（`final=done`）已连续严格冒烟通过；SELinux 已在 LoongArch64 QEMU 产品接线，permissive 下五层各自进入独立域并跑通全链路，enforcing 下策略可加载、五个 SA 全部注册、原生客户端查询与跨 SA 调用均返回 0；真机产品 `ls3a5000` 首次接入枢元后编译暴露“产品配置比源码基线新一代”的系统性错位（13 个组件无对应仓库、dsoftbus 特性不被支持），已脚本化裁剪并记录；随后生成最小真机产品 `ls3a5000_min`：GN 配置通过、枢元用户态全部编出；5.10 内核路线因 BSP 缺件与版本漂移放弃，已切到 **linux-6.6** 路线——6.6 源码树自身的编译缺陷脚本化修复后，`ls3a5000_min` 于 2026-12-03 09:05 全量构建成功，已产出 `system.img`（1.5 GB）、`vendor.img`（256 MB）、`userdata.img`（1.4 GB）、`vmlinux.efi`（38 MB）、`efi.img`（64 MB）等完整镜像；镜像内已核对五层 SA 库、`shuyuan_status`/`shuyuan_demo_client`、SELinux `policy.31`（503,220 B）；真实 3A6000 硬件刷入、启动与 `hidumper` 三验待后续。P1 专用日志类型已在 QEMU enforcing 下落盘：`/data/shuyuan/status.log` 实测写入 `rc=0 present=5 ready=5`，新增类型 AVC 0（见 `14-QEMU五层SA验收记录.md`、`19-3A6000真机迁移准备.md`、`17-漏洞与Bug审计.md`）。**2026-12-10 闭环补充**：令终任务账本已落追加式 WAL、TTL 扫描、`UNKNOWN` 超时对账与死信终态；资源账本已接 IPC 9/10/11，任务终态、TTL 过期、对账超时均自动清退，主机测试 `123/123 PASS`，x86_64/LoongArch64 构建通过，QEMU `system_Q` 双启动与 `system_S` 资源/TTL 版本三条测试均 `exit 0`；资源账本仍为进程内状态、无 WAL，完整业务编排（知止审批/百工回执/和鸣校验）尚未接入。**2026-12-11 图形支线**：`gsgpu` 测试内核（#3，EFI 28,587,008 B）与六模块包已编出，`system-gsgpu-test.img` 已注入六模块，`efi-gsgpu-test.img` 与 `flash-test/` 硬链接刷机目录已备；仅完成编译/镜像/门禁，未上真机 `insmod`/probe，不得写成 P0 通过。提交以仓库 HEAD 为准 |
 
 **不做什么**：第一版不替代 OpenHarmony 原生 `AgentManagerService`（二者并行，原生服务面向通用应用接口，枢元 SA 作为底层专属调度中枢）；不追求完整发行版功能，按阶段三的裁剪清单收敛到最小必要组件集。
 
@@ -117,7 +120,7 @@
 | [`26-安全威胁模型与免疫架构.md`](26-安全威胁模型与免疫架构.md) | Agent OS 的威胁重定义、身份/启动/屏藩/知止/九皋/审计六层免疫、知止执行权模型、P0–P3 路线与验收用例 |
 | [`27-全链路闭环工程约束.md`](27-全链路闭环工程约束.md) | “无闭环，不动作”第一定律、统一任务状态机、五条闭环链路、C++ 硬约束、现状对照与验收用例 |
 | [`28-灵枢交互与唤醒词基线.md`](28-灵枢交互与唤醒词基线.md) | 灵枢/纳言/仲谋三层边界、唤醒词、首启第一句、对话树、意图路由、十条例行验收与安全红线 |
-| [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md) | LG110/7A2000 开源栈静态预研：`gsgpu` 是 DC-enabled 全栈 KMS 而非 GPU-only、B 路线代码级复核（DC 耦合、render-only 再端口而非裁剪）、HDF `drmOpen("loongson")`→`"gsgpu"` 接口点、三条路线与 S0–S4 门禁；已在 6.6.76 `OBJ-7a2000` 实编 `gsgpu.ko`（0 warning/error，未上机），并补只读门禁 `scripts/loongarch/check-gsgpu-module.sh` 与测试配置片段 |
+| [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md) | LG110/7A2000 开源栈静态预研：`gsgpu` 是 DC-enabled 全栈 KMS 而非 GPU-only、B 路线代码级复核（DC 耦合、render-only 再端口而非裁剪）、HDF `drmOpen("loongson")`→`"gsgpu"` 接口点、三条路线与 S0–S4 门禁；测试内核 #3（EFI 28,587,008 B）与六模块（含 `ttm`）已实编，`system-gsgpu-test.img`/`efi-gsgpu-test.img`/`flash-test/` 已备，门禁 PASS（0 FAIL, 0 WARN），但未 `insmod`、未 probe、未真机启动 |
 
 ## 4.1 源码骨架
 

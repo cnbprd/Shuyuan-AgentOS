@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <mask id="cut">
+      <rect width="1024" height="1024" fill="black"/>
+      <rect x="112" y="112" width="800" height="800" rx="200" fill="white"/>
+      <path d="M 330 112 C 330 320 512 340 512 512 C 512 684 694 704 694 912" fill="none" stroke="black" stroke-width="128" stroke-linecap="butt"/>
+    </mask>
+  </defs>
+  <rect x="112" y="112" width="800" height="800" rx="200" fill="currentColor" mask="url(#cut)"/>
+</svg>

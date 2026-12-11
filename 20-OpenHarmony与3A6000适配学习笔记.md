@@ -229,7 +229,7 @@ ArkUI → RenderService（RS）→ Display HDI → DRM → 显示控制器（lsd
 
 对本项目：首版 `ls3a5000_min` 不追桌面/ArkUI，先让 lsdc 点亮、串口可登录、五层 SA 起来；等首启稳定，再评估 `loonggpu.ko` 和 ArkUI 桌面。这个顺序不能反。`[推断]` 置信度 8/10。
 
-> 2026-12-11 补：公开导出的 `gsgpu` 不是 GPU-only，而是 DC-enabled 完整 KMS（同时绑定 7A25 GPU 与 7A36 DC），不能与当前 `CONFIG_DRM_LOONGSON=y` 的 `lsdc` 直接共存；B 路线经代码级复核不是“裁剪 DC”，而是 render-only 再端口；已在 6.6.76 `OBJ-7a2000` 构建树实编出 `gsgpu.ko`（0 warning/error、`vermagic` 一致），但未 `insmod`、未 probe；三条路线、HDF 接口点与门禁见 [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md)。
+> 2026-12-11 补：公开导出的 `gsgpu` 不是 GPU-only，而是 DC-enabled 完整 KMS（同时绑定 7A25 GPU 与 7A36 DC），不能与当前 `CONFIG_DRM_LOONGSON=y` 的 `lsdc` 直接共存；B 路线经代码级复核不是“裁剪 DC”，而是 render-only 再端口。测试内核 #3 已编出（关 `DRM_LOONGSON`，六模块含 `ttm`；EFI 28,587,008 B），`system-gsgpu-test.img` 已注入六模块，`efi-gsgpu-test.img` 与 `flash-test/` 已备；但未 `insmod`、未 probe、未真机启动，不能写成“已加速”。三条路线、HDF 接口点、门禁与测试包见 [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md) 第 7 节。
 
 ### 2.9 XTS 与兼容性认证
 
