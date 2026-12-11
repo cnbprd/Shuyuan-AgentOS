@@ -64,6 +64,7 @@
 | 来源 | <https://github.com/cnbprd/WhaleGirl3DEngine>（私有仓库） |
 | 许可证 | **专有许可，不是 Apache-2.0**；原文见 [`THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`](THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt) |
 | 本项目授权 | 项目级书面许可，全文见 [`THIRD_PARTY_WHALEGIRL3DENGINE.md`](THIRD_PARTY_WHALEGIRL3DENGINE.md) |
+| 第三方组件声明 | [`THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt) |
 | 允许范围 | 仅限 Shuyuan-AgentOS 使用公共头 `include/wg3d/` 与编译产物/SDK；可随本项目分发编译产物 |
 | 不允许 | 分发引擎实现源码、单独分发引擎/SDK、转授权、改用 Apache-2.0/MIT 或其他许可证 |
 | 当前是否随仓库分发 | **否**；本仓库目前只登记授权与声明，没有引擎源码或二进制 |
@@ -71,7 +72,7 @@
 
 分发要求：
 
-1. 若未来在 `third_party/whalegirl3dengine/` 或发布包中放入引擎 SDK，必须同时保留引擎 `LICENSE`、`LICENSE-GRANT-Shuyuan-AgentOS.md`（或本仓库的 `THIRD_PARTY_WHALEGIRL3DENGINE.md`）和版权声明。
+1. 若未来在 `third_party/whalegirl3dengine/` 或发布包中放入引擎 SDK，必须同时保留引擎 `LICENSE`、`LICENSE-GRANT-Shuyuan-AgentOS.md`（或本仓库的 `THIRD_PARTY_WHALEGIRL3DENGINE.md`）、第三方组件声明和版权声明；本仓库对应文件为 `THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`、`THIRD_PARTY_WHALEGIRL3DENGINE.md`、`THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`。
 2. 不得把引擎源码放入本仓库，也不得把引擎文件标为 Apache-2.0。
 3. 发布包中的引擎 SDK 只能作为 Shuyuan-AgentOS 的集成组件，不得作为独立引擎/SDK 分发。
 4. 本项目的 Apache-2.0 只覆盖本项目自研文件，不覆盖 WhaleGirl3DEngine 及其 SDK。

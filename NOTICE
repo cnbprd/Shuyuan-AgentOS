@@ -32,4 +32,5 @@ safwk/samgr、security_selinux、build 及 LoongArch 移植仓库的公开资料
 - WhaleGirl3DEngine：专有软件，**不适用本项目的 Apache-2.0**。Shuyuan-AgentOS
   仅在项目级书面许可下使用其公共头与编译产物/SDK；本仓库不包含引擎实现源码。
   许可全文见 `THIRD_PARTY_WHALEGIRL3DENGINE.md`；引擎许可证原文见
-  `THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`。
+  `THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`；第三方组件声明见
+  `THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`。

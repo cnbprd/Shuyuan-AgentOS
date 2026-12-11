@@ -1,6 +1,8 @@
 # WhaleGirl 3D Engine — Additional Permission for Shuyuan-AgentOS
 
 > 本文件是 Shuyuan-AgentOS 仓库保存的项目级授权副本。授权范围仅限**编译产物/SDK**，不含引擎实现源码；本项目的 Apache-2.0 不适用于 WhaleGirl3DEngine。
+>
+> 本仓库中引擎许可证原文为 `THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`，引擎第三方组件声明为 `THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`；下文提到的 `LICENSE` 与 `THIRD_PARTY_NOTICES.txt` 分别对应这两个文件。
 
 Copyright (c) 2026 cnbprd. All rights reserved.
 
