@@ -608,6 +608,17 @@ bool ResourceLedger::Get(const std::string& taskId, const std::string& resourceI
     return true;
 }
 
+size_t ResourceLedger::ListTaskIds(std::vector<std::string>& taskIds) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    taskIds.clear();
+    taskIds.reserve(leases_.size());
+    for (const auto& task : leases_) {
+        taskIds.push_back(task.first);
+    }
+    return taskIds.size();
+}
+
 size_t ResourceLedger::Size() const
 {
     std::lock_guard<std::mutex> lock(mutex_);

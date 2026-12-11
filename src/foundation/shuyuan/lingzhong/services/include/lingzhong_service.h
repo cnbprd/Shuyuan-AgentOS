@@ -57,6 +57,7 @@ private:
     void StartTtlScanner();
     void StopTtlScanner();
     void TtlLoop();
+    void ReconcileResourceLeases(const char* phase);
 
     std::mutex mutex_;
     Closure::TaskLedger taskLedger_;
@@ -64,6 +65,7 @@ private:
     bool ready_ = false;
     std::atomic<bool> ttlStop_{false};
     std::thread ttlThread_;
+    uint32_t resourceReconcileTicks_ = 0;
 };
 
 } // namespace Shuyuan

@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace OHOS {
 namespace Shuyuan {
@@ -60,6 +61,8 @@ public:
 
     int64_t OutstandingUnits(const std::string& taskId) const;
     bool Get(const std::string& taskId, const std::string& resourceId, ResourceLease& out) const;
+    /** 列出当前仍持有租约的 taskId（按字典序），供启动孤儿/终态对账扫描。 */
+    size_t ListTaskIds(std::vector<std::string>& taskIds) const;
     size_t Size() const;
     /** 清空内存并截断 WAL；仅用于测试/显式重置。 */
     void Reset();

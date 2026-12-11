@@ -25,6 +25,8 @@ constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001804, "ShuyuanLing
 // 后续可从配置中心/参数系统读取，不在任务路径上硬编码业务时限。
 constexpr int64_t DEFAULT_TASK_TTL_SECONDS = 300;
 constexpr int64_t TTL_SWEEP_INTERVAL_MS = 500;
+// 资源对账不必每 500ms 扫一遍；每 60 个 tick（约 30s）做一次兜底扫描。
+constexpr uint32_t RESOURCE_RECONCILE_TICKS = 60;
 constexpr const char* CLOSURE_WAL_PATHS[] = {
     // /data 根由 system(1000) 拥有，服务可直接创建自己的子目录；
     // /data/service/el1/public 是 root 0711，system 无法在此新建目录。
@@ -126,6 +128,8 @@ void LingzhongService::OnStart()
         HiLog::Info(LABEL, "Resource WAL opened: %{public}s, replayed leases=%{public}zu.",
             openedResourceWal.c_str(), resourceLedger_.Size());
     }
+    // 启动对账：终态任务残留租约、任务账本中已不存在的孤儿租约，在这里兜底释放。
+    ReconcileResourceLeases("startup");
 
     bool ret = Publish(this);
     if (!ret) {
@@ -218,6 +222,59 @@ void LingzhongService::TtlLoop()
             }
             (void)NotifyLingtaiStatus(record.taskId, "failed");
         }
+        if (++resourceReconcileTicks_ >= RESOURCE_RECONCILE_TICKS) {
+            resourceReconcileTicks_ = 0;
+            ReconcileResourceLeases("periodic");
+        }
+    }
+}
+
+void LingzhongService::ReconcileResourceLeases(const char* phase)
+{
+    if (!taskLedger_.IsWalOpen()) {
+        HiLog::Warn(LABEL, "Resource reconcile skipped phase=%{public}s: task WAL not open.",
+            phase == nullptr ? "unknown" : phase);
+        return;
+    }
+    std::vector<std::string> taskIds;
+    const size_t leaseTasks = resourceLedger_.ListTaskIds(taskIds);
+    if (leaseTasks == 0) {
+        return;
+    }
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    size_t releasedTasks = 0;
+    int64_t releasedUnits = 0;
+    for (const auto& taskId : taskIds) {
+        Closure::TaskRecord record;
+        const int32_t getRet = taskLedger_.Get(taskId, record);
+        if (getRet != SHUYUAN_OK && getRet != SHUYUAN_ERR_NOT_FOUND) {
+            HiLog::Error(LABEL, "Resource reconcile lookup failed phase=%{public}s task=%{public}s "
+                "ret=%{public}d.", phase == nullptr ? "unknown" : phase, taskId.c_str(), getRet);
+            continue;
+        }
+        const bool orphan = (getRet == SHUYUAN_ERR_NOT_FOUND);
+        if (!orphan && !Closure::IsTerminal(record.state)) {
+            continue;
+        }
+        std::string receipt;
+        const int64_t released = resourceLedger_.ReleaseAll(taskId, receipt, now);
+        if (released < 0) {
+            HiLog::Error(LABEL, "Resource reconcile release failed phase=%{public}s task=%{public}s "
+                "ret=%{public}s.", phase == nullptr ? "unknown" : phase, taskId.c_str(),
+                std::to_string(released).c_str());
+            continue;
+        }
+        if (released > 0) {
+            ++releasedTasks;
+            releasedUnits += released;
+            HiLog::Warn(LABEL, "Resource reconcile released phase=%{public}s task=%{public}s "
+                "orphan=%{public}d units=%{public}s.", phase == nullptr ? "unknown" : phase,
+                taskId.c_str(), orphan ? 1 : 0, std::to_string(released).c_str());
+        }
+    }
+    if (releasedTasks > 0) {
+        HiLog::Info(LABEL, "Resource reconcile done phase=%{public}s tasks=%{public}zu units=%{public}s.",
+            phase == nullptr ? "unknown" : phase, releasedTasks, std::to_string(releasedUnits).c_str());
     }
 }
 

@@ -460,6 +460,9 @@ void TestResourceWal()
             "resource_wal_partial_release");
         Expect(ledger.Acquire("T-RW2", "cpu-core", 8, lease, 103) == SHUYUAN_OK,
             "resource_wal_second_task");
+        std::vector<std::string> taskIds;
+        Expect(ledger.ListTaskIds(taskIds) == 2 && taskIds[0] == "T-RW" &&
+            taskIds[1] == "T-RW2", "resource_wal_list_task_ids");
         ledger.CloseWal();
         Expect(!ledger.IsWalOpen(), "resource_wal_closed");
     }

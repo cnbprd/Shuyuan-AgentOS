@@ -397,9 +397,9 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 2. **终态后仍可借资源**：`TransitionTask` 先写终态、再 `ReleaseAll`，如果客户端在两步之间或之后再次 `AcquireResource`，就会产生释放后的新租约。修法是把 `AcquireResource` 与终态转移放在同一把 `mutex_` 下，先查任务状态，终态直接返回 `SHUYUAN_ERR_STATE_INVALID`；typed 客户端已加终态后借 1 单位必须失败的断言。
 3. **taskId 跨重启撞 WAL**：灵台 `taskSeq_` 每次启动归零，重启后重新生成 `T-2001`，与 WAL 旧任务撞 ID，令终按幂等返回旧终态，typed 客户端拿到 version≠2（Q2 曾 `exit 14`）。已改为 `T-<microseconds>-<pid>-<seq>`。
 
-**仍保留的边界**：资源账本没有 WAL、没有孤儿扫描，服务重启归零；`DEAD_LETTERED` 只有终态和列表，不是可重放队列；typed 客户端没有接知止审批、百工回执、和鸣校验。资源 WAL/孤儿扫描、死信重放、完整业务编排仍是后续项。
+**当时（2026-12-10）的边界**：资源账本没有 WAL、没有孤儿扫描，服务重启归零；`DEAD_LETTERED` 只有终态和列表，不是可重放队列；typed 客户端没有接知止审批、百工回执、和鸣校验。资源 WAL/孤儿扫描、死信重放、完整业务编排仍是后续项。
 
-> **2026-12-12 更新**：`ResourceLedger` 已补可选追加式 WAL（`SHUYR1`，A/R/X，FNV-1a，写失败回滚，半行截断），令终服务启动尝试 `/data/shuyuan/resource.wal` 等路径，`OnStop` 改为 `CloseWal`；主机测试 `147/147 PASS`，x86_64/LoongArch64 重新编译链接通过；QEMU 单探针已完成同 userdata 两次启动的资源重放与释放。启动孤儿扫描、掉电/半写对账、“任务已终态但 ReleaseAll 失败”的持久重试仍未做。
+> **2026-12-12 更新**：`ResourceLedger` 已补可选追加式 WAL（`SHUYR1`，A/R/X，FNV-1a，写失败回滚，半行截断），令终服务启动尝试 `/data/shuyuan/resource.wal` 等路径，`OnStop` 改为 `CloseWal`；主机测试 `148/148 PASS`，x86_64/LoongArch64 重新编译链接通过；QEMU 单探针已完成同 userdata 两次启动的资源重放与释放。启动对账已接：任务账本中不存在的孤儿租约、任务已终态但残留的租约会被 `ReleaseAll`，TTL 线程每约 30 秒再扫一次；QEMU fixture 已验证 `T-TERM`（终态残留 5 单位 `gpu-mem`）与 `T-ORPHAN`（无任务记录，3 单位 `cpu-core`）均写出 `X`。掉电/半写对账、`ReleaseAll` 写失败的真实故障注入仍未做；失败后的周期重试有代码路径，但没有故障注入证据。
 
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
