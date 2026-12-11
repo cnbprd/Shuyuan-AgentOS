@@ -1,0 +1,26 @@
+WhaleGirl 3D Engine — Proprietary License
+
+Copyright (c) 2026 cnbprd. All rights reserved.
+
+This repository and its source code, headers, shaders, build scripts, and
+documentation are proprietary and confidential. No license or right is granted
+to copy, modify, compile, distribute, sublicense, publish, or create derivative
+works from any part of this repository, except as expressly permitted in a
+separate written agreement signed by the copyright holder.
+
+The compiled runtime may be distributed to end users only as part of an
+authorized WhaleGirl application package, subject to the terms supplied with
+that package. Receiving a compiled binary does not grant any right to the
+source code.
+
+Third-party components included in this repository remain under their own
+licenses. See THIRD_PARTY_NOTICES.txt. Nothing in this notice restricts rights
+granted to you by those third-party licenses.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

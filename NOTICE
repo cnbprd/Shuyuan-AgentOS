@@ -26,3 +26,10 @@ safwk/samgr、security_selinux、build 及 LoongArch 移植仓库的公开资料
 ---------------------------
 - QEMU：GPL-2.0，仅用于本地验证。
 - Ubuntu Base 22.04：仅用于本地开发环境，其内含组件遵循各自许可证。
+
+第三方组件（独立许可）
+---------------------
+- WhaleGirl3DEngine：专有软件，**不适用本项目的 Apache-2.0**。Shuyuan-AgentOS
+  仅在项目级书面许可下使用其公共头与编译产物/SDK；本仓库不包含引擎实现源码。
+  许可全文见 `THIRD_PARTY_WHALEGIRL3DENGINE.md`；引擎许可证原文见
+  `THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`。
