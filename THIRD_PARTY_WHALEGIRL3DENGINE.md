@@ -36,10 +36,10 @@ non-exclusive, worldwide, royalty-free, non-transferable permission to:
 1. reproduce and use the SDK for building and running the Project;
 2. link the SDK into the Project and distribute the resulting compiled
    binaries as part of the Project;
-3. distribute the SDK, in source or binary form, only as an integrated part of
-   the Project, including in the Project's public repository and release
-   packages, provided that no Engine Source is included and all notices are
-   preserved;
+3. distribute the SDK, including its public headers and compiled libraries,
+   only as an integrated part of the Project, including in the Project's public
+   repository and release packages, provided that no Engine Source is included
+   and all notices are preserved;
 4. make private modifications to the Engine Source for Project integration, if
    the Grantee has lawful access to that source, but not distribute Engine
    Source or modified Engine Source.
