@@ -75,7 +75,8 @@ struct TaskRecord {
  * 并发：所有方法内部加锁，可被多个 IPC 线程调用。
  * 持久化：每次成功变更先追加一条带 FNV-1a 校验的记录并 fsync；写失败回滚内存。
  * 重启时重放 WAL，同一 taskId 以最后一条有效记录为准。
- * 边界：WAL 是单文件、无快照/压缩；损坏的中间记录会让 OpenWal 返回 IO 错误。
+ * WAL 超过阈值时按当前任务记录生成快照并原子替换；快照不保留历史版本。
+ * 边界：损坏的中间记录会让 OpenWal 返回 IO 错误。
  */
 class TaskLedger {
 public:
@@ -122,6 +123,12 @@ public:
 
     int32_t Get(const std::string& taskId, TaskRecord& out) const;
     size_t Size() const;
+    /**
+     * 把 WAL 重写为“当前任务记录”快照并原子替换；不保留历史版本。
+     * 无 WAL 时为空操作；写临时文件/fsync/rename 失败返回 SHUYUAN_ERR_IO，旧 WAL 不变。
+     * 自动压缩在追加后触发（阈值见实现），此入口供测试与显式维护。
+     */
+    int32_t Compact();
     /** 清空内存并截断 WAL；仅用于测试/显式重置。 */
     void Reset();
 
@@ -151,6 +158,7 @@ private:
         const std::string& reason);
     int32_t CommitLocked(TaskRecord& record, const TaskRecord& before);
     int32_t AppendLocked(const TaskRecord& record);
+    int32_t CompactLocked();
     int32_t LoadLocked();
     int32_t TruncateLocked();
 

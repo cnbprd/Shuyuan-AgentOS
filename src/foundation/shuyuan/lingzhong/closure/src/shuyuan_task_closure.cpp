@@ -4,6 +4,7 @@
  */
 #include "shuyuan_task_closure.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,8 @@ namespace {
 
 constexpr const char* WAL_MAGIC = "SHUY1";
 constexpr size_t WAL_FIELD_COUNT = 15;
+// WAL 超过 4 MiB 后按当前任务记录重写，避免历史版本无限增长。
+constexpr int64_t WAL_COMPACT_THRESHOLD_BYTES = 4 * 1024 * 1024;
 
 uint64_t Fnv1a(const std::string& data)
 {
@@ -173,6 +176,19 @@ std::string SerializePayload(const TaskRecord& record)
     payload += '\t';
     payload += HexEncode(record.reason);
     return payload;
+}
+
+std::string SerializeLine(const TaskRecord& record)
+{
+    const std::string payload = SerializePayload(record);
+    char checksum[17] = {0};
+    std::snprintf(checksum, sizeof(checksum), "%016llx",
+        static_cast<unsigned long long>(Fnv1a(payload)));
+    std::string line = payload;
+    line += '\t';
+    line += checksum;
+    line += '\n';
+    return line;
 }
 
 bool ParsePayload(const std::string& payload, TaskRecord& record)
@@ -470,16 +486,70 @@ int32_t TaskLedger::AppendLocked(const TaskRecord& record)
     if (walFd_ < 0) {
         return SHUYUAN_OK;
     }
-    const std::string payload = SerializePayload(record);
-    std::string line = payload;
-    line += '\t';
-    char checksum[17] = {0};
-    std::snprintf(checksum, sizeof(checksum), "%016llx",
-        static_cast<unsigned long long>(Fnv1a(payload)));
-    line += checksum;
-    line += '\n';
-    if (!WriteAll(walFd_, line) || fsync(walFd_) != 0) {
+    const off_t appendOffset = lseek(walFd_, 0, SEEK_END);
+    if (appendOffset < 0) {
         return SHUYUAN_ERR_IO;
+    }
+    const std::string line = SerializeLine(record);
+    if (!WriteAll(walFd_, line) || fsync(walFd_) != 0) {
+        // 写入/落盘失败时截回追加前位置，避免半行污染后续重放。
+        (void)ftruncate(walFd_, appendOffset);
+        (void)fsync(walFd_);
+        return SHUYUAN_ERR_IO;
+    }
+    const int64_t endOffset = static_cast<int64_t>(appendOffset) +
+        static_cast<int64_t>(line.size());
+    if (endOffset >= WAL_COMPACT_THRESHOLD_BYTES) {
+        // 压缩失败不能回滚本次业务写入；旧 WAL 仍完整，下次追加再试。
+        (void)CompactLocked();
+    }
+    return SHUYUAN_OK;
+}
+
+int32_t TaskLedger::CompactLocked()
+{
+    if (walFd_ < 0 || walPath_.empty()) {
+        return SHUYUAN_OK;
+    }
+    const std::string tmpPath = walPath_ + ".compact";
+    const int tmpFd = open(tmpPath.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_APPEND | O_CLOEXEC,
+        0600);
+    if (tmpFd < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    std::vector<const TaskRecord*> ordered;
+    ordered.reserve(records_.size());
+    for (const auto& item : records_) {
+        ordered.push_back(&item.second);
+    }
+    // 排序只为快照可复现，不改变账本语义。
+    std::sort(ordered.begin(), ordered.end(),
+        [](const TaskRecord* left, const TaskRecord* right) {
+            return left->taskId < right->taskId;
+        });
+    int32_t ret = SHUYUAN_OK;
+    for (const TaskRecord* record : ordered) {
+        if (!WriteAll(tmpFd, SerializeLine(*record))) {
+            ret = SHUYUAN_ERR_IO;
+            break;
+        }
+    }
+    if (ret == SHUYUAN_OK && fsync(tmpFd) != 0) {
+        ret = SHUYUAN_ERR_IO;
+    }
+    if (ret == SHUYUAN_OK && rename(tmpPath.c_str(), walPath_.c_str()) != 0) {
+        ret = SHUYUAN_ERR_IO;
+    }
+    if (ret != SHUYUAN_OK) {
+        close(tmpFd);
+        unlink(tmpPath.c_str());
+        return ret;
+    }
+    // rename 后 tmpFd 已指向正式路径；先换 fd，再关闭旧 inode。
+    const int oldFd = walFd_;
+    walFd_ = tmpFd;
+    if (oldFd >= 0) {
+        close(oldFd);
     }
     return SHUYUAN_OK;
 }
@@ -527,11 +597,13 @@ int32_t TaskLedger::Create(const std::string& taskId, const std::string& owner, 
     record.version = 1;
     record.updatedAtEpoch = static_cast<int64_t>(std::time(nullptr));
     record.deadlineEpoch = deadlineEpoch;
+    // 先放入内存，保证追加触发压缩时快照包含这条新记录；写失败再回滚。
+    records_.emplace(taskId, record);
     const int32_t ret = AppendLocked(record);
     if (ret != SHUYUAN_OK) {
+        records_.erase(taskId);
         return ret;
     }
-    records_.emplace(taskId, record);
     out = record;
     return SHUYUAN_OK;
 }
@@ -747,6 +819,12 @@ size_t TaskLedger::Size() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     return records_.size();
+}
+
+int32_t TaskLedger::Compact()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return CompactLocked();
 }
 
 void TaskLedger::Reset()

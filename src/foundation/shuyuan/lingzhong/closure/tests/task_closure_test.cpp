@@ -8,6 +8,7 @@
 #include "shuyuan_resource_ledger.h"
 
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <sys/stat.h>
@@ -591,6 +592,74 @@ void TestResourceWalCompact()
     unlink(path.c_str());
 }
 
+void TestTaskWalCompact()
+{
+    const std::string path = "/tmp/shuyuan_task_compact_" + std::to_string(getpid()) + ".wal";
+    unlink(path.c_str());
+    struct stat before {};
+    struct stat after {};
+    {
+        TaskLedger ledger(path);
+        TaskRecord out;
+        Expect(ledger.Create("T-CA", "owner-a", out, 100) == SHUYUAN_OK,
+            "task_compact_create_a");
+        Expect(out.state == TaskState::CREATED && out.version == 1,
+            "task_compact_created_state");
+        Expect(ledger.Create("T-CB", "owner-b", out, 200) == SHUYUAN_OK,
+            "task_compact_create_b");
+        TaskEvidence none;
+        Expect(ledger.Transition("T-CB", 1, TaskState::ADMITTED, none, "", out) == SHUYUAN_OK,
+            "task_compact_admit");
+        Expect(ledger.Transition("T-CB", 2, TaskState::PLANNING, none, "", out) == SHUYUAN_OK,
+            "task_compact_plan");
+        Expect(ledger.Transition("T-CB", 3, TaskState::EXECUTING, none, "", out) == SHUYUAN_OK,
+            "task_compact_execute");
+        Expect(ledger.Size() == 2, "task_compact_size");
+        Expect(stat(path.c_str(), &before) == 0 && before.st_size > 0,
+            "task_compact_wal_exists");
+        Expect(ledger.Compact() == SHUYUAN_OK, "task_compact_ok");
+        Expect(stat(path.c_str(), &after) == 0 && after.st_size < before.st_size,
+            "task_compact_shrinks");
+
+        std::FILE* fp = std::fopen(path.c_str(), "r");
+        int lines = 0;
+        bool allTaskRecords = true;
+        if (fp != nullptr) {
+            char buffer[1024];
+            while (std::fgets(buffer, sizeof(buffer), fp) != nullptr) {
+                ++lines;
+                if (std::strncmp(buffer, "SHUY1\t", 6) != 0) {
+                    allTaskRecords = false;
+                }
+            }
+            std::fclose(fp);
+        }
+        Expect(fp != nullptr && lines == 2 && allTaskRecords,
+            "task_compact_only_current_records");
+        ledger.CloseWal();
+    }
+    {
+        TaskLedger ledger(path);
+        Expect(ledger.IsWalOpen() && ledger.Size() == 2, "task_compact_reopen_size");
+        TaskRecord out;
+        Expect(ledger.Get("T-CA", out) == SHUYUAN_OK &&
+            out.state == TaskState::CREATED && out.version == 1,
+            "task_compact_reopen_a");
+        Expect(ledger.Get("T-CB", out) == SHUYUAN_OK &&
+            out.state == TaskState::EXECUTING && out.version == 4,
+            "task_compact_reopen_b");
+        ledger.Reset();
+        Expect(ledger.Compact() == SHUYUAN_OK, "task_compact_empty_ok");
+        Expect(stat(path.c_str(), &after) == 0 && after.st_size == 0,
+            "task_compact_empty_file");
+    }
+    {
+        TaskLedger ledger(path);
+        Expect(ledger.IsWalOpen() && ledger.Size() == 0, "task_compact_empty_reopen");
+    }
+    unlink(path.c_str());
+}
+
 } // namespace
 
 int main()
@@ -609,6 +678,7 @@ int main()
     TestResourceLedger();
     TestResourceWal();
     TestResourceWalCompact();
+    TestTaskWalCompact();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

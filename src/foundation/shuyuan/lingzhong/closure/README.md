@@ -2,7 +2,7 @@
 
 这是 `27-全链路闭环工程约束.md` 的落代码件：**可独立编译、可跑状态机用例、带追加式 WAL 和后台 TTL 扫描的任务账本**。
 
-它现在证明九件事：
+它现在证明十件事：
 
 1. 状态只能沿转移表走，`CREATED` 不能直接跳 `SUCCEEDED`；
 2. 终态唯一且不可变，重复写同一终态幂等，写不同终态冲突；
@@ -12,7 +12,8 @@
 6. 每次成功变更先追加一条带 FNV-1a 校验的记录并 `fsync`；写失败回滚内存，重启时重放 WAL；
 7. `DEAD_LETTERED` 是终态，`ListDeadLetters` 可列出死信任务；
 8. 资源租约按 `taskId + resourceId` 累加登记，超量释放冲突，全量释放返回回执，任务终态自动清退；资源账本支持可选追加式 WAL，重启可重放；
-9. 资源 WAL 追加后超过 4 MiB 时按当前租约生成快照并原子替换，避免只增不减；失败保留旧 WAL。
+9. 资源 WAL 追加后超过 4 MiB 时按当前租约生成快照并原子替换，避免只增不减；失败保留旧 WAL；
+10. 任务 WAL 追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；失败保留旧 WAL。
 
 ## 状态与规则
 
@@ -40,7 +41,7 @@
 - 默认服务路径：`/data/shuyuan/closure.wal`，启动时自动重放；`/data/service/el1/public/...` 与 `/data/local/tmp/...` 是回退路径。
 - 每行格式：`SHUY1 + 15 个十六进制字段 + FNV-1a 校验`；同一 `taskId` 以最后一条有效记录为准。
 - 写路径：先改内存，再 `write + fsync`；失败时把记录回滚到变更前，返回 `SHUYUAN_ERR_IO`。崩溃留下的半行会被忽略，完整行损坏则 `OpenWal` 失败关闭。
-- 任务 WAL 仍是单文件、无快照/压缩/轮转；资源 WAL 在追加后超过 4 MiB 时，按当前租约生成快照并原子替换，避免长期只增不减。任务 WAL 无限增长仍是已知边界。
+- 任务 WAL 仍是单文件；追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；无历史归档/轮转。资源 WAL 同样在超过 4 MiB 时按当前租约生成快照并原子替换，避免长期只增不减。
 - 资源账本 WAL 使用 `SHUYR1` 记录族：`A` = Acquire、`R` = Release、`X` = ReleaseAll；同样带 FNV-1a 校验，重启时按顺序重放；崩溃留下的半行会被截断，避免后续追加接在半行后面。`ReleaseAll` 写失败返回 `SHUYUAN_ERR_IO` 并回滚内存，不再静默当成“已释放”。
 
 ## 资源账本
@@ -60,9 +61,9 @@ cd src/foundation/shuyuan/lingzhong/closure
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**165/165 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**182/182 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
-覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本。
+覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放/快照压缩/重开/空账本、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本。
 
 OHOS 构建树验证（WSL，`/root/oh`）：
 
@@ -93,12 +94,14 @@ ninja -w dupbuild=warn -C out/qemu-loongarch64-linux \
 - `/root/oh/qemu_S1.log`（资源账本最终版本，`system_S.img`）：typed 客户端在主任务进入 `SUCCEEDED` 前借 16 单位 `gpu-mem`，终态后读回 0，证明终态自动清退；另建 TTL 任务借 4 单位 `cpu-core`，显式释放并校验回执和余额归零；再建一个持有 8 单位 `gpu-mem` 的 TTL 任务，到期收口为 `expired` 后余额自动归零，证明扫描线程不会留下孤儿租约。三条测试均 `exit code : 0`。
 - `/root/oh/qemu_U.log`（启动对账 fixture，`system_U`/`userdata_U`）：任务账本中 `T-TERM` 为 `SUCCEEDED` 且持有 5 单位 `gpu-mem`，`T-ORPHAN` 无任务记录且持有 3 单位 `cpu-core`；启动后 `resource.wal` 写出两条 `X`，typed 客户端 `exit code : 0`。
 - `/root/oh/qemu_V.log`（资源 WAL 压缩 fixture，`system_V`/`userdata_V`）：预置 70,000 条 `A`、4,480,000 B 的孤儿 WAL；启动对账追加 `X` 后越过 4 MiB 阈值，按空账本重写并原子替换；typed 客户端随后写入 7 条，最终 `resource.wal` 701 B；typed 客户端 `exit code : 0`。
+- `/root/oh/qemu_W3.log`（任务 WAL 压缩 fixture，`system_W`/`userdata_W`）：预置 `T-BIG` 的 45,365 条历史记录、4,480,029 B；服务加载后由 typed 客户端首次追加越过 4 MiB 阈值，按当前任务记录重写并原子替换，最终 `closure.wal` 5,326 B、36 条；`T-BIG` 仍在，version=45365；三条测试均 `exit code : 0`。证据 `/root/oh/closure_W3_after.wal`（本地测试产物，未入库）。
 
 **运行中发现并修掉的真实缺陷**：灵台 `taskSeq_` 每次启动从 0 开始，重启后重新生成 `T-2001`，与 WAL 中旧任务撞 ID，令终按幂等返回旧终态，客户端拿到 version≠2。现改为 `taskId = T-<microseconds>-<pid>-<seq>`，跨重启唯一。
 
 ## 还没做的
 
-- **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 启动压缩把 4,480,000 B 重写为空账本，typed 写入 7 条后 701 B；仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、任务 WAL 压缩/轮转、真实文件句柄/显存回收。
+- **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 启动压缩把 4,480,000 B 重写为空账本，typed 写入 7 条后 701 B；仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、真实文件句柄/显存回收。
+- **任务 WAL 已到“4 MiB 快照压缩”**：`system_W` 把 45,365 条历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；但仍无历史归档/轮转、掉电/半写对账和 `ReleaseAll` 写失败故障注入。
 - **没有通政消息总线**：没有 ACK/重试/毒消息隔离；`ListDeadLetters` 只是状态查询，不是可重放队列。
 - **没有审计落盘/WORM**：任务 WAL 不是审计链，审批记录也未持久化。
 - **没有完整 typed 业务编排**：typed 客户端覆盖 `Attach -> PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`、TTL、UNKNOWN 对账和 WAL 探针，但没有接知止审批、百工执行回执、和鸣结果校验。
