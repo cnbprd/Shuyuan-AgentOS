@@ -30,6 +30,22 @@ project.
 - **Project** means Shuyuan-AgentOS, including its source repository, release
   packages, and documentation.
 
+## 2.1 Authorized purpose
+
+The permission in Section 3 is granted solely to enable the Project to create,
+render, animate, and distribute its own virtual character(s), avatars, and
+related Project content within Shuyuan-AgentOS, including character previews,
+UI, demos, and release packages.
+
+The Project may use its own character models, textures, motions, and other
+assets with the SDK. Ownership of those Project assets remains with the
+Project; this Additional Permission does not transfer ownership of the Engine
+or of the Project's character assets.
+
+This permission does not allow the Project to use the Engine as a
+general-purpose 3D engine or SDK for third parties, or to build a competing
+engine or SDK.
+
 ## 3. Grant
 
 Subject to this Additional Permission, the Licensor grants the Grantee a
