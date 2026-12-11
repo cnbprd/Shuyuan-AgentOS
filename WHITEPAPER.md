@@ -132,7 +132,7 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 - 进程崩溃或被杀后，由造梁/HDF 回收句柄、内存、显存、端口；
 - 启动时扫描上一轮未销账资源，标记孤儿并隔离。
 
-当前仓库已实现 `ResourceLedger` 与服务接线；类库支持可选追加式 WAL，服务启动尝试 `/data/shuyuan/resource.wal` 等路径，QEMU 单探针已完成跨重启重放与显式释放；启动对账已用 QEMU fixture 验证终态残留与孤儿租约释放；周期对账代码已接，未单独注入验证。仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实 GPU/显存回收。
+当前仓库已实现 `ResourceLedger` 与服务接线；类库支持可选追加式 WAL 与 4 MiB 快照压缩，服务启动尝试 `/data/shuyuan/resource.wal` 等路径，QEMU 单探针已完成跨重启重放与显式释放；启动对账已用 QEMU fixture 验证终态残留与孤儿租约释放；周期对账代码已接，未单独注入验证。QEMU `system_V` 已把 4,480,000 B 的资源 WAL 压缩到 701 B。仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实 GPU/显存回收。
 
 ## 5. 当前实现：闭环账本与资源回执
 
@@ -160,7 +160,8 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 - 全量释放返回带 task/resource/units 的回执；
 - 任务终态、TTL 过期、`UNKNOWN` 对账超时自动 `ReleaseAll`；
 - 终态后的新租约请求返回 `SHUYUAN_ERR_STATE_INVALID`；
-- 可选追加式 WAL：`SHUYR1` 记录族（`A`/`R`/`X`），FNV-1a 校验，写失败回滚，启动重放。
+- 可选追加式 WAL：`SHUYR1` 记录族（`A`/`R`/`X`），FNV-1a 校验，写失败回滚，启动重放；
+- WAL 超过 4 MiB 时按当前租约生成快照、`fsync` 后原子替换，失败保留旧 WAL。
 
 服务通过 IPC 9/10/11 暴露 `AcquireResource` / `ReleaseResource` / `GetResourceUnits`，并新增 `LingzhongClosureProxy` 类型化入口。旧 `ILingzhongService` 的五个纯虚方法不变，新方法下沉到 `LingzhongServiceStub`，避免破坏 vtable。
 
@@ -172,7 +173,7 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 
 | 验证项 | 结果 | 证据 |
 | :--- | :--- | :--- |
-| 闭环状态机主机测试 | `148/148 PASS` | `lingzhong/closure/tests/run_host_tests.sh` |
+| 闭环状态机主机测试 | `165/165 PASS` | `lingzhong/closure/tests/run_host_tests.sh` |
 | x86_64 构建 | `EXIT=0` | `/root/oh/x86_resource_final.log` |
 | LoongArch64 构建 | `EXIT=0` | `/root/oh/loong_resource_final.log`、`/root/oh/loong_client_final.log` |
 | QEMU `system_Q` 双启动 | demo/raw/typed 两轮均 `exit 0` | `/root/oh/qemu_Q1.log`、`/root/oh/qemu_Q2.log` |
@@ -180,12 +181,13 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 | QEMU `system_S` 资源/TTL | 三条测试均 `exit 0` | `/root/oh/qemu_S1.log` 第 1222、1248、1274 行 |
 | 资源清退 | 终态 16 单位归零；TTL 持有 8 单位到期归零；终态后借资源被拒 | `shuyuan_closure_typed_client` |
 | 资源 WAL 跨重启 | 首次借 7 单位 `gpu-mem`，第二次启动重放读回 7 并显式释放；两次三条测试均 `exit 0` | `/root/oh/qemu_T4.log`、`/root/oh/qemu_T5.log` |
+| 资源 WAL 快照压缩 | `system_V` 预置 4,480,000 B 的 70,000 条 `A`，启动后压缩为 701 B，typed 客户端 `exit 0` | `/root/oh/qemu_V.log`、`/root/oh/resource_V_after.wal` |
 
 `system_S` 验证的是“资源账本 + TTL 清退”的最终版本；QEMU 镜像仍采用“复制 `system_P.img` + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物。
 
 ## 7. 边界：现在还不能宣称什么
 
-- **资源 WAL 已到单探针跨重启 + 启动对账（周期兜底）**：类库已支持可选 WAL，服务启动尝试 `resource.wal`，QEMU 已验证一次借还跨重启重放；启动对账已用 fixture 验证终态残留/孤儿租约释放，TTL 线程每约 30 秒再扫一次。但还没有掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实句柄/显存回收，不能宣称“任意掉电已闭环”。
+- **资源 WAL 已到单探针跨重启 + 启动对账（周期兜底）+ 4 MiB 快照压缩**：类库已支持可选 WAL，服务启动尝试 `resource.wal`，QEMU 已验证一次借还跨重启重放；启动对账已用 fixture 验证终态残留/孤儿租约释放，TTL 线程每约 30 秒再扫一次；`system_V` 已验证 4,480,000 B 压缩到 701 B。但还没有掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、任务 WAL 压缩/轮转和真实句柄/显存回收，不能宣称“任意掉电已闭环”。
 - **死信不可重放**：`DEAD_LETTERED` 只有终态和列表，没有 attempt 记录、毒消息隔离和重放策略。
 - **审批未闭环**：没有待审批持久化、审批消费 IPC、执行回执和 WORM 审计。
 - **业务编排未闭环**：typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工 ACK、和鸣结果校验。
@@ -193,7 +195,7 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 
 ## 8. 路线图
 
-1. **P1 资源闭环**：资源 WAL 的掉电/半写对账、`ReleaseAll` 写失败注入、真实句柄/显存回收、资源释放审计。
+1. **P1 资源闭环**：资源 WAL 的掉电/半写对账、`ReleaseAll` 写失败注入、任务 WAL 压缩/轮转、真实句柄/显存回收、资源释放审计。
 2. **P1 执行闭环**：通政最小消息总线、ACK/重试、可重放死信队列、attempt 记录。
 3. **P1 审批闭环**：知止待审批持久化、审批消费 IPC、执行回执、审计 WAL/WORM。
 4. **P2 业务编排闭环**：typed 客户端串起知止审批、百工执行回执、和鸣结果校验、令终收口。

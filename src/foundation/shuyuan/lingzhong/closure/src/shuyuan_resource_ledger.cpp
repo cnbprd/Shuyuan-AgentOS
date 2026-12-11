@@ -29,6 +29,8 @@ namespace {
 
 constexpr const char* WAL_MAGIC = "SHUYR1";
 constexpr size_t WAL_FIELD_COUNT = 6;
+// WAL 超过 4 MiB 后按当前租约重写，避免只有追加、没有回收。
+constexpr int64_t WAL_COMPACT_THRESHOLD_BYTES = 4 * 1024 * 1024;
 
 int64_t NowOr(int64_t nowEpoch)
 {
@@ -199,6 +201,20 @@ std::string SerializePayload(char op, const std::string& taskId, const std::stri
     return payload;
 }
 
+std::string SerializeLine(char op, const std::string& taskId, const std::string& resourceId,
+    int64_t units, int64_t nowEpoch)
+{
+    const std::string payload = SerializePayload(op, taskId, resourceId, units, nowEpoch);
+    char checksum[17] = {0};
+    std::snprintf(checksum, sizeof(checksum), "%016llx",
+        static_cast<unsigned long long>(Fnv1a(payload)));
+    std::string line = payload;
+    line += '\t';
+    line += checksum;
+    line += '\n';
+    return line;
+}
+
 } // namespace
 
 ResourceLedger::ResourceLedger(const std::string& walPath)
@@ -336,19 +352,63 @@ int32_t ResourceLedger::AppendLocked(char op, const std::string& taskId,
     if (appendOffset < 0) {
         return SHUYUAN_ERR_IO;
     }
-    const std::string payload = SerializePayload(op, taskId, resourceId, units, nowEpoch);
-    std::string line = payload;
-    line += '\t';
-    char checksum[17] = {0};
-    std::snprintf(checksum, sizeof(checksum), "%016llx",
-        static_cast<unsigned long long>(Fnv1a(payload)));
-    line += checksum;
-    line += '\n';
+    const std::string line = SerializeLine(op, taskId, resourceId, units, nowEpoch);
     if (!WriteAll(walFd_, line) || fsync(walFd_) != 0) {
         // 写入/落盘失败时把文件截回追加前的位置，避免半行污染后续重放。
         (void)ftruncate(walFd_, appendOffset);
         (void)fsync(walFd_);
         return SHUYUAN_ERR_IO;
+    }
+    const int64_t endOffset = static_cast<int64_t>(appendOffset) +
+        static_cast<int64_t>(line.size());
+    if (endOffset >= WAL_COMPACT_THRESHOLD_BYTES) {
+        // 压缩失败不能回滚本次业务写入；旧 WAL 仍完整，下次追加再试。
+        (void)CompactLocked();
+    }
+    return SHUYUAN_OK;
+}
+
+int32_t ResourceLedger::CompactLocked()
+{
+    if (walFd_ < 0 || walPath_.empty()) {
+        return SHUYUAN_OK;
+    }
+    const std::string tmpPath = walPath_ + ".compact";
+    const int tmpFd = open(tmpPath.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_APPEND | O_CLOEXEC,
+        0600);
+    if (tmpFd < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    int32_t ret = SHUYUAN_OK;
+    for (const auto& task : leases_) {
+        for (const auto& resource : task.second) {
+            const std::string line = SerializeLine('A', task.first, resource.first,
+                resource.second.units, resource.second.acquiredAtEpoch);
+            if (!WriteAll(tmpFd, line)) {
+                ret = SHUYUAN_ERR_IO;
+                break;
+            }
+        }
+        if (ret != SHUYUAN_OK) {
+            break;
+        }
+    }
+    if (ret == SHUYUAN_OK && fsync(tmpFd) != 0) {
+        ret = SHUYUAN_ERR_IO;
+    }
+    if (ret == SHUYUAN_OK && rename(tmpPath.c_str(), walPath_.c_str()) != 0) {
+        ret = SHUYUAN_ERR_IO;
+    }
+    if (ret != SHUYUAN_OK) {
+        close(tmpFd);
+        unlink(tmpPath.c_str());
+        return ret;
+    }
+    // rename 后 tmpFd 已指向正式路径；先换 fd，再关闭旧 inode，避免留下不可写句柄。
+    const int oldFd = walFd_;
+    walFd_ = tmpFd;
+    if (oldFd >= 0) {
+        close(oldFd);
     }
     return SHUYUAN_OK;
 }
@@ -617,6 +677,12 @@ size_t ResourceLedger::ListTaskIds(std::vector<std::string>& taskIds) const
         taskIds.push_back(task.first);
     }
     return taskIds.size();
+}
+
+int32_t ResourceLedger::Compact()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return CompactLocked();
 }
 
 size_t ResourceLedger::Size() const

@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * P1 资源借还账本：任务申请的资源必须有登记，释放必须有回执。
- * 支持可选追加式 WAL；仍无快照/压缩，解决“掉电恢复”，不解决历史归档。
+ * 支持可选追加式 WAL；WAL 达到阈值时按当前租约生成快照并原子替换，
+ * 避免长期运行只增不减。快照不保留历史 A/R/X 明细。
  */
 #ifndef SHUYUAN_RESOURCE_LEDGER_H
 #define SHUYUAN_RESOURCE_LEDGER_H
@@ -63,6 +64,12 @@ public:
     bool Get(const std::string& taskId, const std::string& resourceId, ResourceLease& out) const;
     /** 列出当前仍持有租约的 taskId（按字典序），供启动孤儿/终态对账扫描。 */
     size_t ListTaskIds(std::vector<std::string>& taskIds) const;
+    /**
+     * 把 WAL 重写为“当前租约”快照并原子替换；不保留历史 A/R/X 明细。
+     * 无 WAL 时为空操作；写临时文件/fsync/rename 失败返回 SHUYUAN_ERR_IO，旧 WAL 不变。
+     * 自动压缩在追加后触发（阈值见实现），此入口供测试与显式维护。
+     */
+    int32_t Compact();
     size_t Size() const;
     /** 清空内存并截断 WAL；仅用于测试/显式重置。 */
     void Reset();
@@ -75,6 +82,7 @@ private:
     int64_t ReleaseAllLocked(const std::string& taskId, std::string& receipt, int64_t nowEpoch);
     int32_t AppendLocked(char op, const std::string& taskId, const std::string& resourceId,
         int64_t units, int64_t nowEpoch);
+    int32_t CompactLocked();
     int32_t LoadLocked();
     int32_t TruncateLocked();
 

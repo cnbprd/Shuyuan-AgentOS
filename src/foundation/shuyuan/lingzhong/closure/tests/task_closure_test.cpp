@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <ctime>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -529,6 +530,67 @@ void TestResourceWal()
     unlink(path.c_str());
 }
 
+void TestResourceWalCompact()
+{
+    const std::string path = "/tmp/shuyuan_resource_compact_" + std::to_string(getpid()) + ".wal";
+    unlink(path.c_str());
+    struct stat before {};
+    struct stat after {};
+    {
+        ResourceLedger ledger(path);
+        ResourceLease lease;
+        Expect(ledger.Acquire("T-C1", "gpu-mem", 4, lease, 100) == SHUYUAN_OK,
+            "resource_compact_acquire_gpu");
+        Expect(ledger.Acquire("T-C1", "cpu-core", 2, lease, 101) == SHUYUAN_OK,
+            "resource_compact_acquire_cpu");
+        Expect(ledger.Acquire("T-C2", "gpu-mem", 3, lease, 102) == SHUYUAN_OK,
+            "resource_compact_acquire_second");
+        std::string receipt;
+        Expect(ledger.Release("T-C1", "gpu-mem", 1, receipt, 103) == SHUYUAN_OK,
+            "resource_compact_partial_release");
+        Expect(stat(path.c_str(), &before) == 0 && before.st_size > 0,
+            "resource_compact_wal_exists");
+        Expect(ledger.Compact() == SHUYUAN_OK, "resource_compact_ok");
+        Expect(stat(path.c_str(), &after) == 0 && after.st_size < before.st_size,
+            "resource_compact_shrinks");
+        Expect(ledger.OutstandingUnits("T-C1") == 5, "resource_compact_units_c1");
+        Expect(ledger.OutstandingUnits("T-C2") == 3, "resource_compact_units_c2");
+
+        std::FILE* fp = std::fopen(path.c_str(), "r");
+        int lines = 0;
+        bool allAcquire = true;
+        if (fp != nullptr) {
+            char buffer[512];
+            while (std::fgets(buffer, sizeof(buffer), fp) != nullptr) {
+                ++lines;
+                if (buffer[0] != 'S' || buffer[6] != '\t' || buffer[7] != 'A') {
+                    allAcquire = false;
+                }
+            }
+            std::fclose(fp);
+        }
+        Expect(fp != nullptr && lines == 3 && allAcquire, "resource_compact_only_live_leases");
+        ledger.CloseWal();
+    }
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.IsWalOpen() && ledger.OutstandingUnits("T-C1") == 5,
+            "resource_compact_reopen_c1");
+        Expect(ledger.OutstandingUnits("T-C2") == 3, "resource_compact_reopen_c2");
+        std::string receipt;
+        Expect(ledger.ReleaseAll("T-C1", receipt, 200) == 5, "resource_compact_release_c1");
+        Expect(ledger.ReleaseAll("T-C2", receipt, 201) == 3, "resource_compact_release_c2");
+        Expect(ledger.Compact() == SHUYUAN_OK, "resource_compact_empty_ok");
+        Expect(stat(path.c_str(), &after) == 0 && after.st_size == 0,
+            "resource_compact_empty_file");
+    }
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.IsWalOpen() && ledger.Size() == 0, "resource_compact_empty_reopen");
+    }
+    unlink(path.c_str());
+}
+
 } // namespace
 
 int main()
@@ -546,6 +608,7 @@ int main()
     TestWalPersistence();
     TestResourceLedger();
     TestResourceWal();
+    TestResourceWalCompact();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);
