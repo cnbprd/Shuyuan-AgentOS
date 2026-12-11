@@ -92,13 +92,13 @@ ninja -w dupbuild=warn -C out/qemu-loongarch64-linux \
 - typed 客户端同时验证：TTL 1 秒后任务自动 `expired`；`UNKNOWN` 对账 1 秒后自动 `failed`。
 - `/root/oh/qemu_S1.log`（资源账本最终版本，`system_S.img`）：typed 客户端在主任务进入 `SUCCEEDED` 前借 16 单位 `gpu-mem`，终态后读回 0，证明终态自动清退；另建 TTL 任务借 4 单位 `cpu-core`，显式释放并校验回执和余额归零；再建一个持有 8 单位 `gpu-mem` 的 TTL 任务，到期收口为 `expired` 后余额自动归零，证明扫描线程不会留下孤儿租约。三条测试均 `exit code : 0`。
 - `/root/oh/qemu_U.log`（启动对账 fixture，`system_U`/`userdata_U`）：任务账本中 `T-TERM` 为 `SUCCEEDED` 且持有 5 单位 `gpu-mem`，`T-ORPHAN` 无任务记录且持有 3 单位 `cpu-core`；启动后 `resource.wal` 写出两条 `X`，typed 客户端 `exit code : 0`。
-- `/root/oh/qemu_V.log`（资源 WAL 压缩 fixture，`system_V`/`userdata_V`）：预置 70,000 条 `A`、4,480,000 B 的孤儿 WAL；启动对账追加 `X` 后越过 4 MiB 阈值，按空账本重写并原子替换，启动后 `resource.wal` 701 B；typed 客户端 `exit code : 0`。
+- `/root/oh/qemu_V.log`（资源 WAL 压缩 fixture，`system_V`/`userdata_V`）：预置 70,000 条 `A`、4,480,000 B 的孤儿 WAL；启动对账追加 `X` 后越过 4 MiB 阈值，按空账本重写并原子替换；typed 客户端随后写入 7 条，最终 `resource.wal` 701 B；typed 客户端 `exit code : 0`。
 
 **运行中发现并修掉的真实缺陷**：灵台 `taskSeq_` 每次启动从 0 开始，重启后重新生成 `T-2001`，与 WAL 中旧任务撞 ID，令终按幂等返回旧终态，客户端拿到 version≠2。现改为 `taskId = T-<microseconds>-<pid>-<seq>`，跨重启唯一。
 
 ## 还没做的
 
-- **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 把 4,480,000 B 压缩到 701 B；仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、任务 WAL 压缩/轮转、真实文件句柄/显存回收。
+- **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 启动压缩把 4,480,000 B 重写为空账本，typed 写入 7 条后 701 B；仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、任务 WAL 压缩/轮转、真实文件句柄/显存回收。
 - **没有通政消息总线**：没有 ACK/重试/毒消息隔离；`ListDeadLetters` 只是状态查询，不是可重放队列。
 - **没有审计落盘/WORM**：任务 WAL 不是审计链，审批记录也未持久化。
 - **没有完整 typed 业务编排**：typed 客户端覆盖 `Attach -> PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`、TTL、UNKNOWN 对账和 WAL 探针，但没有接知止审批、百工执行回执、和鸣结果校验。

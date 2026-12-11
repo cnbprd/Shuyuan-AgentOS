@@ -383,7 +383,7 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - QEMU x86_64 `system_S.img`（资源/TTL 最终版本）三条均 `exit 0`，证据 `/root/oh/qemu_S1.log` 第 1222、1248、1274 行；typed 客户端验证终态释放 16 单位 `gpu-mem`、显式释放 4 单位 `cpu-core` 的回执、持有 8 单位 `gpu-mem` 的 TTL 任务到期后余额归零。
 - QEMU x86_64 资源 WAL 单探针跨重启（2026-12-12，`system_T.img` 为 `system_S.img` 替换新 `liblingzhong_service`、`liblingtai_service` 与 typed client 后的测试镜像）：首次启动 typed 客户端创建 `qemu-resource-wal-persist` 并借 7 单位 `gpu-mem`，QEMU 被 `timeout` 终止；第二次启动同一 `userdata_T.img`，服务从 `resource.wal` 重放该租约，typed 客户端读回 7、显式释放、余额归零。两次 demo/raw/typed 三条均 `exit 0`；WAL 记录为 `A -> R`，释放后 `/shuyuan/resource.wal` 1,402 B。证据 `/root/oh/qemu_T4.log`、`/root/oh/qemu_T5.log`。
 - QEMU x86_64 启动资源对账 fixture（2026-12-12，`system_U.img` / `userdata_U.img`）：预置 `T-TERM`（任务账本中为 `SUCCEEDED`，持有 5 单位 `gpu-mem`）与 `T-ORPHAN`（任务账本无记录，持有 3 单位 `cpu-core`）。启动后 `resource.wal` 出现两条 `X` 记录，两条租约均被启动对账释放；typed 客户端仍 `exit code : 0`。证据 `/root/oh/qemu_U.log`、`/tmp/resource_U_after.wal`（本地测试产物，未入库）。
-- QEMU x86_64 资源 WAL 自动压缩 fixture（2026-12-12，`system_V.img` / `userdata_V.img`）：预置 `T-COMPACT` 的 70,000 条 `A` 记录，`resource.wal` 4,480,000 B；启动时按孤儿租约释放，`ReleaseAll` 追加 `X` 后越过 4 MiB 阈值，按空账本重写并原子替换，启动后 `resource.wal` 701 B；typed 客户端 `exit code : 0`。证据 `/root/oh/qemu_V.log`、`/root/oh/resource_V_after.wal`（本地测试产物，未入库）。
+- QEMU x86_64 资源 WAL 自动压缩 fixture（2026-12-12，`system_V.img` / `userdata_V.img`）：预置 `T-COMPACT` 的 70,000 条 `A` 记录，`resource.wal` 4,480,000 B；启动时按孤儿租约释放，`ReleaseAll` 追加 `X` 后越过 4 MiB 阈值，按空账本重写并原子替换；typed 客户端随后写入 7 条记录，最终 `resource.wal` 701 B；typed 客户端 `exit code : 0`。证据 `/root/oh/qemu_V.log`、`/root/oh/resource_V_after.wal`（本地测试产物，未入库）。
 
 **必须保留的边界**：
 
