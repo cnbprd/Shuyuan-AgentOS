@@ -255,6 +255,7 @@
 - `unload-gsgpu.sh`：反序 `rmmod`。
 - `check-gsgpu-module.sh`：主机侧只读门禁，检查 ELF/vermagic/depends/`DRM_LOONGSON`/`FB_EFI`。
 - `system-gsgpu-test.img`：P0 `system.img` 的副本，已把六个模块与两个脚本注入 `/system/lib/modules/gsgpu/`；未加 init 自动加载。
+- `flash-test/`：硬链接测试刷机目录，按 P0 `flash.sh` 的 `name.img` 约定放好 `efi.img`/`ramdisk.img`/`system.img`/`vendor.img`/`userdata.img` 与测试 `vmlinux.efi`，另附刷机命令与串口检查项；硬链接不额外占空间。
 - `SHA256SUMS`：17 个文件全部 `OK`（含两个镜像与测试内核）。
 
 **测试内核**
