@@ -251,19 +251,29 @@
 - `load-gsgpu.sh`：设备端按序 `insmod`，已加载跳过，失败即停并打印 `dmesg` 关键行。
 - `unload-gsgpu.sh`：反序 `rmmod`。
 - `check-gsgpu-module.sh`：主机侧只读门禁，检查 ELF/vermagic/depends/`DRM_LOONGSON`/`FB_EFI`。
-- `SHA256SUMS`：11 个文件全部 `OK`。
+- `system-gsgpu-test.img`：P0 `system.img` 的副本，已把五个模块与两个脚本注入 `/system/lib/modules/gsgpu/`；未加 init 自动加载。
+- `SHA256SUMS`：12 个文件全部 `OK`（含系统镜像）。
 
 **已验证**
 
 - 用“实编 `.config` 复制件 + 关 `DRM_LOONGSON`”跑门禁：`PASS（0 FAIL, 0 WARN）`。
 - 用 mock `insmod` 跑装载脚本：实际顺序就是 `drm_buddy.ko` → `gpu-sched.ko` → `drm_ttm_helper.ko` → `regmap-i2c.ko` → `gsgpu.ko`；mock `rmmod` 验证卸载为严格反序。
+- 系统镜像注入后 `e2fsck -fn` 干净；八个文件从镜像 `dump` 后哈希与包内源文件一致；目录/文件 `security.selinux=u:object_r:system_lib_file:s0`。
 - 没有在真机 `insmod`，没有 probe，没有 `glmark2-es2`。
+
+**系统镜像**
+
+- 基线：原 P0 `system.img`，SHA256 `f441a03c31a0b83a28fb0aa9bffabc68ce3056c1b329f10b937d773484cd27ff`；原文件未修改。
+- 新镜像：`release/gsgpu-prep-20261211/system-gsgpu-test.img`，SHA256 `afc42ea502de38d881926b6bcc9329e64a5510021036e7f0586c979454d86e51`。
+- 镜像内路径：`/system/lib/modules/gsgpu/`；`.ko` 与 `modules.load` 模式 0644，脚本 0755。
+- 没有加 init 自动加载 cfg；镜像启动不会自动 `insmod`，模块在 P0 内核下保持惰性。刷入后手动执行 `sh /system/lib/modules/gsgpu/load-gsgpu.sh`。
+- 这个镜像只解决“模块随系统镜像到位”，不解决 P0 内核缺 `DRM_SCHED`/`DRM_BUDDY` 的问题；仍必须配测试内核才能 probe。
 
 **上机前置**
 
 1. 先有测试内核：关 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作 select 载体，保留 `CONFIG_FB_EFI=y`；P0 的 `kernel.config` 不满足。
-2. 把包放到 `/data/gsgpu-modules/`（保留 `modules/` 子目录），或重打包进 `vendor.img` 的 `/vendor/lib/modules/`。
-3. 串口/root shell 执行 `/data/gsgpu-modules/load-gsgpu.sh`；若 `insmod` 报 `avc: denied`，先定位是 `shell` 还是 `init` 域，实验室可临时 `setenforce 0`，但不进发布镜像。
+2. 模块传输有三条：刷入 `system-gsgpu-test.img` 后走 `/system/lib/modules/gsgpu/`；或把包放到 `/data/gsgpu-modules/`（保留 `modules/` 子目录）；或重打包进 `vendor.img` 的 `/vendor/lib/modules/`。
+3. 串口/root shell 执行 `/system/lib/modules/gsgpu/load-gsgpu.sh`（若用 `/data` 则换成对应路径）；若 `insmod` 报 `avc: denied`，先定位是 `shell` 还是 `init` 域，实验室可临时 `setenforce 0`，但不进发布镜像。
 4. 只有 `lsmod` 出现五个模块、`/dev/dri/card0` 与 `renderD128` 出现，才谈 `glmark2-es2`。
 
 **不能做**：不要把本包直接塞进 P0 `vendor.img` 就上电。P0 内核没有 `DRM_SCHED`/`DRM_BUDDY` 模块，且 `lsdc` 会先绑定 7A2000；`vermagic` 相同不等于能加载。
