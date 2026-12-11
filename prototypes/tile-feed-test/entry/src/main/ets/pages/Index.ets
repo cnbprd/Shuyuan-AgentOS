@@ -1,8 +1,4 @@
-interface BriefItem {
-  title: string;
-  detail: string;
-  source: string;
-}
+import { MockTileFeed, TileDelta, TileSnapshot } from '../feed/TileFeed';
 
 interface LogLine {
   seq: number;
@@ -31,54 +27,64 @@ struct Index {
   @State private followTail: boolean = true;
   @State private page: number = 0;
   @State private briefRevision: number = 1;
-  @State private briefUpdated: string = '09:41:02';
+  @State private briefUpdated: string = '--:--:--';
+  @State private briefTitle: string = '7A2000 显示链路：LG110 probe 已进入等待态';
+  @State private briefDetail: string = '当前阻塞：混合负载下 GPU fault 计数未归零；先在 1080p 单屏下复测。';
+  @State private briefSource: string = '监观';
+  @State private briefPages: number = 3;
   @State private revision: number = 12;
-  @State private logUpdated: string = '09:41:02';
-  @State private logSeq: number = 3;
+  @State private logUpdated: string = '--:--:--';
+  @State private taskTitle: string = '任务 #A17 · 生成验收报告';
+  @State private taskProgress: number = 62;
+  @State private taskStep: string = '3 / 5';
   @State private pending: number = 0;
   @State private wide: boolean = false;
+  @State private skySnap: TileSnapshot = {
+    tileId: 'sky',
+    revision: 0,
+    updatedAt: 0,
+    lastSuccessAt: 0,
+    freshness: 'live',
+    source: '监观',
+    payload: {
+      time: '--:--:--',
+      network: '有线 · 1G',
+      cpu: '18%',
+      memory: '5.2 / 16 GB'
+    }
+  };
+  @State private abilitySnap: TileSnapshot = {
+    tileId: 'ability',
+    revision: 0,
+    updatedAt: 0,
+    lastSuccessAt: 0,
+    freshness: 'live',
+    source: '灵枢',
+    payload: {
+      title: '问天',
+      subtitle: '全局搜索 / 意图入口',
+      action: 'Super'
+    }
+  };
   @State private logs: LogLine[] = [];
   @State private visibleLogs: LogLine[] = [];
-  @State private briefs: BriefItem[] = [
-    {
-      title: '7A2000 显示链路：LG110 probe 已进入等待态',
-      detail: '当前阻塞：混合负载下 GPU fault 计数未归零；先在 1080p 单屏下复测。',
-      source: '监观'
-    },
-    {
-      title: '灵台任务 #A17：验收报告正在生成',
-      detail: '步骤 3/5：汇总 gsgpu 哈希与串口日志；预计 4 分钟内完成。',
-      source: '灵台'
-    },
-    {
-      title: '通政司：2 条新奏报待分流',
-      detail: '一条来自知止审批，一条来自太仓配额；默认不打断当前任务。',
-      source: '通政'
-    }
-  ];
 
   private clockTimer: number = -1;
-  private pageTimer: number = -1;
-  private logTimer: number = -1;
+  private feed: MockTileFeed = new MockTileFeed();
+  private unsubBrief: () => void = () => {};
+  private unsubTask: () => void = () => {};
+  private unsubSky: () => void = () => {};
 
   aboutToAppear(): void {
     this.logs = this.initialLogs();
     this.visibleLogs = this.logs.slice(-3);
     this.now = this.stamp();
-    this.briefUpdated = this.stamp();
-    this.logUpdated = this.stamp();
 
     this.clockTimer = setInterval(() => {
       this.now = this.stamp();
     }, 1000);
 
-    this.pageTimer = setInterval(() => {
-      this.advanceBrief();
-    }, 6000);
-
-    this.logTimer = setInterval(() => {
-      this.appendLog();
-    }, 2200);
+    this.connectFeed();
   }
 
   aboutToDisappear(): void {
@@ -86,14 +92,148 @@ struct Index {
       clearInterval(this.clockTimer);
       this.clockTimer = -1;
     }
-    if (this.pageTimer >= 0) {
-      clearInterval(this.pageTimer);
-      this.pageTimer = -1;
+    this.unsubBrief();
+    this.unsubTask();
+    this.unsubSky();
+    this.feed.dispose();
+  }
+
+  private connectFeed(): void {
+    this.feed.start();
+    this.feed.getSnapshot('brief').then((snapshot: TileSnapshot) => {
+      this.applyBriefSnapshot(snapshot);
+      this.feed.setPriority('brief', 'visible');
+      this.unsubBrief = this.feed.subscribe('brief', (delta: TileDelta) => {
+        this.applyBriefDelta(delta);
+      });
+    }).catch(() => {
+    });
+
+    this.feed.getSnapshot('task').then((snapshot: TileSnapshot) => {
+      this.applyTaskSnapshot(snapshot);
+      this.feed.setPriority('task', 'visible');
+      this.unsubTask = this.feed.subscribe('task', (delta: TileDelta) => {
+        this.applyTaskDelta(delta);
+      });
+    }).catch(() => {
+    });
+
+    this.feed.getSnapshot('sky').then((snapshot: TileSnapshot) => {
+      this.skySnap = snapshot;
+      this.feed.setPriority('sky', 'visible');
+      this.unsubSky = this.feed.subscribe('sky', (delta: TileDelta) => {
+        this.applySkyDelta(delta);
+      });
+    }).catch(() => {
+    });
+
+    this.feed.getSnapshot('ability').then((snapshot: TileSnapshot) => {
+      this.abilitySnap = snapshot;
+    }).catch(() => {
+    });
+  }
+
+  private applyBriefSnapshot(snapshot: TileSnapshot): void {
+    this.briefRevision = snapshot.revision;
+    this.briefUpdated = this.formatMs(snapshot.updatedAt);
+    this.briefPages = snapshot.payload.pages !== undefined ? snapshot.payload.pages : 3;
+    this.page = (snapshot.payload.page !== undefined ? snapshot.payload.page : 1) - 1;
+    if (this.page < 0) {
+      this.page = 0;
     }
-    if (this.logTimer >= 0) {
-      clearInterval(this.logTimer);
-      this.logTimer = -1;
+    if (snapshot.payload.title !== undefined) {
+      this.briefTitle = snapshot.payload.title;
     }
+    if (snapshot.payload.detail !== undefined) {
+      this.briefDetail = snapshot.payload.detail;
+    }
+    if (snapshot.payload.source !== undefined) {
+      this.briefSource = snapshot.payload.source;
+    }
+  }
+
+  private applyBriefDelta(delta: TileDelta): void {
+    if (this.paused || this.reducedMotion || this.stale) {
+      return;
+    }
+    const patch = delta.patch;
+    this.briefRevision = delta.revision;
+    this.briefUpdated = this.formatMs(delta.updatedAt);
+    if (patch.title !== undefined) {
+      this.briefTitle = patch.title;
+    }
+    if (patch.detail !== undefined) {
+      this.briefDetail = patch.detail;
+    }
+    if (patch.source !== undefined) {
+      this.briefSource = patch.source;
+    }
+    if (patch.pages !== undefined) {
+      this.briefPages = patch.pages;
+    }
+    if (patch.page !== undefined) {
+      this.page = patch.page - 1;
+      if (this.page < 0) {
+        this.page = 0;
+      }
+    }
+  }
+
+  private applyTaskSnapshot(snapshot: TileSnapshot): void {
+    this.revision = snapshot.revision;
+    this.logUpdated = this.formatMs(snapshot.updatedAt);
+    this.taskTitle = snapshot.payload.title !== undefined ? snapshot.payload.title : this.taskTitle;
+    this.taskProgress = snapshot.payload.progress !== undefined ? snapshot.payload.progress : this.taskProgress;
+    this.taskStep = snapshot.payload.step !== undefined ? snapshot.payload.step : this.taskStep;
+    this.logs = snapshot.payload.logs !== undefined ? snapshot.payload.logs : [];
+    this.visibleLogs = this.logs.slice(-3);
+  }
+
+  private applyTaskDelta(delta: TileDelta): void {
+    if (this.paused || this.reducedMotion || this.stale) {
+      return;
+    }
+    const patch = delta.patch;
+    this.revision = delta.revision;
+    this.logUpdated = this.formatMs(delta.updatedAt);
+    if (patch.title !== undefined) {
+      this.taskTitle = patch.title;
+    }
+    if (patch.progress !== undefined) {
+      this.taskProgress = patch.progress;
+    }
+    if (patch.step !== undefined) {
+      this.taskStep = patch.step;
+    }
+    if (patch.logs !== undefined) {
+      this.logs = patch.logs;
+      if (this.followTail) {
+        this.visibleLogs = this.logs.slice(-3);
+      } else {
+        this.pending += 1;
+      }
+    }
+  }
+
+  private applySkyDelta(delta: TileDelta): void {
+    if (this.paused || this.reducedMotion || this.stale) {
+      return;
+    }
+    const current = this.skySnap.payload;
+    this.skySnap = {
+      tileId: 'sky',
+      revision: delta.revision,
+      updatedAt: delta.updatedAt,
+      lastSuccessAt: delta.updatedAt,
+      freshness: 'live',
+      source: this.skySnap.source,
+      payload: {
+        time: delta.patch.time !== undefined ? delta.patch.time : current.time,
+        network: delta.patch.network !== undefined ? delta.patch.network : current.network,
+        cpu: delta.patch.cpu !== undefined ? delta.patch.cpu : current.cpu,
+        memory: delta.patch.memory !== undefined ? delta.patch.memory : current.memory
+      }
+    };
   }
 
   private initialLogs(): LogLine[] {
@@ -113,11 +253,23 @@ struct Index {
     return `${this.two(date.getHours())}:${this.two(date.getMinutes())}:${this.two(date.getSeconds())}`;
   }
 
+  private formatMs(ms: number): string {
+    if (ms <= 0) {
+      return '--:--:--';
+    }
+    const date = new Date(ms);
+    return `${this.two(date.getHours())}:${this.two(date.getMinutes())}:${this.two(date.getSeconds())}`;
+  }
+
+  private value(input: string | undefined, fallback: string): string {
+    return input !== undefined ? input : fallback;
+  }
+
   private freshnessLabel(): string {
     if (this.stale) {
       return 'STALE';
     }
-    if (this.paused) {
+    if (this.paused || this.reducedMotion) {
       return 'PAUSED';
     }
     return 'LIVE';
@@ -127,49 +279,10 @@ struct Index {
     if (this.stale) {
       return this.amber;
     }
-    if (this.paused) {
+    if (this.paused || this.reducedMotion) {
       return this.muted;
     }
     return this.green;
-  }
-
-  private advanceBrief(): void {
-    if (this.paused || this.reducedMotion || this.stale) {
-      return;
-    }
-    this.page = (this.page + 1) % this.briefs.length;
-    this.briefRevision += 1;
-    this.briefUpdated = this.stamp();
-  }
-
-  private appendLog(): void {
-    if (this.paused || this.reducedMotion || this.stale) {
-      return;
-    }
-    const messages: string[] = [
-      'ttm: eviction pass 12ms',
-      'ipc: reply 0 (9ms)',
-      'lingtai: step progress +1',
-      'drm: fence wait 4ms',
-      'ledger: revision persisted'
-    ];
-    this.logSeq += 1;
-    const index: number = this.logSeq % messages.length;
-    const level: string = index === 3 ? 'WARN' : (index === 0 ? 'INFO' : 'OK');
-    const next: LogLine = {
-      seq: this.logSeq,
-      level: level,
-      text: messages[index]
-    };
-    this.logs = this.logs.concat([next]).slice(-40);
-    this.revision += 1;
-    this.logUpdated = this.stamp();
-
-    if (this.followTail) {
-      this.visibleLogs = this.logs.slice(-3);
-    } else {
-      this.pending += 1;
-    }
   }
 
   private toggleFollow(): void {
@@ -191,12 +304,29 @@ struct Index {
     this.page = 0;
     this.briefRevision = 1;
     this.revision = 12;
-    this.logSeq = 3;
     this.pending = 0;
     this.logs = this.initialLogs();
     this.visibleLogs = this.logs.slice(-3);
-    this.briefUpdated = this.stamp();
-    this.logUpdated = this.stamp();
+    this.briefUpdated = '--:--:--';
+    this.logUpdated = '--:--:--';
+    this.feed.reset();
+    this.feed.start();
+    this.feed.getSnapshot('brief').then((snapshot: TileSnapshot) => {
+      this.applyBriefSnapshot(snapshot);
+    }).catch(() => {
+    });
+    this.feed.getSnapshot('task').then((snapshot: TileSnapshot) => {
+      this.applyTaskSnapshot(snapshot);
+    }).catch(() => {
+    });
+    this.feed.getSnapshot('sky').then((snapshot: TileSnapshot) => {
+      this.skySnap = snapshot;
+    }).catch(() => {
+    });
+    this.feed.getSnapshot('ability').then((snapshot: TileSnapshot) => {
+      this.abilitySnap = snapshot;
+    }).catch(() => {
+    });
   }
 
   @Builder
@@ -211,6 +341,10 @@ struct Index {
           .fontSize(11)
           .fontColor(this.faint)
           .fontFamily('monospace')
+        Text('TileFeed mock')
+          .fontSize(10)
+          .fontColor(this.faint)
+          .fontFamily('monospace')
         Text(this.freshnessLabel())
           .fontSize(10)
           .fontColor(this.freshnessColor())
@@ -218,13 +352,14 @@ struct Index {
       }
       .width('100%')
 
-      Text('2×1 奏报流 / 2×2 任务日志')
-        .fontSize(25)
+      Text('2×1 奏报 / 天象 / 能力 · 2×2 任务日志')
+        .fontSize(24)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.ink)
+        .maxLines(2)
         .width('100%')
 
-      Text('只验证交互：分页、暂停、减少动态、断流 stale、日志上翻不抢滚动。')
+      Text('四类磁贴同屏：奏报、天象、能力、任务日志；滚动磁贴预算 2/2。')
         .fontSize(12)
         .fontColor(this.muted)
         .lineHeight(19)
@@ -246,7 +381,7 @@ struct Index {
             .fontSize(11)
             .fontColor(this.freshnessColor())
         }
-        Text(`${this.page + 1}/${this.briefs.length}`)
+        Text(`${this.page + 1}/${this.briefPages}`)
           .fontSize(10)
           .fontColor(this.faint)
           .fontFamily('monospace')
@@ -254,7 +389,7 @@ struct Index {
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
 
-      Text(this.briefs[this.page].title)
+      Text(this.briefTitle)
         .fontSize(19)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.ink)
@@ -263,7 +398,7 @@ struct Index {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
 
-      Text(this.briefs[this.page].detail)
+      Text(this.briefDetail)
         .fontSize(12)
         .fontColor(this.muted)
         .lineHeight(19)
@@ -276,7 +411,7 @@ struct Index {
         .margin({ top: 2, bottom: 2 })
 
       Row() {
-        Text(`${this.briefs[this.page].source} · ${this.briefUpdated}`)
+        Text(`${this.briefSource} · ${this.briefUpdated}`)
           .fontSize(10)
           .fontColor(this.faint)
           .fontFamily('monospace')
@@ -309,25 +444,31 @@ struct Index {
             .fontSize(11)
             .fontColor(this.freshnessColor())
         }
-        Text(`rev ${this.revision}`)
-          .fontSize(10)
-          .fontColor(this.faint)
-          .fontFamily('monospace')
+        Row({ space: 8 }) {
+          Text(`rev ${this.revision}`)
+            .fontSize(10)
+            .fontColor(this.faint)
+            .fontFamily('monospace')
+          Text(this.freshnessLabel())
+            .fontSize(10)
+            .fontColor(this.freshnessColor())
+            .fontFamily('monospace')
+        }
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceBetween)
 
-      Text('任务 #A17 · 生成验收报告')
+      Text(this.taskTitle)
         .fontSize(17)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.ink)
         .width('100%')
 
       Row() {
-        Text('进度 62%')
+        Text(`进度 ${this.taskProgress}%`)
           .fontSize(11)
           .fontColor(this.cyan)
-        Text('步骤 3/5 · 日志尾部跟随')
+        Text(`步骤 ${this.taskStep} · ${this.followTail ? '日志尾部跟随' : '视图已冻结'}`)
           .fontSize(11)
           .fontColor(this.faint)
       }
@@ -341,7 +482,7 @@ struct Index {
           .backgroundColor('#243039')
           .borderRadius(2)
         Row()
-          .width('62%')
+          .width(`${this.taskProgress}%`)
           .height(4)
           .backgroundColor(this.cyan)
           .borderRadius(2)
@@ -426,37 +567,148 @@ struct Index {
   }
 
   @Builder
-  ControlRow(title: string, desc: string, isOn: boolean) {
-    Row({ space: 10 }) {
-      Column({ space: 3 }) {
-        Text(title)
-          .fontSize(13)
-          .fontColor(this.ink)
-        Text(desc)
+  SkyTile() {
+    Column({ space: 8 }) {
+      Row() {
+        Row({ space: 6 }) {
+          Text('●')
+            .fontSize(9)
+            .fontColor(this.freshnessColor())
+          Text('天象 · 太仓/网络')
+            .fontSize(11)
+            .fontColor(this.cyan)
+        }
+        Text('LOW 5s')
           .fontSize(10)
           .fontColor(this.faint)
-          .lineHeight(15)
+          .fontFamily('monospace')
       }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
 
-      Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .onChange((value: boolean) => {
-          if (title === '暂停刷新') {
-            this.paused = value;
-          } else if (title === '减少动态效果') {
-            this.reducedMotion = value;
-          } else if (title === '强制断流') {
-            this.stale = value;
-            if (!value) {
-              this.briefUpdated = this.stamp();
-              this.logUpdated = this.stamp();
-            }
-          }
-        })
+      Row() {
+        Text(this.value(this.skySnap.payload.time, '--:--:--'))
+          .fontSize(26)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.ink)
+          .fontFamily('monospace')
+        Text(this.value(this.skySnap.payload.network, '有线 · 1G'))
+          .fontSize(10)
+          .fontColor(this.muted)
+          .layoutWeight(1)
+          .textAlign(TextAlign.End)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+
+      Row({ space: 18 }) {
+        this.Metric('CPU', this.value(this.skySnap.payload.cpu, '--'))
+        this.Metric('内存', this.value(this.skySnap.payload.memory, '--'))
+        this.Metric('刷新', '5s')
+      }
+      .width('100%')
+
+      Blank()
+
+      Row() {
+        Text(`${this.skySnap.source} · ${this.formatMs(this.skySnap.updatedAt)}`)
+          .fontSize(10)
+          .fontColor(this.faint)
+          .fontFamily('monospace')
+        Text(this.freshnessLabel())
+          .fontSize(10)
+          .fontColor(this.freshnessColor())
+          .fontFamily('monospace')
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
     }
     .width('100%')
-    .padding({ top: 9, bottom: 9 })
+    .height(184)
+    .padding(16)
+    .backgroundColor(this.panel)
+    .borderRadius(18)
+    .border({ width: 1, color: this.line })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  Metric(label: string, value: string) {
+    Column({ space: 2 }) {
+      Text(label)
+        .fontSize(9)
+        .fontColor(this.faint)
+        .fontFamily('monospace')
+      Text(value)
+        .fontSize(13)
+        .fontColor(this.ink)
+        .fontFamily('monospace')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .alignItems(HorizontalAlign.Start)
+    .layoutWeight(1)
+  }
+
+  @Builder
+  AbilityTile() {
+    Column({ space: 10 }) {
+      Row() {
+        Row({ space: 6 }) {
+          Text('●')
+            .fontSize(9)
+            .fontColor(this.cyan)
+          Text('能力 · 固定入口')
+            .fontSize(11)
+            .fontColor(this.cyan)
+        }
+        Text('STATIC')
+          .fontSize(10)
+          .fontColor(this.faint)
+          .fontFamily('monospace')
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.SpaceBetween)
+
+      Text(this.value(this.abilitySnap.payload.title, '问天'))
+        .fontSize(22)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.ink)
+        .width('100%')
+
+      Text(this.value(this.abilitySnap.payload.subtitle, '全局搜索 / 意图入口'))
+        .fontSize(11)
+        .fontColor(this.muted)
+        .lineHeight(17)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+
+      Blank()
+
+      Row({ space: 8 }) {
+        Text(this.value(this.abilitySnap.payload.action, 'Super'))
+          .fontSize(10)
+          .fontColor(this.ink)
+          .fontFamily('monospace')
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .backgroundColor('#1A252B')
+          .borderRadius(6)
+          .border({ width: 1, color: this.line })
+        Text('灵枢 · 不滚动')
+          .fontSize(10)
+          .fontColor(this.faint)
+          .fontFamily('monospace')
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .height(184)
+    .padding(16)
+    .backgroundColor(this.panel)
+    .borderRadius(18)
+    .border({ width: 1, color: this.line })
+    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -469,11 +721,72 @@ struct Index {
         .width('100%')
         .margin({ bottom: 2 })
 
-      this.ControlRow('暂停刷新', '停掉分页与日志追加，显示 PAUSED', this.paused)
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('暂停刷新')
+            .fontSize(13)
+            .fontColor(this.ink)
+          Text('停掉分页与日志追加，显示 PAUSED')
+            .fontSize(10)
+            .fontColor(this.faint)
+            .lineHeight(15)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: $$this.paused })
+          .onChange((value: boolean) => {
+            this.paused = value;
+          })
+      }
+      .width('100%')
+      .padding({ top: 9, bottom: 9 })
+
       Divider().color(this.line)
-      this.ControlRow('减少动态效果', '冻结分页与日志，改为静态显示', this.reducedMotion)
+
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('减少动态效果')
+            .fontSize(13)
+            .fontColor(this.ink)
+          Text('冻结分页、日志与天象，改为静态显示')
+            .fontSize(10)
+            .fontColor(this.faint)
+            .lineHeight(15)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: $$this.reducedMotion })
+          .onChange((value: boolean) => {
+            this.reducedMotion = value;
+          })
+      }
+      .width('100%')
+      .padding({ top: 9, bottom: 9 })
+
       Divider().color(this.line)
-      this.ControlRow('强制断流', '保留上次快照，显示 STALE 与旧时间', this.stale)
+
+      Row({ space: 10 }) {
+        Column({ space: 3 }) {
+          Text('强制断流')
+            .fontSize(13)
+            .fontColor(this.ink)
+          Text('保留上次快照，显示 STALE 与旧时间')
+            .fontSize(10)
+            .fontColor(this.faint)
+            .lineHeight(15)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Toggle({ type: ToggleType.Switch, isOn: $$this.stale })
+          .onChange((value: boolean) => {
+            this.stale = value;
+          })
+      }
+      .width('100%')
+      .padding({ top: 9, bottom: 9 })
 
       Row({ space: 10 }) {
         Button('重置演示')
@@ -485,10 +798,25 @@ struct Index {
           .onClick(() => {
             this.resetDemo();
           })
-        Text('3A6000 预算：同时活跃滚动磁贴 ≤2')
-          .fontSize(10)
-          .fontColor(this.faint)
-          .layoutWeight(1)
+        Column({ space: 3 }) {
+          Row({ space: 4 }) {
+            Text('滚动磁贴')
+              .fontSize(10)
+              .fontColor(this.faint)
+            Text('2 / 2')
+              .fontSize(10)
+              .fontColor(this.cyan)
+              .fontFamily('monospace')
+            Text('预算')
+              .fontSize(10)
+              .fontColor(this.faint)
+          }
+          Text('天象 5s 低频 · 能力静态')
+            .fontSize(10)
+            .fontColor(this.faint)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
       }
       .width('100%')
       .margin({ top: 10 })
@@ -512,6 +840,21 @@ struct Index {
               Row({ space: 18 }) {
                 Column({ space: 18 }) {
                   this.BriefTile()
+                  Row({ space: 18 }) {
+                    Column() {
+                      this.SkyTile()
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+
+                    Column() {
+                      this.AbilityTile()
+                    }
+                    .layoutWeight(1)
+                    .alignItems(HorizontalAlign.Start)
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Top)
                   this.LogTile()
                 }
                 .layoutWeight(2)
@@ -527,6 +870,8 @@ struct Index {
               .alignItems(VerticalAlign.Top)
             } else {
               this.BriefTile()
+              this.SkyTile()
+              this.AbilityTile()
               this.LogTile()
               this.Controls()
             }
