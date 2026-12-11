@@ -1,6 +1,6 @@
 # 29 · LG110 / gsgpu 静态预研：DC 绑定、构建门槛与三条路线
 
-> 状态：**已编译通过（本机 WSL，对 6.6.76 `OBJ-7a2000` 构建树），未上机**。日期：2026-12-11；本轮补 B 路线代码级复核、HDF 接口核对与实编结果。
+> 状态：**测试内核与 `gsgpu.ko` 已编译通过（本机 WSL，6.6.76），未上机**。日期：2026-12-11；本轮补 B 路线代码级复核、HDF 接口核对、实编结果、测试内核与六模块包。
 > 对象：`leesin872/lg110-open-gpu`（LG110/7A2000 开源 GPU 栈）与当前 `7a2000_boot_defconfig` / `vmlinux.efi` 6.6.76。
 > 目的：回答“先深入 `gsgpu` 还是 `drm/loongson`”，并给出可执行的门禁，不把研究栈写成 P0 承诺。
 
@@ -240,43 +240,54 @@
 
 **一句话**：`gsgpu` 的公开树是“显示 + GPU 全栈”，不是“GPU 补丁”；B 也不是“裁剪 DC”，而是把 `gsgpu` 再端口成 render-only。短期拿 3D 帧走 A，产品级 UI 才值得为 B 立项，C 只做 Linux 侧对照。
 
-## 7. 上机前模块包（已准备）
+## 7. 上机前测试包（内核 + 六模块）
 
-`release/gsgpu-prep-20261211/` 是给 3A6000 + 7A2000 做首次 `gsgpu` probe 的模块包，**不是 P0 发布包**。
+`release/gsgpu-prep-20261211/` 是给 3A6000 + 7A2000 做首次 `gsgpu` probe 的测试包，**不是 P0 发布包**。
 
 **内容**
 
-- `modules/`：`gsgpu.ko`、`drm_buddy.ko`、`gpu-sched.ko`、`drm_ttm_helper.ko`、`regmap-i2c.ko`；`gsgpu.ko` 36 MB，含 debug_info。
-- `modules.load`：`drm_buddy` → `gpu-sched` → `drm_ttm_helper` → `regmap-i2c` → `gsgpu`。
+- `vmlinux-gsgpu-test.efi`：测试内核 EFI，28,587,008 B，`PE32+ EFI`，`#3 SMP Fri Dec 11 14:10:24 CST 2026`；SHA256 `29e24046f1f33a2fd64839694a7b8a74c06c5c6127a5bc1a569a93d70086636c`。
+- `efi-gsgpu-test.img`：P0 `efi-7a2000-nvme.img` 的副本，已用 `mcopy` 把 `/vmlinux.efi` 替换为测试内核；SHA256 `4a82033555f97c2b132e4c2a9cdd2d5efd69e0db7869bd881078af6e82331cdc`。
+- `kernel-gsgpu-test.config`：测试内核完整 `.config`；`System-gsgpu-test.map`：对应 `System.map`。
+- `modules/`：`gsgpu.ko`、`ttm.ko`、`drm_buddy.ko`、`gpu-sched.ko`、`drm_ttm_helper.ko`、`regmap-i2c.ko`；`gsgpu.ko` 36 MB，含 debug_info。
+- `modules.load`：`ttm` → `drm_buddy` → `gpu-sched` → `drm_ttm_helper` → `regmap-i2c` → `gsgpu`。
 - `load-gsgpu.sh`：设备端按序 `insmod`，已加载跳过，失败即停并打印 `dmesg` 关键行。
 - `unload-gsgpu.sh`：反序 `rmmod`。
 - `check-gsgpu-module.sh`：主机侧只读门禁，检查 ELF/vermagic/depends/`DRM_LOONGSON`/`FB_EFI`。
-- `system-gsgpu-test.img`：P0 `system.img` 的副本，已把五个模块与两个脚本注入 `/system/lib/modules/gsgpu/`；未加 init 自动加载。
-- `SHA256SUMS`：12 个文件全部 `OK`（含系统镜像）。
+- `system-gsgpu-test.img`：P0 `system.img` 的副本，已把六个模块与两个脚本注入 `/system/lib/modules/gsgpu/`；未加 init 自动加载。
+- `SHA256SUMS`：17 个文件全部 `OK`（含两个镜像与测试内核）。
+
+**测试内核**
+
+- 构建树：`/root/oh/out/kernel/OBJ-7a2000-boot/linux-6.6`；`ARCH=loongarch`、LoongArch GCC 14.1.0。
+- 关 `CONFIG_DRM_LOONGSON`；`CONFIG_DRM_AMDGPU=m` 带起 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM_HELPER`；`CONFIG_DRM_AMDGPU_USERPTR=y` 带起 `HMM_MIRROR`；保留 `CONFIG_FB_EFI=y`。
+- **关键副作用**：关掉 `lsdc` 后 `CONFIG_DRM_TTM` 从 `=y` 变成 `=m`，因此测试包必须多带一个 `ttm.ko`；`drm_ttm_helper.ko` 的 `depends` 里会多出 `ttm`。
+- `gsgpu.ko` 已对新测试内核重编，`depends=drm_ttm_helper,gpu-sched,drm_buddy,ttm,regmap-i2c`；门禁 `PASS（0 FAIL, 0 WARN）`。
 
 **已验证**
 
-- 用“实编 `.config` 复制件 + 关 `DRM_LOONGSON`”跑门禁：`PASS（0 FAIL, 0 WARN）`。
-- 用 mock `insmod` 跑装载脚本：实际顺序就是 `drm_buddy.ko` → `gpu-sched.ko` → `drm_ttm_helper.ko` → `regmap-i2c.ko` → `gsgpu.ko`；mock `rmmod` 验证卸载为严格反序。
-- 系统镜像注入后 `e2fsck -fn` 干净；八个文件从镜像 `dump` 后哈希与包内源文件一致；目录/文件 `security.selinux=u:object_r:system_lib_file:s0`。
-- 没有在真机 `insmod`，没有 probe，没有 `glmark2-es2`。
+- 已用 mock `insmod` 跑装载脚本：实际顺序就是 `ttm.ko` → `drm_buddy.ko` → `gpu-sched.ko` → `drm_ttm_helper.ko` → `regmap-i2c.ko` → `gsgpu.ko`；mock `rmmod` 验证卸载为严格反序。
+- 系统镜像注入后 `e2fsck -fn` 干净（539 inodes、84817/393215 blocks）；九个文件从镜像 `dump` 后哈希与包内源文件一致；目录/文件 `security.selinux=u:object_r:system_lib_file:s0`。
+- 已用 P0 `kernel.config` 追加 `scripts/loongarch/gsgpu-test.config` 后跑 `olddefconfig`，复现出的 11 个关键项与 `kernel-gsgpu-test.config` 完全一致（含 `DRM_LOONGSON` 关、`DRM_TTM=m`、`HMM_MIRROR=y`）；说明片段不是事后描述，而是可重放的构建入口。
+- 用 `mcopy` 从 `efi-gsgpu-test.img` 取回 `/vmlinux.efi`，SHA256 与 `vmlinux-gsgpu-test.efi` 完全一致（`29e24046...636c`）；`System-gsgpu-test.map` 中无 `lsdc`/`loongson_drm` 符号，符合测试内核关 `DRM_LOONGSON` 的口径。
+- 没有在真机 `insmod`，没有 probe，没有 `glmark2-es2`；也没有用 QEMU 成功引导测试内核（`-kernel` 直载未进入内核，不能当证据）。
 
 **系统镜像**
 
 - 基线：原 P0 `system.img`，SHA256 `f441a03c31a0b83a28fb0aa9bffabc68ce3056c1b329f10b937d773484cd27ff`；原文件未修改。
-- 新镜像：`release/gsgpu-prep-20261211/system-gsgpu-test.img`，SHA256 `afc42ea502de38d881926b6bcc9329e64a5510021036e7f0586c979454d86e51`。
+- 新镜像：`release/gsgpu-prep-20261211/system-gsgpu-test.img`，SHA256 `f0dc12ac923d1feb3bbd30daa41be1b28c332b6df75f54e2bfbcc9e287ff01a3`。
 - 镜像内路径：`/system/lib/modules/gsgpu/`；`.ko` 与 `modules.load` 模式 0644，脚本 0755。
 - 没有加 init 自动加载 cfg；镜像启动不会自动 `insmod`，模块在 P0 内核下保持惰性。刷入后手动执行 `sh /system/lib/modules/gsgpu/load-gsgpu.sh`。
-- 这个镜像只解决“模块随系统镜像到位”，不解决 P0 内核缺 `DRM_SCHED`/`DRM_BUDDY` 的问题；仍必须配测试内核才能 probe。
+- 这个镜像只解决“模块随系统镜像到位”，不解决 P0 内核缺 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM` 的问题；必须同时刷测试内核才能 probe。
 
 **上机前置**
 
-1. 先有测试内核：关 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作 select 载体，保留 `CONFIG_FB_EFI=y`；P0 的 `kernel.config` 不满足。
+1. 用 `vmlinux-gsgpu-test.efi` 替换 EFI 分区的 `/vmlinux.efi`，或直接用 `efi-gsgpu-test.img`；P0 的 `kernel.config` 不满足。
 2. 模块传输有三条：刷入 `system-gsgpu-test.img` 后走 `/system/lib/modules/gsgpu/`；或把包放到 `/data/gsgpu-modules/`（保留 `modules/` 子目录）；或重打包进 `vendor.img` 的 `/vendor/lib/modules/`。
 3. 串口/root shell 执行 `/system/lib/modules/gsgpu/load-gsgpu.sh`（若用 `/data` 则换成对应路径）；若 `insmod` 报 `avc: denied`，先定位是 `shell` 还是 `init` 域，实验室可临时 `setenforce 0`，但不进发布镜像。
-4. 只有 `lsmod` 出现五个模块、`/dev/dri/card0` 与 `renderD128` 出现，才谈 `glmark2-es2`。
+4. 只有 `lsmod` 出现六个模块、`/dev/dri/card0` 与 `renderD128` 出现，才谈 `glmark2-es2`。
 
-**不能做**：不要把本包直接塞进 P0 `vendor.img` 就上电。P0 内核没有 `DRM_SCHED`/`DRM_BUDDY` 模块，且 `lsdc` 会先绑定 7A2000；`vermagic` 相同不等于能加载。
+**不能做**：不要把本包直接塞进 P0 `vendor.img` 就上电。P0 内核没有 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM` 模块，且 `lsdc` 会先绑定 7A2000；`vermagic` 相同不等于能加载。
 
 ## 8. 来源
 

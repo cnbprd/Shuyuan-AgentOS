@@ -91,6 +91,7 @@ if [ -n "$DEPENDS" ]; then
             drm_ttm_helper) sym=CONFIG_DRM_TTM_HELPER ;;
             gpu-sched)      sym=CONFIG_DRM_SCHED ;;
             drm_buddy)      sym=CONFIG_DRM_BUDDY ;;
+            ttm)            sym=CONFIG_DRM_TTM ;;
             regmap-i2c)     sym=CONFIG_REGMAP_I2C ;;
             *)
                 warning "未知依赖 $dep，需人工补映射"
