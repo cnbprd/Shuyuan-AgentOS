@@ -240,7 +240,35 @@
 
 **一句话**：`gsgpu` 的公开树是“显示 + GPU 全栈”，不是“GPU 补丁”；B 也不是“裁剪 DC”，而是把 `gsgpu` 再端口成 render-only。短期拿 3D 帧走 A，产品级 UI 才值得为 B 立项，C 只做 Linux 侧对照。
 
-## 7. 来源
+## 7. 上机前模块包（已准备）
+
+`release/gsgpu-prep-20261211/` 是给 3A6000 + 7A2000 做首次 `gsgpu` probe 的模块包，**不是 P0 发布包**。
+
+**内容**
+
+- `modules/`：`gsgpu.ko`、`drm_buddy.ko`、`gpu-sched.ko`、`drm_ttm_helper.ko`、`regmap-i2c.ko`；`gsgpu.ko` 36 MB，含 debug_info。
+- `modules.load`：`drm_buddy` → `gpu-sched` → `drm_ttm_helper` → `regmap-i2c` → `gsgpu`。
+- `load-gsgpu.sh`：设备端按序 `insmod`，已加载跳过，失败即停并打印 `dmesg` 关键行。
+- `unload-gsgpu.sh`：反序 `rmmod`。
+- `check-gsgpu-module.sh`：主机侧只读门禁，检查 ELF/vermagic/depends/`DRM_LOONGSON`/`FB_EFI`。
+- `SHA256SUMS`：11 个文件全部 `OK`。
+
+**已验证**
+
+- 用“实编 `.config` 复制件 + 关 `DRM_LOONGSON`”跑门禁：`PASS（0 FAIL, 0 WARN）`。
+- 用 mock `insmod` 跑装载脚本：实际顺序就是 `drm_buddy.ko` → `gpu-sched.ko` → `drm_ttm_helper.ko` → `regmap-i2c.ko` → `gsgpu.ko`；mock `rmmod` 验证卸载为严格反序。
+- 没有在真机 `insmod`，没有 probe，没有 `glmark2-es2`。
+
+**上机前置**
+
+1. 先有测试内核：关 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作 select 载体，保留 `CONFIG_FB_EFI=y`；P0 的 `kernel.config` 不满足。
+2. 把包放到 `/data/gsgpu-modules/`（保留 `modules/` 子目录），或重打包进 `vendor.img` 的 `/vendor/lib/modules/`。
+3. 串口/root shell 执行 `/data/gsgpu-modules/load-gsgpu.sh`；若 `insmod` 报 `avc: denied`，先定位是 `shell` 还是 `init` 域，实验室可临时 `setenforce 0`，但不进发布镜像。
+4. 只有 `lsmod` 出现五个模块、`/dev/dri/card0` 与 `renderD128` 出现，才谈 `glmark2-es2`。
+
+**不能做**：不要把本包直接塞进 P0 `vendor.img` 就上电。P0 内核没有 `DRM_SCHED`/`DRM_BUDDY` 模块，且 `lsdc` 会先绑定 7A2000；`vermagic` 相同不等于能加载。
+
+## 8. 来源
 
 - `leesin872/lg110-open-gpu`：<https://github.com/leesin872/lg110-open-gpu>
 - `KNOWN-ISSUES.md`：<https://raw.githubusercontent.com/leesin872/lg110-open-gpu/main/KNOWN-ISSUES.md>
