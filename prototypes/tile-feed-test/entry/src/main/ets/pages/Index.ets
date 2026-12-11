@@ -36,6 +36,7 @@ struct Index {
   @State private logUpdated: string = '09:41:02';
   @State private logSeq: number = 3;
   @State private pending: number = 0;
+  @State private wide: boolean = false;
   @State private logs: LogLine[] = [];
   @State private visibleLogs: LogLine[] = [];
   @State private briefs: BriefItem[] = [
@@ -503,21 +504,46 @@ struct Index {
   build() {
     Stack() {
       Scroll() {
-        Column({ space: 18 }) {
-          this.Header()
-          this.BriefTile()
-          this.LogTile()
-          this.Controls()
+        Row() {
+          Column({ space: 18 }) {
+            this.Header()
 
-          Text(`Shuyuan AgentOS · information tile prototype · ${this.now}`)
-            .fontSize(10)
-            .fontColor(this.faint)
-            .fontFamily('monospace')
-            .width('100%')
+            if (this.wide) {
+              Row({ space: 18 }) {
+                Column({ space: 18 }) {
+                  this.BriefTile()
+                  this.LogTile()
+                }
+                .layoutWeight(2)
+                .alignItems(HorizontalAlign.Start)
+
+                Column({ space: 18 }) {
+                  this.Controls()
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+            } else {
+              this.BriefTile()
+              this.LogTile()
+              this.Controls()
+            }
+
+            Text(`Shuyuan AgentOS · information tile prototype · ${this.now}`)
+              .fontSize(10)
+              .fontColor(this.faint)
+              .fontFamily('monospace')
+              .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 1360 })
+          .padding({ left: 20, right: 20, top: 56, bottom: 44 })
+          .alignItems(HorizontalAlign.Start)
         }
         .width('100%')
-        .padding({ left: 20, right: 20, top: 56, bottom: 44 })
-        .alignItems(HorizontalAlign.Start)
+        .justifyContent(FlexAlign.Center)
       }
       .width('100%')
       .height('100%')
@@ -526,5 +552,9 @@ struct Index {
     .width('100%')
     .height('100%')
     .backgroundColor(this.bg)
+    .onAreaChange((_oldValue: Area, newValue: Area) => {
+      const width = parseFloat(newValue.width.toString());
+      this.wide = width >= 760;
+    })
   }
 }
