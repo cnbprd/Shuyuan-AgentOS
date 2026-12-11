@@ -44,6 +44,18 @@ def save_pngs(alpha: Image.Image) -> None:
             )
 
 
+def save_hero_pngs(alpha: Image.Image) -> None:
+    """玄青底成片：保留“中间黑 S、左右白瓣”的观感，用于头像/图标/深底海报。"""
+    for size in (2048, 1024, 512, 256, 128, 64, 32, 16):
+        tile = Image.new("RGBA", (size, size), DARK)
+        tile.alpha_composite(render(alpha, WHITE, size))
+        tile.convert("RGB").save(
+            ROOT / f"shuyuan-logo-primary-hero-dark-{size}.png",
+            optimize=True,
+            compress_level=9,
+        )
+
+
 def save_svgs() -> None:
     source = SVG.read_text(encoding="utf-8")
     current = source.replace('fill="#F5F7F2"', 'fill="currentColor"')
@@ -138,7 +150,7 @@ def make_preview(alpha: Image.Image) -> None:
     dark_mark = render(alpha, DARK, 300)
     transparent_panel = checkerboard((500, 620), 20, "#3C5959", "#4C6B6B")
 
-    panel(canvas, (84, 190, 584, 810), "#0B2426", "深色底 / 白色标", white_mark, WHITE)
+    panel(canvas, (84, 190, 584, 810), DARK, "玄青底 / 白色标", white_mark, WHITE)
     panel(canvas, (650, 190, 1150, 810), transparent_panel, "透明底 / 白色标", white_mark, WHITE)
     panel(
         canvas,
@@ -181,6 +193,7 @@ def make_preview(alpha: Image.Image) -> None:
 def main() -> None:
     alpha = load_alpha()
     save_pngs(alpha)
+    save_hero_pngs(alpha)
     save_svgs()
     make_preview(alpha)
     print("transparent logo assets written")
