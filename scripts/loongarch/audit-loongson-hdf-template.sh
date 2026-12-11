@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
 # audit-loongson-hdf-template.sh
 #
 # 扫描龙芯产品 HDF 配置里残留的非龙芯模板标记（RK3568 / HiSilicon / AP6275 等）。

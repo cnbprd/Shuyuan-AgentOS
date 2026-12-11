@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
 # 只读检查 3A6000/7A2000 首启 EFI 发布包，不修改任何磁盘或镜像。
 # 用法：
 #   bash scripts/loongarch/check-3a6000-efi-release.sh [release目录]

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
 # collect-3a6000-board-facts.sh
 #
 # 在龙芯 3A6000/7A2000 目标板（Loongnix、Ubuntu Live、或任何能启动的 Linux）上运行，
