@@ -161,6 +161,7 @@
 | [`37-律历台太极罗盘设置.md`](37-律历台太极罗盘设置.md) | 律历台四象限：少府/耳目/太仓/知止 + 外环枢机/宗人；A3 罗盘 vs 显性太极的 `DESIGN` 冲突；普通开关三态 vs 红印盖下；灵枢代改设置边界、太仓模型约束模板、知止审计可视化与持久化缺口 |
 | [`38-真机路线与优先级.md`](38-真机路线与优先级.md) | P0–P3 真机执行路线：P0 串口/NVMe/五层 SA（DRM 不是门槛）、P1 SELinux permissive→enforcing、P2 `hidumper` 边界与灵枢/纳言/仲谋设计、P3 分布式算力池前置与最小演示；含首刷门禁、证据归档与停止条件 |
 | [`39-灵枢人格与状态机.md`](39-灵枢人格与状态机.md) | 灵枢“表演层”：六状态（DORMANT/LISTENING/WORKING/ALERT/NOTICE/CLOSING/FAULT）、台词分层、可复制 Persona Prompt 与修正 Few-Shot；裁决 `维岳=存储`、`九皋=网络`、止字印/斩、双眼红、Persona 注入仲谋等冲突；未改 ASR/TTS/模型 |
+| [`40-灵枢3D资产与VRM管线.md`](40-灵枢3D资产与VRM管线.md) | 灵枢三视图/立绘/警戒提示词修正、正交 turnaround 限制、Blender→VRM 管线、Humanoid/Blendshape/SpringBone 拆分、3–5 万面预算与 AI 图生 3D 边界；未建模/未绑定/未上机 |
 
 ## 4.1 源码骨架
 
