@@ -381,7 +381,7 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - x86_64 与 LoongArch64 构建树均编译链接通过；LoongArch64 未跑 QEMU，只到链接。
 - QEMU x86_64 `system_Q.img` 同一 userdata 启动两次，demo/raw/typed 六条均 `exit 0`；固定探针从 WAL 读回 `version=4 / executing`，二次启动后 `/data/shuyuan/closure.wal` 为 8,470 B、56 条记录。
 - QEMU x86_64 `system_S.img`（资源/TTL 最终版本）三条均 `exit 0`，证据 `/root/oh/qemu_S1.log` 第 1222、1248、1274 行；typed 客户端验证终态释放 16 单位 `gpu-mem`、显式释放 4 单位 `cpu-core` 的回执、持有 8 单位 `gpu-mem` 的 TTL 任务到期后余额归零。
-- QEMU x86_64 资源 WAL 单探针跨重启（2026-12-12，`system_T.img` 为 `system_S.img` 替换新 `liblingzhong_service`/typed client 后的测试镜像）：首次启动 typed 客户端创建 `qemu-resource-wal-persist` 并借 7 单位 `gpu-mem`，QEMU 被 `timeout` 终止；第二次启动同一 `userdata_T.img`，服务从 `resource.wal` 重放该租约，typed 客户端读回 7、显式释放、余额归零。两次 demo/raw/typed 三条均 `exit 0`；WAL 记录为 `A -> R`，释放后 `/shuyuan/resource.wal` 1,402 B。证据 `/root/oh/qemu_T4.log`、`/root/oh/qemu_T5.log`。
+- QEMU x86_64 资源 WAL 单探针跨重启（2026-12-12，`system_T.img` 为 `system_S.img` 替换新 `liblingzhong_service`、`liblingtai_service` 与 typed client 后的测试镜像）：首次启动 typed 客户端创建 `qemu-resource-wal-persist` 并借 7 单位 `gpu-mem`，QEMU 被 `timeout` 终止；第二次启动同一 `userdata_T.img`，服务从 `resource.wal` 重放该租约，typed 客户端读回 7、显式释放、余额归零。两次 demo/raw/typed 三条均 `exit 0`；WAL 记录为 `A -> R`，释放后 `/shuyuan/resource.wal` 1,402 B。证据 `/root/oh/qemu_T4.log`、`/root/oh/qemu_T5.log`。
 
 **必须保留的边界**：
 
