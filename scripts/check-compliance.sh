@@ -28,6 +28,16 @@ for f in "${files[@]}"; do
 done
 echo "SPDX: $((count - missing))/$count"
 
+syntax_bad=0
+while IFS= read -r -d '' f; do
+    if ! bash -n "$f"; then
+        echo "SHELL SYNTAX: $f"
+        syntax_bad=$((syntax_bad + 1))
+        fail=1
+    fi
+done < <(find scripts -type f -name '*.sh' -print0)
+echo "SHELL: $syntax_bad bad"
+
 json_bad=0
 while IFS= read -r -d '' f; do
     if ! python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$f" 2>/dev/null; then
