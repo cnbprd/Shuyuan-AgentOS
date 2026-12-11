@@ -11,7 +11,7 @@
 | 灵台（调度中枢） | `lingtai/` | 9901 | `lingtai_service` | `liblingtai_service.z.so` | `u:r:lingtai_service:s0` | 骨架已落地 |
 | 监观（感知层） | `jianguan/` | 9902 | `jianguan_service` | `libjianguan_service.z.so` | `u:r:jianguan_service:s0` | 骨架已落地 |
 | 和鸣（协作机制） | `heming/` | 9903 | `heming_service` | `libheming_service.z.so` | `u:r:heming_service:s0` | 骨架已落地 |
-| 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 状态机核心主机 123/123；WAL、TTL、UNKNOWN 对账、死信列表已接；进程内资源账本与终态/TTL/对账超时自动清退已接 IPC 9/10/11；x86_64/LoongArch64 构建链接通过；QEMU `system_Q` 两次启动三条测试均 exit 0，`system_S` 资源/TTL 版本三条均 exit 0 |
+| 令终（任务闭环） | `lingzhong/` | 9904 | `lingzhong_service` | `liblingzhong_service.z.so` | `u:r:lingzhong_service:s0` | 状态机核心主机 147/147；WAL、TTL、UNKNOWN 对账、死信列表已接；资源账本支持可选 WAL 与终态/TTL/对账超时自动清退，已接 IPC 9/10/11；x86_64/LoongArch64 构建链接通过；QEMU `system_Q` 两次启动三条测试均 exit 0，`system_S` 资源/TTL 版本三条均 exit 0；资源 WAL 已做 QEMU 单探针跨重启，掉电对账/孤儿扫描未做 |
 | 敬止（治理） | `jingzhi/` | 9905 | `jingzhi_service` | `libjingzhi_service.z.so` | `u:r:jingzhi_service:s0` | 骨架已落地 |
 
 五层均已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 上实测发布并通过跨 SA 验收；SELinux 域/标签仍只在源码骨架中，尚未接入产品策略构建（见项目根目录 `17-漏洞与Bug审计.md`）。

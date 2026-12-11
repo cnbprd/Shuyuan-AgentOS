@@ -11,7 +11,7 @@
 5. 任务可设 `deadlineEpoch`，`ExpireOverdue` 把过期非终态任务收口为 `EXPIRED/TTL_EXPIRED`；
 6. 每次成功变更先追加一条带 FNV-1a 校验的记录并 `fsync`；写失败回滚内存，重启时重放 WAL；
 7. `DEAD_LETTERED` 是终态，`ListDeadLetters` 可列出死信任务；
-8. 资源租约按 `taskId + resourceId` 累加登记，超量释放冲突，全量释放返回回执，任务终态自动清退。
+8. 资源租约按 `taskId + resourceId` 累加登记，超量释放冲突，全量释放返回回执，任务终态自动清退；资源账本支持可选追加式 WAL，重启可重放。
 
 ## 状态与规则
 
@@ -40,13 +40,15 @@
 - 每行格式：`SHUY1 + 15 个十六进制字段 + FNV-1a 校验`；同一 `taskId` 以最后一条有效记录为准。
 - 写路径：先改内存，再 `write + fsync`；失败时把记录回滚到变更前，返回 `SHUYUAN_ERR_IO`。崩溃留下的半行会被忽略，完整行损坏则 `OpenWal` 失败关闭。
 - 仍是单文件、无快照/压缩/轮转；WAL 无限增长是已知边界。
+- 资源账本 WAL 使用 `SHUYR1` 记录族：`A` = Acquire、`R` = Release、`X` = ReleaseAll；同样带 FNV-1a 校验，重启时按顺序重放；崩溃留下的半行会被截断，避免后续追加接在半行后面。`ReleaseAll` 写失败返回 `SHUYUAN_ERR_IO` 并回滚内存，不再静默当成“已释放”。
 
 ## 资源账本
 
 - `ResourceLedger` 按 `taskId + resourceId` 累加登记，支持部分释放、全量释放；超量释放返回 `SHUYUAN_ERR_CONFLICT`，未知租约返回 `SHUYUAN_ERR_NOT_FOUND`。
 - 回执格式：单资源 `released:<taskId>:<resourceId>:<units>@<epoch>`；全量 `released-all:<taskId>:<total>@<epoch>`。
 - 令终服务通过 IPC 9/10/11 暴露 `AcquireResource/ReleaseResource/GetResourceUnits`；任务进入终态、TTL 过期或 `UNKNOWN` 对账超时时自动 `ReleaseAll`，终态后的新租约请求被拒绝。
-- 这是进程内账本，**没有 WAL**；服务重启后归零。它保证“借还有账、终态清退”，不保证“掉电恢复”。
+- 资源账本默认由令终服务尝试 `/data/shuyuan/resource.wal` 等路径；打开失败则降级为内存账本。类库支持 `Acquire/Release/ReleaseAll` 的 WAL 重放、`Reset` 截断、崩溃半行截断和损坏完整记录拒绝。
+- 已完成 QEMU 单探针跨重启：首次借 7 单位 `gpu-mem`，服务重启后从 `resource.wal` 重放，typed 客户端读回 7 并显式释放；仍未完成掉电/半写对账、启动孤儿扫描、任务终态后崩溃留下的“已终态但租约未释放”对账扫描。因此当前只能说“干净重启与单探针跨重启可恢复”，不能说“任意掉电场景已闭环”。
 
 ## 构建与测试
 
@@ -57,9 +59,9 @@ cd src/foundation/shuyuan/lingzhong/closure
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**123/123 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**147/147 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
-覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、WAL 写入/关闭/重放、资源借入/累加/部分释放/超量冲突/全量释放/回执格式。
+覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝。
 
 OHOS 构建树验证（WSL，`/root/oh`）：
 
@@ -93,7 +95,7 @@ ninja -w dupbuild=warn -C out/qemu-loongarch64-linux \
 
 ## 还没做的
 
-- **资源账本只到进程内**：已有借还登记、超量冲突、回执和终态自动清退，但没有资源 WAL、孤儿扫描、真实文件句柄/显存回收；服务重启后资源账本归零。
+- **资源账本已到“类库 WAL + 服务接线 + 单探针跨重启”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，仍未做掉电/半写对账、孤儿租约扫描、真实文件句柄/显存回收，以及“任务已终态但 ReleaseAll 失败”的持久重试。
 - **没有通政消息总线**：没有 ACK/重试/毒消息隔离；`ListDeadLetters` 只是状态查询，不是可重放队列。
 - **没有审计落盘/WORM**：任务 WAL 不是审计链，审批记录也未持久化。
 - **没有完整 typed 业务编排**：typed 客户端覆盖 `Attach -> PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`、TTL、UNKNOWN 对账和 WAL 探针，但没有接知止审批、百工执行回执、和鸣结果校验。

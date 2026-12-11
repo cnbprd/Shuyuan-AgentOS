@@ -399,6 +399,8 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 **仍保留的边界**：资源账本没有 WAL、没有孤儿扫描，服务重启归零；`DEAD_LETTERED` 只有终态和列表，不是可重放队列；typed 客户端没有接知止审批、百工回执、和鸣校验。资源 WAL/孤儿扫描、死信重放、完整业务编排仍是后续项。
 
+> **2026-12-12 更新**：`ResourceLedger` 已补可选追加式 WAL（`SHUYR1`，A/R/X，FNV-1a，写失败回滚，半行截断），令终服务启动尝试 `/data/shuyuan/resource.wal` 等路径，`OnStop` 改为 `CloseWal`；主机测试 `147/147 PASS`，x86_64/LoongArch64 重新编译链接通过；QEMU 单探针已完成同 userdata 两次启动的资源重放与释放。启动孤儿扫描、掉电/半写对账、“任务已终态但 ReleaseAll 失败”的持久重试仍未做。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * P1 资源借还账本：任务申请的资源必须有登记，释放必须有回执。
- * 当前是进程内账本，不含 WAL；它解决“借还没账”，不解决“掉电恢复”。
+ * 支持可选追加式 WAL；仍无快照/压缩，解决“掉电恢复”，不解决历史归档。
  */
 #ifndef SHUYUAN_RESOURCE_LEDGER_H
 #define SHUYUAN_RESOURCE_LEDGER_H
@@ -28,7 +28,17 @@ struct ResourceLease {
 
 class ResourceLedger {
 public:
-    ResourceLedger() = default;
+    explicit ResourceLedger(const std::string& walPath = "");
+    ~ResourceLedger();
+
+    ResourceLedger(const ResourceLedger&) = delete;
+    ResourceLedger& operator=(const ResourceLedger&) = delete;
+
+    /** 打开并重放 WAL；重复调用会先关闭旧文件。空路径表示纯内存模式。 */
+    int32_t OpenWal(const std::string& walPath);
+    void CloseWal();
+    bool IsWalOpen() const;
+    std::string WalPath() const;
 
     /**
      * 借入资源；同一 taskId + resourceId 累加 units。
@@ -44,18 +54,32 @@ public:
     int32_t Release(const std::string& taskId, const std::string& resourceId, int64_t units,
         std::string& receipt, int64_t nowEpoch = 0);
 
-    /** 归还某任务的全部资源；返回释放的 units 总数，receipt 为空表示无资源。 */
+    /** 归还某任务的全部资源；返回释放的 units 总数，receipt 为空表示无资源。
+     *  WAL 写失败时内存回滚，返回 SHUYUAN_ERR_IO。 */
     int64_t ReleaseAll(const std::string& taskId, std::string& receipt, int64_t nowEpoch = 0);
 
     int64_t OutstandingUnits(const std::string& taskId) const;
     bool Get(const std::string& taskId, const std::string& resourceId, ResourceLease& out) const;
     size_t Size() const;
+    /** 清空内存并截断 WAL；仅用于测试/显式重置。 */
     void Reset();
 
 private:
+    int32_t AcquireLocked(const std::string& taskId, const std::string& resourceId, int64_t units,
+        ResourceLease& out, int64_t nowEpoch);
+    int32_t ReleaseLocked(const std::string& taskId, const std::string& resourceId, int64_t units,
+        std::string& receipt, int64_t nowEpoch);
+    int64_t ReleaseAllLocked(const std::string& taskId, std::string& receipt, int64_t nowEpoch);
+    int32_t AppendLocked(char op, const std::string& taskId, const std::string& resourceId,
+        int64_t units, int64_t nowEpoch);
+    int32_t LoadLocked();
+    int32_t TruncateLocked();
+
     mutable std::mutex mutex_;
     // taskId -> resourceId -> lease
     std::map<std::string, std::map<std::string, ResourceLease>> leases_;
+    std::string walPath_;
+    int walFd_ = -1;
 };
 
 } // namespace Closure

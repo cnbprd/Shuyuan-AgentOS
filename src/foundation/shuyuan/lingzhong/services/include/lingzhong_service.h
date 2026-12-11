@@ -21,7 +21,7 @@ namespace Shuyuan {
  * 令终服务实现类。
  * 旧 AttachTask/FinishTask 保留兼容；任务状态由 Closure::TaskLedger 管理并落 WAL，
  * 新客户端走 TransitionTask + expectedVersion CAS。资源租约由 Closure::ResourceLedger
- * 做进程内借还登记，任务进入终态时自动 ReleaseAll；资源账本本身尚未落 WAL。
+ * 管理，类库支持可选追加式 WAL；服务启动时尝试打开 resource.wal，失败则降级为内存账本。
  */
 class LingzhongService : public SystemAbility, public LingzhongServiceStub {
     DECLARE_SYSTEM_ABILITY(LingzhongService);

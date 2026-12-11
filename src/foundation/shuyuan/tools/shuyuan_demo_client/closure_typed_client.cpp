@@ -132,6 +132,59 @@ int main()
         return 33;
     }
 
+    // 资源 WAL 重启探针：首次创建任务并借 7 单位 gpu-mem 后退出；
+    // 第二次启动同一 userdata，资源账本应从 resource.wal 重放该租约，再显式释放。
+    const std::string resourceProbeTask = "qemu-resource-wal-persist";
+    const char* resourceMarker = "/data/qemu_resource_wal_probe.marker";
+    const bool resourceMarkerExists = access(resourceMarker, F_OK) == 0;
+    int64_t resourceProbeVersion = 0;
+    int64_t resourceProbeUnits = 0;
+    const int32_t resourceProbeRet = closure.GetTaskVersion(resourceProbeTask, resourceProbeVersion);
+    if (resourceProbeRet == SHUYUAN_ERR_NOT_FOUND) {
+        if (resourceMarkerExists) {
+            std::printf("[closure-typed] resource WAL lost: marker exists but task missing\n");
+            return 47;
+        }
+        if (lingzhong->AttachTask(resourceProbeTask) != SHUYUAN_OK ||
+            closure.AcquireResource(resourceProbeTask, "gpu-mem", 7, resourceProbeUnits) !=
+            SHUYUAN_OK || resourceProbeUnits != 7) {
+            std::printf("[closure-typed] resource WAL probe create failed: %lld\n",
+                static_cast<long long>(resourceProbeUnits));
+            return 48;
+        }
+        const int resourceMarkerFd = open(resourceMarker, O_CREAT | O_WRONLY, 0600);
+        if (resourceMarkerFd >= 0) {
+            close(resourceMarkerFd);
+        }
+        std::printf("[closure-typed] resource WAL probe created task=%s units=%lld\n",
+            resourceProbeTask.c_str(), static_cast<long long>(resourceProbeUnits));
+    } else if (resourceProbeRet == SHUYUAN_OK) {
+        if (!resourceMarkerExists) {
+            std::printf("[closure-typed] resource WAL probe task exists without marker\n");
+            return 49;
+        }
+        if (closure.GetResourceUnits(resourceProbeTask, resourceProbeUnits) != SHUYUAN_OK ||
+            resourceProbeUnits != 7) {
+            std::printf("[closure-typed] resource WAL replay mismatch units=%lld\n",
+                static_cast<long long>(resourceProbeUnits));
+            return 50;
+        }
+        std::string resourceProbeReceipt;
+        if (closure.ReleaseResource(resourceProbeTask, "gpu-mem", 7, resourceProbeReceipt) !=
+            SHUYUAN_OK || resourceProbeReceipt.empty() ||
+            closure.GetResourceUnits(resourceProbeTask, resourceProbeUnits) != SHUYUAN_OK ||
+            resourceProbeUnits != 0) {
+            std::printf("[closure-typed] resource WAL replay release failed: %lld\n",
+                static_cast<long long>(resourceProbeUnits));
+            return 51;
+        }
+        std::printf("[closure-typed] resource WAL probe replayed task=%s version=%lld\n",
+            resourceProbeTask.c_str(), static_cast<long long>(resourceProbeVersion));
+    } else {
+        std::printf("[closure-typed] resource WAL probe lookup failed: %d\n", resourceProbeRet);
+        return 52;
+    }
+
     int64_t version = 0;
     if (closure.GetTaskVersion(taskId, version) != SHUYUAN_OK || version != 2) {
         std::printf("[closure-typed] version after attach=%lld\n",

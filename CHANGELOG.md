@@ -6,6 +6,8 @@
 
 ### 变更
 
+- **资源账本 WAL 与主机测试 CI（2026-12-12）**：`ResourceLedger` 增加可选追加式 WAL（`SHUYR1` 记录族：`A`/`R`/`X`，FNV-1a 校验，`fsync`，写失败回滚并截回追加前位置，崩溃半行重放时截断，`OpenWal` 重放，`Reset` 截断，损坏完整记录拒绝）；令终服务启动尝试 `/data/shuyuan/resource.wal` 等路径，`OnStop` 改为 `CloseWal` 不再 `Reset`，终态 `ReleaseAll` 失败不再静默，返回 `SHUYUAN_ERR_IO`。新增 `.github/workflows/host-tests.yml`，在 CI 跑 closure 主机测试，当前 `147/147 PASS`。QEMU 单探针完成同 userdata 两次启动：首次借 7 单位 `gpu-mem`，第二次从 `resource.wal` 重放、读回并释放；两轮 `qemu_T4/T5` 三条测试均 `exit 0`。未做掉电/半写对账、启动孤儿扫描，未做 3A6000 真机。
+
 - **CI 合规降噪与自查增强（2026-12-12）**：`compliance` 工作流从全量 `push`/`pull_request` 收窄到 `src/**`、`scripts/**`、`.github/**` 与合规必需文件（`LICENSE`/`NOTICE`/`README` 等），并加 `concurrency` 取消同分支旧运行、`timeout-minutes: 5`；`actions/checkout` 由 `v4` 升 `v5`（Node 24），消除 Node 20 弃用告警。`scripts/check-compliance.sh` 增加所有 `scripts/**/*.sh` 的 `bash -n` 语法检查。GitHub Actions run #136 通过、0 annotations；旧 #111–#134 保留为审计历史，不逐条 rerun；147 条通知是同一工作流历史失败回执，按“批量标记已读”处理，不逐条点。未改业务代码、未提交 `release/`。
 
 - **灵枢 3D 资产与 VRM 管线（2026-12-12）**：新增 `40-灵枢3D资产与VRM管线.md`，把三套 Midjourney 提示词收为概念参考，不直接当正交三视图/VRM 终稿。关键校正：`Yin-Yang jade hairpin` 改 A3 负空间玉簪，`giant red seal character 止` 改 UI overlay，双眼红改右眼暗红；`tech-shaman` 改 tech-court-official，`1girl` 改 adult 25–32 且着装克制；三视图加 `orthographic/A-pose/flat lighting`，但明确 Midjourney 不保证同一人，需单视图 + `--cref` 或人工校正；AI 图生 3D 只作 blockout，VRM 仍需 Blender 重拓扑/Humanoid/Blendshape/SpringBone；3A6000 是 CPU、显示在 7A2000 平台侧，3–5 万面与 2048 贴图只是预算，不是实测“丝滑”。`README` 索引与 `39` 关联同步；未生成新图、未建模、未绑定、未上机。

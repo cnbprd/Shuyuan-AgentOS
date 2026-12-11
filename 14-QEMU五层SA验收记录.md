@@ -376,15 +376,16 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 
 **已验证事实**：
 
-- `TaskLedger`：追加式 WAL、启动重放、TTL 扫描、`UNKNOWN` 超时对账、`DEAD_LETTERED` 终态与列表；主机测试 **123/123 PASS**（`lingzhong/closure/tests/run_host_tests.sh`）。
-- `ResourceLedger`：按 `taskId + resourceId` 借还、部分/全量释放、超量冲突、固定回执；服务通过 IPC 9/10/11 暴露，任务终态、TTL 过期、对账超时自动 `ReleaseAll`，终态后的新租约被拒绝。
+- `TaskLedger`：追加式 WAL、启动重放、TTL 扫描、`UNKNOWN` 超时对账、`DEAD_LETTERED` 终态与列表；主机测试 **147/147 PASS**（`lingzhong/closure/tests/run_host_tests.sh`）。
+- `ResourceLedger`：按 `taskId + resourceId` 借还、部分/全量释放、超量冲突、固定回执；类库已加可选追加式 WAL（2026-12-12），服务启动尝试 `resource.wal`；任务终态、TTL 过期、对账超时自动 `ReleaseAll`，终态后的新租约被拒绝。
 - x86_64 与 LoongArch64 构建树均编译链接通过；LoongArch64 未跑 QEMU，只到链接。
 - QEMU x86_64 `system_Q.img` 同一 userdata 启动两次，demo/raw/typed 六条均 `exit 0`；固定探针从 WAL 读回 `version=4 / executing`，二次启动后 `/data/shuyuan/closure.wal` 为 8,470 B、56 条记录。
 - QEMU x86_64 `system_S.img`（资源/TTL 最终版本）三条均 `exit 0`，证据 `/root/oh/qemu_S1.log` 第 1222、1248、1274 行；typed 客户端验证终态释放 16 单位 `gpu-mem`、显式释放 4 单位 `cpu-core` 的回执、持有 8 单位 `gpu-mem` 的 TTL 任务到期后余额归零。
+- QEMU x86_64 资源 WAL 单探针跨重启（2026-12-12，`system_T.img` 为 `system_S.img` 替换新 `liblingzhong_service`/typed client 后的测试镜像）：首次启动 typed 客户端创建 `qemu-resource-wal-persist` 并借 7 单位 `gpu-mem`，QEMU 被 `timeout` 终止；第二次启动同一 `userdata_T.img`，服务从 `resource.wal` 重放该租约，typed 客户端读回 7、显式释放、余额归零。两次 demo/raw/typed 三条均 `exit 0`；WAL 记录为 `A -> R`，释放后 `/shuyuan/resource.wal` 1,402 B。证据 `/root/oh/qemu_T4.log`、`/root/oh/qemu_T5.log`。
 
 **必须保留的边界**：
 
-- 资源账本是进程内账本，没有资源 WAL、没有启动孤儿扫描，服务重启归零。
-- QEMU 镜像仍是“复制 `system_P.img` + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物；完整构建仍被 `faultloggerd` 的 Rust `rustc_demangle` 版本不兼容挡住。
+- 资源账本类库已有可选 WAL、服务接线与主机测试；QEMU 已完成单探针跨重启重放与显式释放，但启动孤儿扫描、掉电/半写对账仍未做，“服务重启归零”不再是当前事实。
+- QEMU 镜像仍是“复制既有 `system_P/S` 镜像 + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物；完整构建仍被 `faultloggerd` 的 Rust `rustc_demangle` 版本不兼容挡住。
 - typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工执行回执、和鸣结果校验。
 - 3A6000 真机未运行；LoongArch64 结论只覆盖编译链接。

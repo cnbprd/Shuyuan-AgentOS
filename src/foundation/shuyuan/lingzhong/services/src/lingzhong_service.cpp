@@ -32,6 +32,11 @@ constexpr const char* CLOSURE_WAL_PATHS[] = {
     "/data/service/el1/public/shuyuan/lingzhong/closure.wal",
     "/data/local/tmp/shuyuan_closure.wal",
 };
+constexpr const char* RESOURCE_WAL_PATHS[] = {
+    "/data/shuyuan/resource.wal",
+    "/data/service/el1/public/shuyuan/lingzhong/resource.wal",
+    "/data/local/tmp/shuyuan_resource.wal",
+};
 
 // 向灵台查任务属主。灵台不可达或任务不存在时返回错误，调用方据此拒绝，
 // 采用 fail-closed：查不到归属不等于“无主可动”。
@@ -86,6 +91,7 @@ LingzhongService::~LingzhongService()
 {
     StopTtlScanner();
     taskLedger_.CloseWal();
+    resourceLedger_.CloseWal();
 }
 
 void LingzhongService::OnStart()
@@ -106,10 +112,26 @@ void LingzhongService::OnStart()
             openedWal.c_str(), taskLedger_.Size());
     }
 
+    std::string openedResourceWal;
+    for (const char* path : RESOURCE_WAL_PATHS) {
+        if (resourceLedger_.OpenWal(path) == SHUYUAN_OK) {
+            openedResourceWal = path;
+            break;
+        }
+        HiLog::Error(LABEL, "Open resource WAL failed: %{public}s.", path);
+    }
+    if (openedResourceWal.empty()) {
+        HiLog::Error(LABEL, "No resource WAL available; running memory-only (degraded).");
+    } else {
+        HiLog::Info(LABEL, "Resource WAL opened: %{public}s, replayed leases=%{public}zu.",
+            openedResourceWal.c_str(), resourceLedger_.Size());
+    }
+
     bool ret = Publish(this);
     if (!ret) {
         HiLog::Error(LABEL, "LingzhongService Publish to samgr failed.");
         taskLedger_.CloseWal();
+        resourceLedger_.CloseWal();
         return;
     }
     {
@@ -128,9 +150,9 @@ void LingzhongService::OnStop()
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = false;
     }
-    // 不 Reset 任务账本：WAL 是任务生命周期的持久记录，服务重启后由 OpenWal 重放。
+    // 不 Reset 账本：WAL 是任务/资源生命周期的持久记录，服务重启后由 OpenWal 重放。
     taskLedger_.CloseWal();
-    resourceLedger_.Reset();
+    resourceLedger_.CloseWal();
 }
 
 void LingzhongService::StartTtlScanner()
@@ -173,7 +195,10 @@ void LingzhongService::TtlLoop()
                 record.taskId.c_str(), std::to_string(record.version).c_str());
             std::string resourceReceipt;
             const int64_t released = resourceLedger_.ReleaseAll(record.taskId, resourceReceipt, now);
-            if (released > 0) {
+            if (released < 0) {
+                HiLog::Error(LABEL, "TTL resource release failed task=%{public}s ret=%{public}s.",
+                    record.taskId.c_str(), std::to_string(released).c_str());
+            } else if (released > 0) {
                 HiLog::Info(LABEL, "TTL released task=%{public}s units=%{public}s.",
                     record.taskId.c_str(), std::to_string(released).c_str());
             }
@@ -184,7 +209,10 @@ void LingzhongService::TtlLoop()
                 record.taskId.c_str(), std::to_string(record.version).c_str());
             std::string resourceReceipt;
             const int64_t released = resourceLedger_.ReleaseAll(record.taskId, resourceReceipt, now);
-            if (released > 0) {
+            if (released < 0) {
+                HiLog::Error(LABEL, "Reconcile resource release failed task=%{public}s ret=%{public}s.",
+                    record.taskId.c_str(), std::to_string(released).c_str());
+            } else if (released > 0) {
                 HiLog::Error(LABEL, "Reconcile released task=%{public}s units=%{public}s.",
                     record.taskId.c_str(), std::to_string(released).c_str());
             }
@@ -253,6 +281,11 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
     std::string resourceReceipt;
     const int64_t released = resourceLedger_.ReleaseAll(taskId, resourceReceipt,
         static_cast<int64_t>(std::time(nullptr)));
+    if (released < 0) {
+        HiLog::Error(LABEL, "FinishTask resource release failed task=%{public}s ret=%{public}s.",
+            taskId.c_str(), std::to_string(released).c_str());
+        return static_cast<int32_t>(released);
+    }
     if (released > 0) {
         HiLog::Info(LABEL, "FinishTask released task=%{public}s units=%{public}s.",
             taskId.c_str(), std::to_string(released).c_str());
@@ -329,6 +362,11 @@ int32_t LingzhongService::TransitionTask(const std::string& taskId, int64_t expe
         std::string resourceReceipt;
         const int64_t released = resourceLedger_.ReleaseAll(taskId, resourceReceipt,
             static_cast<int64_t>(std::time(nullptr)));
+        if (released < 0) {
+            HiLog::Error(LABEL, "TransitionTask resource release failed task=%{public}s ret=%{public}s.",
+                taskId.c_str(), std::to_string(released).c_str());
+            return static_cast<int32_t>(released);
+        }
         if (released > 0) {
             HiLog::Info(LABEL, "TransitionTask released task=%{public}s units=%{public}s.",
                 taskId.c_str(), std::to_string(released).c_str());

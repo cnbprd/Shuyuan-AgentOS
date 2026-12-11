@@ -440,6 +440,92 @@ void TestResourceLedger()
         "resource_zero_units_rejected");
 }
 
+void TestResourceWal()
+{
+    const std::string path = "/tmp/shuyuan_resource_wal_" + std::to_string(getpid()) + ".wal";
+    unlink(path.c_str());
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.IsWalOpen(), "resource_wal_open");
+        ResourceLease lease;
+        Expect(ledger.Acquire("T-RW", "gpu-mem", 4, lease, 100) == SHUYUAN_OK,
+            "resource_wal_acquire");
+        Expect(lease.acquiredAtEpoch == 100, "resource_wal_acquired_at");
+        Expect(ledger.Acquire("T-RW", "gpu-mem", 2, lease, 101) == SHUYUAN_OK,
+            "resource_wal_accumulate");
+        Expect(lease.units == 6 && lease.acquiredAtEpoch == 100,
+            "resource_wal_accumulate_units");
+        std::string receipt;
+        Expect(ledger.Release("T-RW", "gpu-mem", 1, receipt, 102) == SHUYUAN_OK,
+            "resource_wal_partial_release");
+        Expect(ledger.Acquire("T-RW2", "cpu-core", 8, lease, 103) == SHUYUAN_OK,
+            "resource_wal_second_task");
+        ledger.CloseWal();
+        Expect(!ledger.IsWalOpen(), "resource_wal_closed");
+    }
+
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.IsWalOpen(), "resource_wal_reopen");
+        ResourceLease lease;
+        Expect(ledger.Get("T-RW", "gpu-mem", lease), "resource_wal_replay_get");
+        Expect(lease.units == 5 && lease.acquiredAtEpoch == 100,
+            "resource_wal_replay_units");
+        Expect(ledger.Get("T-RW2", "cpu-core", lease) && lease.units == 8,
+            "resource_wal_replay_second_task");
+        std::string receipt;
+        Expect(ledger.ReleaseAll("T-RW2", receipt, 104) == 8,
+            "resource_wal_release_all");
+        Expect(receipt == "released-all:T-RW2:8@104", "resource_wal_release_receipt");
+        Expect(ledger.OutstandingUnits("T-RW2") == 0, "resource_wal_release_clears");
+    }
+
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.OutstandingUnits("T-RW") == 5, "resource_wal_final_units");
+        Expect(ledger.Size() == 1, "resource_wal_final_size");
+        Expect(ledger.OutstandingUnits("T-RW2") == 0, "resource_wal_final_released");
+        ledger.Reset();
+        Expect(ledger.Size() == 0, "resource_wal_reset_memory");
+    }
+
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.IsWalOpen(), "resource_wal_reopen_after_reset");
+        Expect(ledger.Size() == 0, "resource_wal_reset_truncated");
+    }
+
+    // 模拟掉电留下的半行：重放应忽略并截断，后续追加不能接在半行后面。
+    std::FILE* tail = std::fopen(path.c_str(), "a");
+    if (tail != nullptr) {
+        std::fputs("SHUYR1\tA\t54542d5441494c\t", tail);
+        std::fclose(tail);
+    }
+    {
+        ResourceLedger ledger(path);
+        ResourceLease lease;
+        Expect(ledger.IsWalOpen() &&
+            ledger.Acquire("T-TAIL", "cpu-core", 3, lease, 300) == SHUYUAN_OK,
+            "resource_wal_partial_tail_append");
+    }
+    {
+        ResourceLedger ledger(path);
+        Expect(ledger.IsWalOpen() && ledger.OutstandingUnits("T-TAIL") == 3,
+            "resource_wal_partial_tail_recovered");
+    }
+
+    const std::string corrupt = path + ".bad";
+    std::FILE* fp = std::fopen(corrupt.c_str(), "w");
+    if (fp != nullptr) {
+        std::fputs("not-a-resource-wal\n", fp);
+        std::fclose(fp);
+    }
+    ResourceLedger bad;
+    Expect(bad.OpenWal(corrupt) == SHUYUAN_ERR_IO, "resource_wal_corrupt_rejected");
+    unlink(corrupt.c_str());
+    unlink(path.c_str());
+}
+
 } // namespace
 
 int main()
@@ -456,6 +542,7 @@ int main()
     TestTtlAndReconcile();
     TestWalPersistence();
     TestResourceLedger();
+    TestResourceWal();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

@@ -1,0 +1,31 @@
+name: host-tests
+
+on:
+  push:
+    paths:
+      - 'src/foundation/shuyuan/lingzhong/closure/**'
+      - 'src/foundation/shuyuan/interfaces/innerkits/include/**'
+      - '.github/workflows/host-tests.yml'
+  pull_request:
+    paths:
+      - 'src/foundation/shuyuan/lingzhong/closure/**'
+      - 'src/foundation/shuyuan/interfaces/innerkits/include/**'
+      - '.github/workflows/host-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  closure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Run closure host tests
+        run: bash src/foundation/shuyuan/lingzhong/closure/tests/run_host_tests.sh
