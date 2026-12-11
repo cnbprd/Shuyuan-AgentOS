@@ -7,6 +7,7 @@
 ### 变更
 
 - **资源账本 WAL 与主机测试 CI（2026-12-12）**：`ResourceLedger` 增加可选追加式 WAL（`SHUYR1` 记录族：`A`/`R`/`X`，FNV-1a 校验，`fsync`，写失败回滚并截回追加前位置，崩溃半行重放时截断，`OpenWal` 重放，`Reset` 截断，损坏完整记录拒绝）；令终服务启动尝试 `/data/shuyuan/resource.wal` 等路径，`OnStop` 改为 `CloseWal` 不再 `Reset`，终态 `ReleaseAll` 失败不再静默，返回 `SHUYUAN_ERR_IO`。新增 `.github/workflows/host-tests.yml`，在 CI 跑 closure 主机测试，当前 `147/147 PASS`。QEMU 单探针完成同 userdata 两次启动：首次借 7 单位 `gpu-mem`，第二次从 `resource.wal` 重放、读回并释放；两轮 `qemu_T4/T5` 三条测试均 `exit 0`。未做掉电/半写对账、启动孤儿扫描，未做 3A6000 真机。
+- **CI 验证（2026-12-12）**：`compliance` #137（`58d2a05`）与 `host-tests` #1（`58d2a05`）均 success、0 annotations；host-tests 实际执行 `run_host_tests.sh` 并通过 `147/147`。运行记录：[compliance #137](https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/48863364764)、[host-tests #1](https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/48863364629)。
 
 - **CI 合规降噪与自查增强（2026-12-12）**：`compliance` 工作流从全量 `push`/`pull_request` 收窄到 `src/**`、`scripts/**`、`.github/**` 与合规必需文件（`LICENSE`/`NOTICE`/`README` 等），并加 `concurrency` 取消同分支旧运行、`timeout-minutes: 5`；`actions/checkout` 由 `v4` 升 `v5`（Node 24），消除 Node 20 弃用告警。`scripts/check-compliance.sh` 增加所有 `scripts/**/*.sh` 的 `bash -n` 语法检查。GitHub Actions run #136 通过、0 annotations；旧 #111–#134 保留为审计历史，不逐条 rerun；147 条通知是同一工作流历史失败回执，按“批量标记已读”处理，不逐条点。未改业务代码、未提交 `release/`。
 
