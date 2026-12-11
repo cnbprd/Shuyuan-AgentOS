@@ -6,6 +6,7 @@
 
 ### 变更
 
+- **安装与工具部署路线（2026-12-12）**：新增 `31-安装与工具部署路线.md`，把“开发者刷机 / Live ISO 图形安装 / A/B OTA”三阶段补成 **阶段 0 主机侧打包与回刷验证 → 阶段 1 真机刷写 → 阶段 2 Live 安装器 → 阶段 3 OTA/Recovery**；定义 `.syos` 部署包（tar+zstd、manifest、SHA256、ed25519 签名、partition.json、缺件显式标记），`flash_shuyuan.sh` 默认 dry-run、`--apply --erase-disk` 双确认、型号/序列号/容量三重校验、拒绝已挂载盘与分区设备；明确当前 7 分区无 Recovery/A/B、`updater.img` 未接入、3A6000 未点亮、Live GUI/输入/音频未就绪。PXE 只作可选增强，Live ISO 需独立内核/initramfs/squashfs/安装器后端，A/B 必须从现在预留分区。`README` 索引同步登记；未实现脚本、未刷机、未修改分区。
 - **开机动画《太极演道》分镜与三轨裁决（2026-12-12）**：新增 `30-开机动画太极演道分镜.md`，把用户 brief 拆成 **A 48 秒 16:9 概念片 / B 48 帧 720×720 真机 `bootpic` / C ArkUI 桌面首启 overlay** 三轨；给出五阶段时间轴、日志文案、BGM 节拍、灵枢玄青鎏金女官设定与知止红眼边界。明确当前 `bootpic` 只有有限 PNG 序列、30/60fps、短边正方形、末帧保持、无文字/音频；显性太极/阴阳鱼、八卦卦象、红色古印与 `DESIGN.md 0.8` 冻结基线正面冲突，概念片可例外、生产版需 A3 抽象收束或先改基线。新增概念资产 `assets/brand/bootanimation/concept/taiji-storyboard-concept.png`、`assets/brand/assistant/lingzhu-concept-sheet.png`、`assets/brand/assistant/lingzhu-zhizhi-red-eye.png` 与 `assets/brand/assistant/README.md`，均标注为概念稿。`README` 索引与 `assets/brand/bootanimation/README.md` 顶部同步登记；未新增序列帧、未替换 `bootpic.zip`、未上机验证。
 > **资料口径（2026-12-11）**：本节按时间倒序；同日早先条目中的“未编译 / 未上机 / 待核 / 五模块 / 12 项 / `afc42...` / 四个依赖 / 1 FAIL”均为当时过程快照，已被“gsgpu 测试内核与六模块重编”条取代。仓库当前口径以该条与 `29-LG110-gsgpu静态预研.md` 第 7 节为准。
 
