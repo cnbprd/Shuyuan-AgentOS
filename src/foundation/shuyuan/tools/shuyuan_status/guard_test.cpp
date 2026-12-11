@@ -7,22 +7,27 @@
  *
  * 以 uid=2000 运行同一个 shuyuan_status 二进制（`shuyuan_status --guard`）：
  *   1) 授权结论由服务端白名单决定，调用方自填 `allow:` 不能换来放行；
- *   2) 任务有属主，非属主改状态、挂接、收口一律被拒，且原任务状态不被污染。
+ *   2) 任务有属主，非属主改状态、挂接、收口一律被拒，且原任务状态不被污染；
+ *   3) 和鸣派发要求 planId 对应真实灵台任务：非属主、缺失任务均被拒，
+ *      属主本人可以下发。
  *
  * 为什么复用 status 二进制而不单独建 target：tools 这个 part 的依赖校验只允许
  * 自身目录下的目标，新增外部依赖目标会被 check_build_target 拦下；而 status
  * 已链接全部五层接口，加一个模式比新增 part 更稳。
  *
- * 前置：同一轮启动里 demo 客户端（root）已创建 T-2001 并收口为 done。
- * 找不到该任务时会轮询等待，超时则 FAIL——不允许“没测到就算过”。
+ * 前置：同一轮启动里 demo 客户端已创建任务、收口为 done，并把任务 ID 写入
+ * `/data/shuyuan_demo_task.txt`；找不到文件时才回退到旧的 `T-2001`。
+ * 轮询等待超时则 FAIL——不允许“没测到就算过”。
  */
 
 #include "i_lingtai_service.h"
 #include "i_jingzhi_service.h"
 #include "i_lingzhong_service.h"
+#include "i_heming_service.h"
 #include "lingtai_service_proxy.h"
 #include "jingzhi_service_proxy.h"
 #include "lingzhong_service_proxy.h"
+#include "heming_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
 
@@ -65,7 +70,7 @@ void Check(const char *name, bool ok, int code)
 // 等 demo 的任务建好并收口（状态 done）再开始探测。
 // 只等“存在”不够：任务可能还是 pending，此时读状态会误判成被污染。
 bool WaitVictimReady(const sptr<ILingtaiService> &proxy, const std::string &taskId,
-    int32_t expectedOwner, int timeoutSec, int32_t &ownerOut)
+    int timeoutSec, int32_t &ownerOut)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
     for (;;) {
@@ -75,7 +80,7 @@ bool WaitVictimReady(const sptr<ILingtaiService> &proxy, const std::string &task
             std::string status;
             if (proxy->GetTaskStatus(taskId, status) == SHUYUAN_OK && status == "done") {
                 ownerOut = owner;
-                return owner == expectedOwner;
+                return owner >= 0;
             }
         }
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -86,18 +91,44 @@ bool WaitVictimReady(const sptr<ILingtaiService> &proxy, const std::string &task
     }
 }
 
+std::string ReadTaskIdFromFile()
+{
+    std::FILE* fp = std::fopen("/data/shuyuan_demo_task.txt", "r");
+    if (fp == nullptr) {
+        return "";
+    }
+    char buffer[256] = {0};
+    const char* got = std::fgets(buffer, sizeof(buffer), fp);
+    std::fclose(fp);
+    if (got == nullptr) {
+        return "";
+    }
+    std::string taskId(buffer);
+    while (!taskId.empty() && (taskId.back() == '\n' || taskId.back() == '\r')) {
+        taskId.pop_back();
+    }
+    return taskId;
+}
+
 } // namespace
 
 int RunShuyuanGuardChecks(int argc, char **argv)
 {
-    const std::string targetTask = argc > 1 ? argv[1] : "T-2001";
+    std::string targetTask = argc > 1 ? argv[1] : "";
+    if (targetTask.empty()) {
+        targetTask = ReadTaskIdFromFile();
+    }
+    if (targetTask.empty()) {
+        targetTask = "T-2001";
+    }
     const int32_t selfUid = static_cast<int32_t>(getuid());
     std::printf("[shuyuan-guard] uid=%d target=%s\n", selfUid, targetTask.c_str());
 
     auto jingzhi = iface_cast<IJingzhiService>(GetRemote(JINGZHI_SA_ID));
     auto lingtai = iface_cast<ILingtaiService>(GetRemote(LINGTAI_SA_ID));
     auto lingzhong = iface_cast<ILingzhongService>(GetRemote(LINGZHONG_SA_ID));
-    if (jingzhi == nullptr || lingtai == nullptr || lingzhong == nullptr) {
+    auto heming = iface_cast<IHemingService>(GetRemote(HEMING_SA_ID));
+    if (jingzhi == nullptr || lingtai == nullptr || lingzhong == nullptr || heming == nullptr) {
         std::printf("[shuyuan-guard] proxy null, abort\n");
         return 26;
     }
@@ -126,13 +157,13 @@ int RunShuyuanGuardChecks(int argc, char **argv)
 
     // 3. 找到 demo 的任务并确认属主不是自己。
     int32_t owner = -1;
-    if (!WaitVictimReady(lingtai, targetTask, 0, 120, owner)) {
-        std::printf("[shuyuan-guard] victim task owner mismatch: %d\n", owner);
+    if (!WaitVictimReady(lingtai, targetTask, 120, owner)) {
+        std::printf("[shuyuan-guard] victim task not ready or owner invalid: %d\n", owner);
         std::printf("[shuyuan-guard] result=FAIL\n");
         return 27;
     }
     std::printf("[shuyuan-guard] victim_owner=%d\n", owner);
-    Check("victim_owner_is_root", owner == 0 && owner != selfUid, 33);
+    Check("victim_owner_not_self", owner >= 0 && owner != selfUid, 33);
 
     // 4. 非属主改状态、挂接、收口，全部必须被拒。
     int32_t ret = lingtai->UpdateTaskStatus(targetTask, "hacked");
@@ -148,7 +179,33 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     std::printf("[shuyuan-guard] finish_ret=%d\n", ret);
     Check("finish_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 36);
 
-    // 5. 原任务状态未被污染。
+    // 5. 和鸣派发：非属主不能借“特权身份”之外的口子下发协作。
+    std::string collabId;
+    ret = heming->DispatchPlan(targetTask, "guard-dispatch", collabId);
+    std::printf("[shuyuan-guard] dispatch_ret=%d\n", ret);
+    Check("dispatch_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 38);
+
+    // 6. 不存在的任务不能凭空建协作实例；特权身份也不能绕过存在性检查。
+    std::string missingCollab;
+    ret = heming->DispatchPlan("T-GUARD-MISSING", "guard-missing", missingCollab);
+    std::printf("[shuyuan-guard] dispatch_missing_ret=%d\n", ret);
+    Check("dispatch_missing_rejected", ret == SHUYUAN_ERR_NOT_FOUND, 39);
+
+    // 7. 属主本人应当可以下发自己的规划：证明校验不是“一律拒绝”。
+    std::string ownTask;
+    ret = lingtai->SubmitIntent("guard ownership intent", "guard", ownTask);
+    std::printf("[shuyuan-guard] own_task_ret=%d task=%s\n", ret, ownTask.c_str());
+    Check("own_task_created", ret == SHUYUAN_OK && !ownTask.empty(), 40);
+    std::string ownCollab;
+    ret = heming->DispatchPlan(ownTask, "guard-own", ownCollab);
+    std::printf("[shuyuan-guard] own_dispatch_ret=%d collab=%s\n", ret, ownCollab.c_str());
+    Check("owner_dispatch_allowed", ret == SHUYUAN_OK && !ownCollab.empty(), 41);
+    std::string ownStatus;
+    ret = heming->GetCollabStatus(ownCollab, ownStatus);
+    std::printf("[shuyuan-guard] own_collab_ret=%d status=%s\n", ret, ownStatus.c_str());
+    Check("owner_collab_dispatched", ret == SHUYUAN_OK && ownStatus == "dispatched", 42);
+
+    // 8. 原任务状态未被污染。
     std::string status;
     ret = lingtai->GetTaskStatus(targetTask, status);
     std::printf("[shuyuan-guard] task_status=%s ret=%d\n", status.c_str(), ret);

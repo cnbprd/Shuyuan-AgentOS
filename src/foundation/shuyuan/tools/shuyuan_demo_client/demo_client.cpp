@@ -138,6 +138,12 @@ int main()
         return g_failCode;
     }
     std::printf("[shuyuan-demo] task created: %s\n", taskId.c_str());
+    // 供非特权 guard 测试读取真实任务 ID；写失败不阻断主链路，只影响 guard。
+    std::FILE* taskFile = std::fopen("/data/shuyuan_demo_task.txt", "w");
+    if (taskFile != nullptr) {
+        std::fprintf(taskFile, "%s\n", taskId.c_str());
+        std::fclose(taskFile);
+    }
 
     g_failCode = 16;
     // 4. 敬止：动作出口前授权校验，并写审计。

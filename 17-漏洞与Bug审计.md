@@ -338,7 +338,7 @@ bash scripts/loongarch/relabel-images.sh <OUT_DIR> <DST_DIR> [--enforce] [--nati
 
 **改法一：授权判定搬到服务端。** 敬止维护动词白名单（`query / summary / dispatch / finish / audit`）。调用方的 `allow:` 只是请求，动词不在表内一律 DENY；动词合法还要过第二道——调用方必须是特权 UID（root / system）。`deny:` 与 `pending:` 语义保留。判定依据是 `IPCSkeleton::GetCallingUid()` 的真实 IPC 身份，不接受任何自报字段。
 
-**改法二：任务有属主。** 灵台在 `SubmitIntent` 时把调用方 UID 写进 `TaskRecord`，`UpdateTaskStatus` 只放行属主或特权身份；新增 `GetTaskOwner`（事务码 8）供闭环层查询。令终的 `AttachTask` / `FinishTask` 先查属主再动手，查不到归属就 fail-closed 拒绝。和鸣的 `DispatchPlan` 阶段一只允许特权身份，plan 与任务的归属对齐留到编排层。
+**改法二：任务有属主。** 灵台在 `SubmitIntent` 时把调用方 UID 写进 `TaskRecord`，`UpdateTaskStatus` 只放行属主或特权身份；新增 `GetTaskOwner`（事务码 8）供闭环层查询。令终的 `AttachTask` / `FinishTask` 先查属主再动手，查不到归属就 fail-closed 拒绝。和鸣的 `DispatchPlan` 阶段一只允许特权身份，plan 与任务的归属对齐留到编排层（2026-12-12 已补归属校验，见本节末尾）。
 
 **验证器不是“跑通就算”，而是要求“必须被拒”。** `shuyuan_status --guard` 以 uid 2000 运行，六项检查全过才返回 0；任一失败给出专属退出码（31 白名单未拦 / 32 非特权未拦 / 33 属主不符 / 34–36 越权未被拒 / 37 原状态被污染），stdout 不进内核日志也能按码定位。
 
@@ -355,7 +355,7 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 **仍未闭合的部分（要写清楚，别当已解决）**：
 - 特权身份（root / system）可跨属主操作任务，这是阶段一的取舍；真正的调用链鉴权要等权限子系统（token / access token）接入。
-- 和鸣只做了身份门禁，没有校验 `planId` 是否属于该调用方——需要与灵台任务表对齐。
+- 和鸣只做了身份门禁，没有校验 `planId` 是否属于该调用方——需要与灵台任务表对齐（2026-12-12 已补，见本节末尾更新）。
 - `GetTaskOwner` 是新增的公开 IPC，任何进程可查任意任务属主；属主 UID 本身不算机密，但如果后续任务 ID 变成敏感信息，这个方法要加访问控制。
 
 ### 6.13 干净全量构建与“固定延时”的最后一处（2026-12-02）
@@ -404,6 +404,8 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > **2026-12-12 资源 WAL 压缩**：追加后 WAL 达到 4 MiB 时，`ResourceLedger` 按当前租约生成快照并原子替换；无 WAL 时为空操作，写临时文件/fsync/rename 失败返回 `SHUYUAN_ERR_IO` 且旧 WAL 不变。主机测试覆盖压缩、重开、空账本；QEMU `system_V` / `userdata_V` 预置 4,480,000 B 的 `T-COMPACT` 孤儿 WAL，启动压缩把 WAL 重写为空账本；typed 客户端随后写入 7 条记录，最终 701 B，typed 客户端 `exit code : 0`。提交 `ceb3b7c`；`compliance` #140 与 `host-tests` #4 均 success、0 annotations。任务 WAL 已补 4 MiB 压缩，仍无历史归档/轮转；掉电/半写对账与 `ReleaseAll` 写失败的真实故障注入未做。
 >
 > **2026-12-12 任务 WAL 压缩**：`TaskLedger` 增加 `Compact()` / `CompactLocked()`；追加后 WAL 达到 4 MiB 时按当前任务记录排序生成快照，写临时文件、`fsync`、`rename` 原子替换并换 fd；失败保留旧 WAL。`Create` 改为先把新记录放入内存再追加，避免触发压缩时快照漏掉刚创建的任务；写失败再回滚。主机测试新增 `TestTaskWalCompact`，覆盖压缩、重开、空账本，总数 `182/182 PASS`。QEMU `system_W` / `userdata_W` 预置 `T-BIG` 的 45,365 条历史记录、4,480,029 B；typed 客户端首次追加越过阈值后，最终 `closure.wal` 5,326 B、36 条，`T-BIG` 仍可读回 version=45365，三条测试均 `exit code : 0`。提交 `db15eeb`；`compliance` #142 与 `host-tests` #6 均 success、0 annotations。任务 WAL 仍无历史归档/轮转；掉电/半写对账、父目录 `fsync` 与 `ReleaseAll` 写失败的真实故障注入未做。
+>
+> **2026-12-12 和鸣 plan 归属**：`HemingService::DispatchPlan` 不再只做“特权 UID 放行”。它先向灵台 `GetTaskOwner` 查 `planId` 对应任务：灵台不可达/任务不存在返回 `SHUYUAN_ERR_NOT_FOUND`（-2）或 `SHUYUAN_ERR_IPC`（-1），非属主且非特权返回 `-4`；特权身份可代编排层下发，但同样不能对不存在的任务凭空建协作实例。`demo_client` 把真实任务 ID 写入 `/data/shuyuan_demo_task.txt`，`shuyuan_status --guard` 以 uid 2000 读取该 ID，新增四项检查：非属主派发被拒、缺失任务被拒、属主本人可派发、协作状态为 `dispatched`。QEMU `system_X` / `userdata_X4` 实证四项全部 PASS（`dispatch_ret=-4`、`dispatch_missing_ret=-2`、`own_dispatch_ret=0`、`own_collab_ret=0 status=dispatched`），demo/closure/typed 三条链路仍 exit 0；但 guard 的两项旧授权检查仍 FAIL（`allow:rm-rf`、非特权 `allow:query:demo` 被策略判为 `explicit allow rule`），因此 guard 总退出码为 31，不能写成“guard 全绿”。这是敬止策略与 guard 预期的既有缺口，不是本次 plan 归属改动引入。
 
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 

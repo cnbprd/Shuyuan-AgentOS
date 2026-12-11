@@ -29,9 +29,13 @@ public:
 
     /**
      * 下发协作规划。
-     * @param planId 灵台规划标识。
+     * 第一版 planId 必须对应灵台已登记的任务；和鸣向灵台查属主后，
+     * 仅允许任务属主或特权身份（root / system）下发，查不到任务即拒绝。
+     * @param planId 灵台任务标识（当前与规划标识同值）。
      * @param steps 协作步骤描述（第一版为文本，后续结构化）。
      * @param collabId 输出：和鸣侧协作实例标识。
+     * @return SHUYUAN_OK 成功；任务不存在返回 SHUYUAN_ERR_NOT_FOUND；
+     *         非属主且非特权返回 SHUYUAN_ERR_PERMISSION_DENIED。
      */
     virtual int32_t DispatchPlan(const std::string& planId, const std::string& steps,
         std::string& collabId) = 0;

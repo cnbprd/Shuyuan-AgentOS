@@ -26,7 +26,7 @@
 | 令终 9904 | 旧接口 `AttachTask` / `FinishTask` / `GetTaskFinalState` / `GetTaskResult` / `IsReady`；新增 IPC 6/7 `TransitionTask` / `GetTaskVersion`，IPC 8 `SetTaskDeadline`，IPC 9/10/11 `AcquireResource` / `ReleaseResource` / `GetResourceUnits`（方法在 Stub 层，接口 vtable 不变） |
 | 敬止 9905 | `PreAuthorize` / `Audit` / `IsReady` |
 
-强制边界的约定（P0-2 第一版）：`SubmitIntent` 记录调用方 UID 作为任务属主；`UpdateTaskStatus` / `AttachTask` / `FinishTask` 只放行属主或特权 UID（root / system），跨属主返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。`PreAuthorize` 的放行由服务端动词白名单 + 特权 UID 共同决定，调用方自填的 `allow:` 只是请求，不是判决。
+强制边界的约定（P0-2 第一版）：`SubmitIntent` 记录调用方 UID 作为任务属主；`UpdateTaskStatus` / `AttachTask` / `FinishTask` 只放行属主或特权 UID（root / system），跨属主返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。`DispatchPlan` 先向灵台查 `planId` 对应任务的属主，只放行属主或特权 UID；任务不存在返回 `SHUYUAN_ERR_NOT_FOUND`（-2）。`PreAuthorize` 的放行由服务端动词白名单 + 特权 UID 共同决定，调用方自填的 `allow:` 只是请求，不是判决。
 
 ## 复制一个新部件的步骤
 

@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "heming_service.h"
+#include "lingtai_service_proxy.h"
+#include "iservice_registry.h"
+#include "iremote_object.h"
 #include "hilog/log.h"
 #include "ipc_skeleton.h"
 
@@ -12,6 +15,25 @@ namespace Shuyuan {
 
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001803, "ShuyuanHeming"};
+
+// 向灵台查任务属主。灵台不可达或任务不存在时返回错误，调用方据此拒绝，
+// 采用 fail-closed：查不到归属不等于“无主可动”。
+int32_t QueryTaskOwner(const std::string& taskId, int32_t& ownerUid)
+{
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto remote = samgr->GetSystemAbility(LINGTAI_SA_ID);
+    if (remote == nullptr) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    auto proxy = iface_cast<ILingtaiService>(remote);
+    if (proxy == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return proxy->GetTaskOwner(taskId, ownerUid);
+}
 }
 
 REGISTER_SYSTEM_ABILITY_BY_ID(HemingService, HEMING_SA_ID, true);
@@ -50,20 +72,27 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
     if (planId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    // 阶段一：只允许特权身份下发协作规划。真正的归属校验（planId 是否属于调用方）
-    // 需要与灵台的任务表对齐，待编排层接入后补；在此之前不做“谁都能下发”的默认放行。
+    // 第一版 planId 就是灵台任务 ID。先查任务是否存在、属于谁，再决定是否放行；
+    // 特权身份可以代编排层下发，但同样不能对不存在的任务凭空建协作实例。
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
-    if (!IsPrivilegedUid(callerUid)) {
-        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s caller uid=%{public}d.",
-            planId.c_str(), callerUid);
+    int32_t ownerUid = -1;
+    const int32_t ownerRet = QueryTaskOwner(planId, ownerUid);
+    if (ownerRet != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s owner lookup ret=%{public}d.",
+            planId.c_str(), ownerRet);
+        return ownerRet;
+    }
+    if (!IsPrivilegedUid(callerUid) && callerUid != ownerUid) {
+        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s caller=%{public}d owner=%{public}d.",
+            planId.c_str(), callerUid, ownerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
     std::lock_guard<std::mutex> lock(mutex_);
     collabSeq_++;
     collabId = "C-" + std::to_string(3000 + collabSeq_);
     collabStatus_[collabId] = "dispatched";
-    HiLog::Info(LABEL, "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d.",
-        planId.c_str(), collabId.c_str(), callerUid);
+    HiLog::Info(LABEL, "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d owner=%{public}d.",
+        planId.c_str(), collabId.c_str(), callerUid, ownerUid);
     return SHUYUAN_OK;
 }
 

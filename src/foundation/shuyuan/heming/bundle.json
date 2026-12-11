@@ -21,6 +21,7 @@
         "ram": "1MB",
         "deps": {
             "components": [
+                "lingtai",
                 "safwk",
                 "ipc",
                 "hilog"
