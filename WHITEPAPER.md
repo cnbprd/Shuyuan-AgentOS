@@ -1,5 +1,7 @@
 # 枢元智能体操作系统（Shuyuan AgentOS）白皮书
 
+> 对外开源叙事稿见 [`WHITEPAPER-OPENSOURCE.md`](WHITEPAPER-OPENSOURCE.md)；本文件是工程验证稿，测试证据与未闭环边界以此为准。
+>
 > 版本：`0.2-draft`  
 > 日期：2026-12-10  
 > 状态：工程验证稿，不是产品发布稿  
