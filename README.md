@@ -121,6 +121,7 @@
 | [`27-全链路闭环工程约束.md`](27-全链路闭环工程约束.md) | “无闭环，不动作”第一定律、统一任务状态机、五条闭环链路、C++ 硬约束、现状对照与验收用例 |
 | [`28-灵枢交互与唤醒词基线.md`](28-灵枢交互与唤醒词基线.md) | 灵枢/纳言/仲谋三层边界、唤醒词、首启第一句、对话树、意图路由、十条例行验收与安全红线 |
 | [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md) | LG110/7A2000 开源栈静态预研：`gsgpu` 是 DC-enabled 全栈 KMS 而非 GPU-only、B 路线代码级复核（DC 耦合、render-only 再端口而非裁剪）、HDF `drmOpen("loongson")`→`"gsgpu"` 接口点、三条路线与 S0–S4 门禁；测试内核 #3（EFI 28,587,008 B）与六模块（含 `ttm`）已实编，`system-gsgpu-test.img`/`efi-gsgpu-test.img`/`flash-test/` 已备，门禁 PASS（0 FAIL, 0 WARN），但未 `insmod`、未 probe、未真机启动 |
+| [`30-开机动画太极演道分镜.md`](30-开机动画太极演道分镜.md) | 《太极演道》五阶段 48 秒概念片分镜、48 帧 bootpic 生产映射、桌面首启 overlay 三轨交付；显性太极/八卦/红印与 `DESIGN.md` 冻结基线的冲突裁决；bootpic 无文字/音频、末帧保持、`bootevent` 退出边界 |
 
 ## 4.1 源码骨架
 

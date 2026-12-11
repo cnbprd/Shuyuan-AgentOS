@@ -1,5 +1,7 @@
 # 开机动画工程规范（OpenHarmony 目标树核对版）
 
+> **设计分镜另见**：[`30-开机动画太极演道分镜.md`](../../../30-开机动画太极演道分镜.md)。该文把《太极演道》拆成“概念片 A / 真机 bootpic B / 桌面首启 overlay C”三轨，并记录显性太极、八卦、红印与 `DESIGN.md` 冻结基线的冲突裁决；本文仍是 `bootpic` 的唯一工程约束来源。
+>
 > **P2 冻结（2026-12-10）**：不再为开机动画重建带 `graphic_2d` 的 QEMU 镜像，也不把 `bootpic.zip` 验证纳入 P0。本文保留为源码核对与恢复预案；等 3A6000 真机有串口/HDMI 输出、能进 shell 之后，再按第 5 节恢复。
 >
 > 状态：工程约束 + 恢复预案，不是已刷入资源。当前没有最终自定义序列帧、没有经过 QEMU 验证的自制 `bootpic.zip`、没有替换 QEMU 镜像；源码自带的 LFS 实体已在 2026-12-10 拉齐。
@@ -236,6 +238,7 @@ bootanimation 启动
 ## 7. 当前边界
 
 - 只有 16:9 母版和 1280×720 静态基准帧，以及两帧 `shuyuan-bootpic-test.zip`；
+- 另有《太极演道》概念气氛板 `concept/taiji-storyboard-concept.png` 与灵枢概念设定图 `../assistant/lingzhu-concept-sheet.png`，均为概念稿，不是 `bootpic` 序列帧，也不是已实装资产；
 - 没有最终 30–60 帧序列；测试包未在带 bootanimation 的 QEMU 产品镜像上验证；
 - 没有五层 `bootevent.shuyuan.*.ready` 写入与 cfg 登记；
 - 没有 `desc.txt` 解析路径（当前树不读它）；

@@ -6,6 +6,7 @@
 
 ### 变更
 
+- **开机动画《太极演道》分镜与三轨裁决（2026-12-12）**：新增 `30-开机动画太极演道分镜.md`，把用户 brief 拆成 **A 48 秒 16:9 概念片 / B 48 帧 720×720 真机 `bootpic` / C ArkUI 桌面首启 overlay** 三轨；给出五阶段时间轴、日志文案、BGM 节拍、灵枢玄青鎏金女官设定与知止红眼边界。明确当前 `bootpic` 只有有限 PNG 序列、30/60fps、短边正方形、末帧保持、无文字/音频；显性太极/阴阳鱼、八卦卦象、红色古印与 `DESIGN.md 0.8` 冻结基线正面冲突，概念片可例外、生产版需 A3 抽象收束或先改基线。新增概念资产 `assets/brand/bootanimation/concept/taiji-storyboard-concept.png`、`assets/brand/assistant/lingzhu-concept-sheet.png`、`assets/brand/assistant/lingzhu-zhizhi-red-eye.png` 与 `assets/brand/assistant/README.md`，均标注为概念稿。`README` 索引与 `assets/brand/bootanimation/README.md` 顶部同步登记；未新增序列帧、未替换 `bootpic.zip`、未上机验证。
 > **资料口径（2026-12-11）**：本节按时间倒序；同日早先条目中的“未编译 / 未上机 / 待核 / 五模块 / 12 项 / `afc42...` / 四个依赖 / 1 FAIL”均为当时过程快照，已被“gsgpu 测试内核与六模块重编”条取代。仓库当前口径以该条与 `29-LG110-gsgpu静态预研.md` 第 7 节为准。
 
 - **信息磁贴四类扩展与 TileFeed mock（2026-12-11）**：`prototypes/tile-feed-test` 新增 `entry/src/main/ets/feed/TileFeed.ets`，落地 `TileFeed` 契约（`getSnapshot/subscribe/setPriority/pause/resume/ack`）与 `MockTileFeed`：统一 500ms tick 多路复用四个快照，简报 6 秒/页最多 3 页、任务日志 2.2 秒/条保留 40 条、天象 5 秒低频、能力静态；`revision` 单调递增。`Index.ets` 增加天象、能力两块磁贴，宽屏左列改为“2×1 奏报 → 天象+能力 → 2×2 日志”，滚动预算显式标为 2/2；**奏报、任务、天象三块均改为 `MockTileFeed` 的 `getSnapshot/subscribe` 驱动，页面不再维护分页/日志定时器**；能力磁贴按设计只取一次快照，保持静态。2×1 分页到 3/3 停住；减少动态效果统一显示 `PAUSED`；重置后三个 Toggle 改为 `$$` 双向绑定，修复“状态已重置但开关视觉仍开着”。2in1 实测：1/3→3/3 后等待 7 秒仍停住；暂停、上翻、断流（含日志 `STALE`）、减少动态、重置开关同步均通过；`assembleHap` 33 tasks 成功。README 与 `screenshots/2in1-19` 至 `25` 同步。
