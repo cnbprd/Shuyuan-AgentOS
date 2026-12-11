@@ -97,7 +97,7 @@
 
 - 实编用的 `OBJ-7a2000/.config` 有 `CONFIG_DRM_AMDGPU=m`，因此 `CONFIG_DRM_SCHED=m`、`CONFIG_DRM_BUDDY=m` 被带起来；`gsgpu.ko` 的 `depends` 里也正好有 `gpu-sched`、`drm_buddy`。
 - P0 发布包的 `kernel.config` 是 `# CONFIG_DRM_AMDGPU is not set`，且**没有** `CONFIG_DRM_SCHED` / `CONFIG_DRM_BUDDY`；`system.img`/`vendor.img` 根下也没有 `/lib/modules`。所以**不能把这次编出的 `gsgpu.ko` 直接加载到 P0 内核**——`vermagic` 相同，不代表依赖模块存在。
-- A 路线要上机，必须另做一版测试内核：关掉 `CONFIG_DRM_LOONGSON`，显式打开 `CONFIG_DRM_SCHED=m`、`CONFIG_DRM_BUDDY=m`、`CONFIG_DRM_TTM_HELPER=m`、`CONFIG_REGMAP_I2C=m`，并保留 `CONFIG_FB_EFI=y` 作为失败回退。这不是 P0 发布配置，不能混入 `7a2000_boot_defconfig`。
+- A 路线要上机，必须另做一版测试内核：关掉 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作为 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM_HELPER` 的 select 载体（这三个是隐藏符号，不能直接写 `=m`），并保留 `CONFIG_FB_EFI=y` 作为失败回退。若不能接受 amdgpu，需要给 gsgpu 增加 Kconfig `select` 补丁。这不是 P0 发布配置，不能混入 `7a2000_boot_defconfig`。
 
 ### 2.4 B 路线的代码级复核：DC 不是旁路
 
@@ -202,6 +202,16 @@
 
 **S1 之前不要谈“5–6 倍 UI 提升”。** 作者的 100–206 fps 是 3A5000、800×600、`glmark2-es2`、GLSHIM surfaceless 的结果，不是 OpenHarmony 1080p UI 的帧率。
 
+### 4.1 只读门禁（2026-12-11）
+
+新增 `scripts/loongarch/check-gsgpu-module.sh`，检查 ELF 架构、`vermagic`、`depends` 对应的 `CONFIG_*`、`CONFIG_DRM_LOONGSON` 是否关闭、`CONFIG_FB_EFI` 回退。实跑结果：
+
+- 对 P0 `release/7a2000-stage1-boot-20261209/kernel.config`：**3 FAIL**——`gpu-sched` 缺 `CONFIG_DRM_SCHED`、`drm_buddy` 缺 `CONFIG_DRM_BUDDY`、`CONFIG_DRM_LOONGSON=y` 仍开；`drm_ttm_helper`/`regmap-i2c`/`FB_EFI` PASS。
+- 对实编 O 树 `OBJ-7a2000/.config`：**1 FAIL**——依赖全 PASS，但 `CONFIG_DRM_LOONGSON=y` 仍开。也就是说，**即使换成实编配置，A 路线也需要先关 lsdc**。
+- 把实编 `.config` 复制一份、只关掉 `CONFIG_DRM_LOONGSON` 后，门禁 **0 FAIL / 0 WARN PASS**。这只验证门禁的正向路径，不等于测试内核已构建或已上机。
+
+配套的测试配置片段是 `scripts/loongarch/gsgpu-test.config`；它用 `CONFIG_DRM_AMDGPU=m` 作为三个隐藏符号的 select 载体，不用于 P0。
+
 ## 5. 风险与未验证
 
 | 项 | 状态 | 说明 |
@@ -221,7 +231,7 @@
 ## 6. 下一步
 
 1. **不碰 P0 主线**：`25` 的真机首启仍是最高优先级；图形研究不进 `7a2000_boot_defconfig` 的发布配置。
-2. **A 的编译已完成，下一步是上机**：先另做一版**测试内核**（不是 P0 发布配置）：关 `CONFIG_DRM_LOONGSON`，开 `CONFIG_DRM_SCHED=m`、`CONFIG_DRM_BUDDY=m`、`CONFIG_DRM_TTM_HELPER=m`、`CONFIG_REGMAP_I2C=m`，保留 `CONFIG_FB_EFI=y` 回退；再把 `gsgpu.ko` 和四个依赖放进 3A6000 的 Linux 6.6.76 测试环境。当前 P0 `system.img`/`vendor.img` 根下未发现 `/lib/modules`，不能假设镜像自带这些模块；需要先定模块目录与 `insmod` 顺序。加载后看 `dmesg` 是否 probe 到 7A25/7A36、`/dev/dri/card0` 与 `renderD128` 是否出现，再跑 `glmark2-es2` 800×600。**这一步不通过，A 就停。**
+2. **A 的编译已完成，下一步是上机**：先另做一版**测试内核**（不是 P0 发布配置）：关 `CONFIG_DRM_LOONGSON`，用 `CONFIG_DRM_AMDGPU=m` 作为 `DRM_SCHED`/`DRM_BUDDY`/`DRM_TTM_HELPER` 的 select 载体，保留 `CONFIG_FB_EFI=y` 回退；配置片段见 `scripts/loongarch/gsgpu-test.config`。再把 `gsgpu.ko` 和四个依赖放进 3A6000 的 Linux 6.6.76 测试环境。当前 P0 `system.img`/`vendor.img` 根下未发现 `/lib/modules`，不能假设镜像自带这些模块；需要先定模块目录与 `insmod` 顺序。加载后看 `dmesg` 是否 probe 到 7A25/7A36、`/dev/dri/card0` 与 `renderD128` 是否出现，再跑 `glmark2-es2` 800×600。**这一步不通过，A 就停。**
 3. **B 单独立项**：只有作者公开 3D-only 变体，或你能安排专职 DRM 工程师时，才启动 render-only 端口；先写“要改的文件 + 验证用例”，不要直接动 `7a2000_boot_defconfig`。
 4. **C 只做对照**：如需证明硬件/厂商栈，可在 Linux 上跑 `loonggpu` 1.0.2 lnd25.1；不把它当 OpenHarmony 用户态方案。
 5. **HDF 改名放到上机之后**：A 路线把 `DrmDevice::Create()` 的 `"loongson"` 改为 `"gsgpu"`；B 路线保持 `lsdc`，不动 HDF。任何情况下都先用 `modetest`/`eglinfo` 验证，再改 HDF。
