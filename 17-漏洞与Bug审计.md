@@ -403,7 +403,7 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 >
 > **2026-12-12 资源 WAL 压缩**：追加后 WAL 达到 4 MiB 时，`ResourceLedger` 按当前租约生成快照并原子替换；无 WAL 时为空操作，写临时文件/fsync/rename 失败返回 `SHUYUAN_ERR_IO` 且旧 WAL 不变。主机测试覆盖压缩、重开、空账本；QEMU `system_V` / `userdata_V` 预置 4,480,000 B 的 `T-COMPACT` 孤儿 WAL，启动压缩把 WAL 重写为空账本；typed 客户端随后写入 7 条记录，最终 701 B，typed 客户端 `exit code : 0`。提交 `ceb3b7c`；`compliance` #140 与 `host-tests` #4 均 success、0 annotations。任务 WAL 已补 4 MiB 压缩，仍无历史归档/轮转；掉电/半写对账与 `ReleaseAll` 写失败的真实故障注入未做。
 >
-> **2026-12-12 任务 WAL 压缩**：`TaskLedger` 增加 `Compact()` / `CompactLocked()`；追加后 WAL 达到 4 MiB 时按当前任务记录排序生成快照，写临时文件、`fsync`、`rename` 原子替换并换 fd；失败保留旧 WAL。`Create` 改为先把新记录放入内存再追加，避免触发压缩时快照漏掉刚创建的任务；写失败再回滚。主机测试新增 `TestTaskWalCompact`，覆盖压缩、重开、空账本，总数 `182/182 PASS`。QEMU `system_W` / `userdata_W` 预置 `T-BIG` 的 45,365 条历史记录、4,480,029 B；typed 客户端首次追加越过阈值后，最终 `closure.wal` 5,326 B、36 条，`T-BIG` 仍可读回 version=45365，三条测试均 `exit code : 0`。
+> **2026-12-12 任务 WAL 压缩**：`TaskLedger` 增加 `Compact()` / `CompactLocked()`；追加后 WAL 达到 4 MiB 时按当前任务记录排序生成快照，写临时文件、`fsync`、`rename` 原子替换并换 fd；失败保留旧 WAL。`Create` 改为先把新记录放入内存再追加，避免触发压缩时快照漏掉刚创建的任务；写失败再回滚。主机测试新增 `TestTaskWalCompact`，覆盖压缩、重开、空账本，总数 `182/182 PASS`。QEMU `system_W` / `userdata_W` 预置 `T-BIG` 的 45,365 条历史记录、4,480,029 B；typed 客户端首次追加越过阈值后，最终 `closure.wal` 5,326 B、36 条，`T-BIG` 仍可读回 version=45365，三条测试均 `exit code : 0`。提交 `db15eeb`；`compliance` #142 与 `host-tests` #6 均 success、0 annotations。任务 WAL 仍无历史归档/轮转；掉电/半写对账、父目录 `fsync` 与 `ReleaseAll` 写失败的真实故障注入未做。
 
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
