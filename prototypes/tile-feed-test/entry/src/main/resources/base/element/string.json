@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "枢元信息磁贴契约原型"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "2×1 奏报流与 2×2 任务日志交互验收"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "枢元信息磁贴"
+    }
+  ]
+}
