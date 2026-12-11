@@ -270,7 +270,7 @@
 - 系统镜像注入后 `e2fsck -fn` 干净（539 inodes、84817/393215 blocks）；九个文件从镜像 `dump` 后哈希与包内源文件一致；目录/文件 `security.selinux=u:object_r:system_lib_file:s0`。
 - 已用 P0 `kernel.config` 追加 `scripts/loongarch/gsgpu-test.config` 后跑 `olddefconfig`，复现出的 11 个关键项与 `kernel-gsgpu-test.config` 完全一致（含 `DRM_LOONGSON` 关、`DRM_TTM=m`、`HMM_MIRROR=y`）；说明片段不是事后描述，而是可重放的构建入口。
 - 用 `mcopy` 从 `efi-gsgpu-test.img` 取回 `/vmlinux.efi`，SHA256 与 `vmlinux-gsgpu-test.efi` 完全一致（`29e24046...636c`）；`System-gsgpu-test.map` 中无 `lsdc`/`loongson_drm` 符号，符合测试内核关 `DRM_LOONGSON` 的口径。
-- 没有在真机 `insmod`，没有 probe，没有 `glmark2-es2`；也没有用 QEMU 成功引导测试内核（`-kernel` 直载未进入内核，不能当证据）。
+- 没有在真机 `insmod`，没有 probe，没有 `glmark2-es2`；也没有用 QEMU 成功引导测试内核。QEMU `-kernel` 直载进入 UEFI Shell，不能当证据；直挂 `efi-gsgpu-test.img` 时 EDK2 能启动 GRUB，但该镜像是无分区表的 FAT32 superfloppy，GRUB 的 `(hd0,gpt1)` 前缀报 `no such partition`，停在 `grub rescue>`。P0 `flash.sh` 是挂载 EFI 分区后复制 `vmlinux.efi`/`ramdisk.img` 到 p1，不是整盘 dd，所以这个 QEMU 结果不能判内核失败。
 
 **系统镜像**
 
