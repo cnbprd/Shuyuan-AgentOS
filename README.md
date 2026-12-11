@@ -123,6 +123,7 @@
 | [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md) | LG110/7A2000 开源栈静态预研：`gsgpu` 是 DC-enabled 全栈 KMS 而非 GPU-only、B 路线代码级复核（DC 耦合、render-only 再端口而非裁剪）、HDF `drmOpen("loongson")`→`"gsgpu"` 接口点、三条路线与 S0–S4 门禁；测试内核 #3（EFI 28,587,008 B）与六模块（含 `ttm`）已实编，`system-gsgpu-test.img`/`efi-gsgpu-test.img`/`flash-test/` 已备，门禁 PASS（0 FAIL, 0 WARN），但未 `insmod`、未 probe、未真机启动 |
 | [`30-开机动画太极演道分镜.md`](30-开机动画太极演道分镜.md) | 《太极演道》五阶段 48 秒概念片分镜、48 帧 bootpic 生产映射、桌面首启 overlay 三轨交付；显性太极/八卦/红印与 `DESIGN.md` 冻结基线的冲突裁决；bootpic 无文字/音频、末帧保持、`bootevent` 退出边界 |
 | [`31-安装与工具部署路线.md`](31-安装与工具部署路线.md) | 安装部署三阶段工程路线：`.syos` 部署包与签名、`flash_shuyuan.sh` 安全预检、PXE 边界、Live ISO/ArkUI 安装器门槛、A/B OTA 与 Recovery；含阶段 0 主机侧回刷验证与各阶段信心评分 |
+| [`32-纯磁贴意图流桌面.md`](32-纯磁贴意图流桌面.md) | 无任务栏桌面的实施细化：意图流有界优先队列、磁贴数量/排序/布局规则、四类磁贴状态、`24` 手势命中区、百工视窗/简书/少府/通政司命名裁决、灵枢 2.5D 状态机与闪烁红线 |
 
 ## 4.1 源码骨架
 
