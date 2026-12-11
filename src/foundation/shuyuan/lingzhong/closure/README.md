@@ -48,7 +48,7 @@
 - 回执格式：单资源 `released:<taskId>:<resourceId>:<units>@<epoch>`；全量 `released-all:<taskId>:<total>@<epoch>`。
 - 令终服务通过 IPC 9/10/11 暴露 `AcquireResource/ReleaseResource/GetResourceUnits`；任务进入终态、TTL 过期或 `UNKNOWN` 对账超时时自动 `ReleaseAll`，终态后的新租约请求被拒绝。
 - 资源账本默认由令终服务尝试 `/data/shuyuan/resource.wal` 等路径；打开失败则降级为内存账本。类库支持 `Acquire/Release/ReleaseAll` 的 WAL 重放、`Reset` 截断、崩溃半行截断和损坏完整记录拒绝。
-- 已完成 QEMU 单探针跨重启：首次借 7 单位 `gpu-mem`，服务重启后从 `resource.wal` 重放，typed 客户端读回 7 并显式释放；启动/周期对账已接，QEMU fixture 验证了任务终态残留与任务账本中已不存在的孤儿租约都会写出 `X`；仍未完成掉电/半写对账、`ReleaseAll` 写失败的真实故障注入。因此当前只能说“干净重启、单探针跨重启与启动/周期对账可恢复”，不能说“任意掉电场景已闭环”。
+- 已完成 QEMU 单探针跨重启：首次借 7 单位 `gpu-mem`，服务重启后从 `resource.wal` 重放，typed 客户端读回 7 并显式释放；启动对账已用 QEMU fixture 验证任务终态残留与任务账本中已不存在的孤儿租约都会写出 `X`；周期对账代码已接，未单独注入验证；仍未完成掉电/半写对账、`ReleaseAll` 写失败的真实故障注入。因此当前只能说“干净重启、单探针跨重启与启动/周期对账可恢复”，不能说“任意掉电场景已闭环”。
 
 ## 构建与测试
 
@@ -95,7 +95,7 @@ ninja -w dupbuild=warn -C out/qemu-loongarch64-linux \
 
 ## 还没做的
 
-- **资源账本已到“类库 WAL + 服务接线 + 单探针跨重启 + 启动/周期对账”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`；仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、真实文件句柄/显存回收。
+- **资源账本已到“类库 WAL + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`；仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入、真实文件句柄/显存回收。
 - **没有通政消息总线**：没有 ACK/重试/毒消息隔离；`ListDeadLetters` 只是状态查询，不是可重放队列。
 - **没有审计落盘/WORM**：任务 WAL 不是审计链，审批记录也未持久化。
 - **没有完整 typed 业务编排**：typed 客户端覆盖 `Attach -> PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`、TTL、UNKNOWN 对账和 WAL 探针，但没有接知止审批、百工执行回执、和鸣结果校验。

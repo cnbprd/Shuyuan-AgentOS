@@ -132,7 +132,7 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 - 进程崩溃或被杀后，由造梁/HDF 回收句柄、内存、显存、端口；
 - 启动时扫描上一轮未销账资源，标记孤儿并隔离。
 
-当前仓库已实现 `ResourceLedger` 与服务接线；类库支持可选追加式 WAL，服务启动尝试 `/data/shuyuan/resource.wal` 等路径，QEMU 单探针已完成跨重启重放与显式释放；启动/周期对账已接，QEMU fixture 验证了终态残留与孤儿租约释放。仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实 GPU/显存回收。
+当前仓库已实现 `ResourceLedger` 与服务接线；类库支持可选追加式 WAL，服务启动尝试 `/data/shuyuan/resource.wal` 等路径，QEMU 单探针已完成跨重启重放与显式释放；启动对账已用 QEMU fixture 验证终态残留与孤儿租约释放；周期对账代码已接，未单独注入验证。仍未做掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实 GPU/显存回收。
 
 ## 5. 当前实现：闭环账本与资源回执
 
@@ -185,7 +185,7 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 
 ## 7. 边界：现在还不能宣称什么
 
-- **资源 WAL 已到单探针跨重启 + 启动/周期对账**：类库已支持可选 WAL，服务启动尝试 `resource.wal`，QEMU 已验证一次借还跨重启重放；启动对账已用 fixture 验证终态残留/孤儿租约释放，TTL 线程每约 30 秒再扫一次。但还没有掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实句柄/显存回收，不能宣称“任意掉电已闭环”。
+- **资源 WAL 已到单探针跨重启 + 启动对账（周期兜底）**：类库已支持可选 WAL，服务启动尝试 `resource.wal`，QEMU 已验证一次借还跨重启重放；启动对账已用 fixture 验证终态残留/孤儿租约释放，TTL 线程每约 30 秒再扫一次。但还没有掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实句柄/显存回收，不能宣称“任意掉电已闭环”。
 - **死信不可重放**：`DEAD_LETTERED` 只有终态和列表，没有 attempt 记录、毒消息隔离和重放策略。
 - **审批未闭环**：没有待审批持久化、审批消费 IPC、执行回执和 WORM 审计。
 - **业务编排未闭环**：typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工 ACK、和鸣结果校验。
