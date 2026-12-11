@@ -1,6 +1,6 @@
 # 29 · LG110 / gsgpu 静态预研：DC 绑定、构建门槛与三条路线
 
-> 状态：**静态预研，未编译、未上机**。日期：2026-12-11。
+> 状态：**已编译通过（本机 WSL，对 6.6.76 `OBJ-7a2000` 构建树），未上机**。日期：2026-12-11；本轮补 B 路线代码级复核、HDF 接口核对与实编结果。
 > 对象：`leesin872/lg110-open-gpu`（LG110/7A2000 开源 GPU 栈）与当前 `7a2000_boot_defconfig` / `vmlinux.efi` 6.6.76。
 > 目的：回答“先深入 `gsgpu` 还是 `drm/loongson`”，并给出可执行的门禁，不把研究栈写成 P0 承诺。
 
@@ -15,10 +15,16 @@
 | 路线 | 形态 | 优点 | 代价 |
 | :--- | :--- | :--- | :--- |
 | **A 全栈 gsgpu** | `gsgpu` 同时接管显示 + GPU，替换 `lsdc`/`loonggpu` | 公开树可直接构建；3D 与显示同一栈 | HDF Display 要改接 `gsgpu` KMS；与现有 `lsdc` 冲突；风险最大 |
-| **B 3D-only gsgpu + lsdc** | `gsgpu` 只做 GPU，显示继续 `lsdc` | 对 OpenHarmony 架构最干净；HDF Display 不动 | 公开树没有 3D-only 变体；要拆 DC 绑定，工作量大 |
-| **C 厂商 loonggpu + lsdc** | 厂商 GPU 驱动 + 现有显示 | 显示路径改动小；官方有驱动 | 驱动闭源/旧内核；6.6.76 需适配；可维护性差 |
+| **B 3D-only gsgpu + lsdc** | `gsgpu` 只做 GPU，显示继续 `lsdc` | 对 OpenHarmony 架构最干净；HDF Display 不动 | 公开树没有 3D-only 变体；DC 耦合贯穿 init/IRQ/PM/backlight，**不是裁剪，是再端口** |
+| **C 厂商 loonggpu + lsdc** | 厂商 GPU 驱动 + 现有显示 | 显示路径改动小；官方 1.0.2 已支持 6.6.52 | 用户态仍是 Linux/glibc；OpenHarmony musl 不能直接复用；可维护性差 |
 
-**建议：P0 不碰；P1 先做 B 的可行性 spike（能否干净拆掉 DC）。拆不掉，再在 A 与 C 之间选，不直接把 A 塞进主线。**
+**本轮修正：B 不是“限时 spike”能解决的问题。** 代码级复核显示，`gsgpu_device_init()` 在 7A25 probe 时无条件解引用 `loongson_dc_pdev`，`gsgpu_irq.c` 没有 7A36 就直接返回 `ENODEV`，`gsgpu_pm.c`/`gsgpu_backlight.c` 直接读 `adev->dc->vbios`。要摘掉 7A36，必须同时改设备初始化、芯片识别、IRQ、电源管理、背光和 KMS 对象注册；这是 2–4 周的驱动端口，不是几小时的 spike。
+
+**建议：P0 不碰。P1 按目标二选一：**
+
+- **如果目标只是先在真机上拿到 LG110 的 3D 帧**：走 A。公开树完整，HDF 只需把 `drmOpen("loongson")` 改成 `"gsgpu"`，结构上能对接；但要接受 Y 镜像、部分行不绘制等显示缺陷，**这不是产品 UI 路径**。
+- **如果目标是产品级 UI + 3D**：B 才是正确架构，但要按“独立 port”立项，等作者的 3D-only 变体公开，或安排专职 DRM 工程师做 render-only 端口；不要把它写成 P1 的顺手任务。
+- **C 只作 Linux 侧对照/回退**：它能证明硬件与厂商栈可用，但不能直接给 OpenHarmony 提供 musl 用户态。
 
 ## 2. 关键证据
 
@@ -54,7 +60,7 @@
 - 厂商 `loonggpu` 绑定 GPU；`gsgpu` 也绑定 GPU；两者不能同时接管 7A25。
 - 所以“`lsdc` + `gsgpu` GPU-only”不是配置问题，而是要拿到/改出 3D-only 变体。
 
-### 2.3 当前 6.6.76 的静态门槛
+### 2.3 6.6.76 的静态门槛与实编
 
 已只读核对 `release/7a2000-stage1-boot-20261209`：
 
@@ -70,7 +76,66 @@
 | `CONFIG_DRM_AMDGPU` | 未开启 | **不必然是阻断**；`gsgpu` 自带 3D 核心，但是否复用 amdgpu 共享符号仍需编译验证 |
 | `CONFIG_DRM_LOONGSON` | `y` | **与 gsgpu 的 7A36 绑定冲突**；走 A 路线必须处理 |
 
-这些只证明“关键符号在”，**不证明 6.6.76 能编过、能 probe、能稳定**。`gsgpu` 的目标是 6.6.52，6.6.76 仍需实际编译。
+这些只证明“关键符号在”，**不证明能 probe、能稳定**。但 2026-12-11 已补了一次实编：
+
+**实编结果（本机 WSL，目标 6.6.76）**
+
+- 使用现成完整构建树 `/root/oh/out/kernel/OBJ-7a2000/linux-6.6`（`include/config/kernel.release` = `6.6.76`，`Module.symvers` 1.4 MB），不是只有源码的 `/root/oh/kernel/linux/linux-6.6`。
+- 交叉编译器：`/root/oh/prebuilts/gcc/linux-x86/loongarch64/gcc-loongarch64-linux-gnu/bin/loongarch64-unknown-linux-gnu-gcc`（GCC 14.1.0）。
+- 完整重编 `make ... modules -j4`：日志 68 行，**0 warning / 0 error**，生成 `gsgpu.ko` 36 MB（含 debug_info）。
+- `vermagic=6.6.76 SMP mod_unload modversions LOONGARCH 64BIT`，与目标内核一致。
+- `depends=drm_ttm_helper,gpu-sched,drm_buddy,regmap-i2c`；这四个依赖必须出现在目标 rootfs，否则 `insmod` 会先报依赖错误。
+- `Module.symvers` 只导出一个符号：`loongson_dc_pdev`；没有 unresolved modpost 错误。
+
+**这次实编的边界**：
+
+- 只证明“6.6.76 能编过”，**不证明 `insmod` 能成功、不证明 probe 能过、不证明 7A2000 能出图**。
+- 编译时给 WSL 的**不完整源码树**补了两个构建用文件：`fs/proc/memory_security/Kconfig` 的 stub，以及 `drivers/gpu/drm/gsgpu/include/gsgpu_trace.h`；并把 `gsgpu_drm.h`/`drm.h`/`drm_mode.h` 复制到 `OBJ-7a2000/include/drm`。这些是构建铺垫，不是产品补丁。
+- 真实 3A6000 上还要过 `insmod gsgpu.ko`、`dmesg` probe、`/dev/dri/card0`、`renderD128`、`glmark2-es2`；这些一步都还没做。
+
+### 2.4 B 路线的代码级复核：DC 不是旁路
+
+对公开树做全量引用统计：
+
+| 符号/前缀 | 全树命中数 | 含义 |
+| :--- | ---: | :--- |
+| `adev->dc` | 113 | 全树引用，含 DC 自身；3D 核心也直接使用 |
+| `loongson_dc` | 47 | 全树引用，含 DC 注册/销毁；3D 核心也直接使用 |
+| `gsgpu_dc_` | 404 | DC 类型、函数、寄存器与头文件 |
+
+关键路径不是“可选调用”，而是无条件依赖：
+
+| 文件 | 代码事实 | 对 B 的影响 |
+| :--- | :--- | :--- |
+| `gsgpu_drv.c` | `gsgpu_init()` 先注册 `gsgpu-dc`（7A36），再注册 KMS（7A25）；`loongson_dc_pdev` 是全局导出 | 没有 7A36，就没有 `loongson_dc_pdev` |
+| `gsgpu_device.c:1263` | `adev->loongson_dc = loongson_dc_pdev;` | 7A25 probe 时无条件解引用 |
+| `gsgpu_device.c:1305` | `pci_read_config_byte(adev->loongson_dc, 0x8, ...)` | 用 7A36 的 PCI revision 判断 7A2000/2K2000 |
+| `gsgpu_device.c:1327-1330` | `pci_resource_start/len` + `pci_iomap` 映射 7A36 BAR0 | 3D 初始化要映射 DC 寄存器窗口 |
+| `gsgpu_device.c:1352` | `vga_client_register(adev->loongson_dc, ...)` | VGA 解码注册也挂在 7A36 上 |
+| `gsgpu_device.c:1500-1511` | `vga_client_unregister` + `pci_iounmap` 7A36 BAR | 销毁路径同样依赖 7A36 |
+| `gsgpu_irq.c:231-245` | 取 `adev->loongson_dc->irq`；为空直接 `return ENODEV` | 没有 7A36，3D IRQ 初始化失败 |
+| `gsgpu_pm.c:42,135` | `dc_get_vbios_resource(adev->dc->vbios, ...)` | GPU 频率/资源表直接读 DC VBIOS |
+| `gsgpu_backlight.c:151,211` | `pwm_get(&adev->loongson_dc->dev, ...)`、`adev->dc->vbios` | 背光也依赖 7A36 |
+
+这不是“删掉 Makefile 里的 `gsgpu_dc_*.o`”就能解决的。更现实的 B 形态是：
+
+1. 把 `gsgpu` 改成 **render-only**：去掉 `DRIVER_MODESET`、KMS 对象、DC IP block、DC IRQ、背光；
+2. 用 7A25 自身的 PCI revision 或硬编码表替代 7A36 的芯片识别；
+3. 用硬编码/ACPI 资源替代 `adev->dc->vbios` 的 GPU 频率表；
+4. 保留 `lsdc` 作为 card0，`gsgpu` 只暴露 `renderD128`；
+5. 重新验证 3D 提交、TTM、VM、fence、reset 不依赖 DC。
+
+这是“再端口”，不是“裁剪”。没有作者未公开的 3D-only 树，工作量应按 2–4 周估，且要有一个熟悉 DRM/KMS 的工程师全职投入。
+
+### 2.5 HDF Display 的接口事实
+
+本机 `/root/oh/device/soc/loongson/ls3a5000/hardware/display` 的源码给出三个硬事实：
+
+- `src/display_device/drm/drm_device.cpp` 的 `DrmDevice::Create()` 写死 `drmOpen("loongson", nullptr)`。走 A 路线必须改成 `"gsgpu"`，否则 HDF 永远打不开 gsgpu 的 card0。
+- `src/display_gralloc/drm_allocator.h` 写死 `FILE_PATH = "/dev/dri/card0"`；`display_gralloc_gbm.cpp` 也写死 `g_drmFileNode = "/dev/dri/card0"`。A 路线下 gsgpu 成为 card0，这两处不用改；B 路线下 lsdc 仍是 card0，HDF 也不受影响。
+- `hdi_drm_composition.cpp` 用的是通用 `drmModeAtomicAddProperty` / `drmModeAtomicCommit`，依赖 CRTC 的 `OUT_FENCE_PTR`、Plane 的 `FB_ID`/`CRTC_ID`、Connector 的 `CRTC_ID`、CRTC 的 `ACTIVE`/`MODE_ID`。`OUT_FENCE_PTR` 是 DRM 核心在 `DRIVER_ATOMIC` 下自动挂到每个 CRTC 的属性；`gsgpu` 的 `kms_driver.driver_features` 含 `DRIVER_ATOMIC`，`gsgpu_dc_atomic_commit_tail()` 也会 `drm_send_event_locked()` 触发 vblank event。**结构上可对接，但没有跑过，不能写成“已验证”。**
+
+另外，HDF 的 `HdiDrmComposition::SetLayers()` 目前只把 `clientLayer` 放进合成列表，不做 overlay 直出；这降低了对 gsgpu plane 数量的要求，但也意味着 UI 合成仍以 GPU/CPU 客户端合成为主。
 
 ## 3. 三条路线的可执行性
 
@@ -78,14 +143,16 @@
 
 **做法**：关闭 `CONFIG_DRM_LOONGSON`（或确保 `lsdc` 不绑定 7A36），让 `gsgpu` 接管 7A25 + 7A36；HDF Display 的 `libdisplay_composer_vendor` 改走 `gsgpu` 的 card0/connector。
 
-**优点**：公开树完整，能直接构建；3D 与显示同一驱动，少一层跨驱动耦合。
+**优点**：公开树完整；已在本机 6.6.76 `OBJ-7a2000` 构建树实编通过（0 warning/0 error），3D 与显示同一驱动，少一层跨驱动耦合。HDF 侧静态上只差一处 `drmOpen("loongson")` → `"gsgpu"`，其余 `drmMode*` 原子接口、`drmPrimeFDToHandle`、`drmModeAddFB2`、`CREATE_DUMB` 都能对上。
 
 **风险**：
 
-- HDF Display 当前是 DRM/fbdev composer 骨架，是否兼容 `gsgpu` 的 connector/EDID/plane 属性未验证；
-- 失去 `lsdc` 这条已经随内核主线验证过的显示路径；
-- `gsgpu` 的 DC 路径本身有 Y 镜像、部分行不绘制等已知缺陷；
+- HDF Display 的 `DrmDevice::Create()` 写死 `drmOpen("loongson")`，不改就永远打不开 gsgpu；改完还要真机跑 connector/EDID/plane 属性；
+- 失去 `lsdc` 这条主线显示路径（QEMU 已到 `Run /init`，真机待验）；
+- `gsgpu` 的 DC 路径本身有 Y 镜像、部分行不绘制、IBO 未实现、混合负载 GPU fault 等已知缺陷；HDF 桌面会继承这些缺陷；
 - 一旦 `gsgpu` probe 失败，屏幕和 GPU 一起黑，调试面更大。
+
+**定位**：按当前公开代码，A 是**最短的 3D 验证路径**；但它是“实验室 3D 验证路径”，不是“产品 UI 路径”。
 
 ### B. 3D-only gsgpu + lsdc
 
@@ -100,7 +167,7 @@
 - 不能只删 Makefile 里的 DC 对象，必须处理 probe、IRQ、vga_client、fbdev、电源管理等交叉引用；
 - 这是一次真正的驱动裁剪，不是“关一个 Kconfig”。
 
-**建议**：如果目标是产品化，B 是架构上最值得投入的；但先做一次限时 spike：**只回答“能不能在不破坏 KMS/IRQ/fbdev 的前提下，把 7A36 从 gsgpu 中摘掉”**。摘不掉就停，不要陷入无底洞。
+**建议**：如果目标是产品化，B 是架构上最值得投入的；但它是**独立 port**，不是 P1 的限时 spike。启动条件只有两个：作者公开 3D-only 变体，或你能安排一个熟悉 DRM/KMS 的工程师全职做 2–4 周。两个都没有，就先走 A 拿 3D 基线，或停在 C 的 Linux 对照，不要把 B 写成“顺手改一下”。
 
 ### C. 厂商 loonggpu + lsdc
 
@@ -110,21 +177,22 @@
 
 **风险**：
 
-- 官方 LoongGPU 1.0.2 页面写的是 **4.19/5.4 内核、Loongnix 20/UOS 20/Kylin 10**，不覆盖 6.6.76；
-- 用户态是闭源 `.so` 或厂商包，OpenHarmony 的 musl/ABI 不能直接复用；
+- 官方 LoongGPU 1.0.2 **lnd25.1** 页面已写支持 **6.6.52 内核 + Loongnix 25**，比早期 1.0.1 的 4.19/5.4 前进了一步；但本项目是 6.6.76，仍不是官方列出的精确版本。
+- 社区资料称 `loonggpu-kernel-dkms 1.0.1-alpha-lnd25.5` 动态支持 6.6/6.12/6.13/6.14；这是社区说法，未在本项目验证。
+- 用户态仍是 Linux/glibc 的 `loonggl`；OpenHarmony 的 musl/ABI 不能直接复用，且厂商用户态是否开放源码未确认。
 - 许可、可维护性、长期供应链都不如开源栈。
 
-C 是备胎，不是首选。
+**定位**：C 能证明 3A6000 + 7A2000 的硬件与厂商栈可用，可作为 Linux 侧对照/回退；**它不是 OpenHarmony 3D 主线**，因为用户态 ABI 不匹配。
 
 ## 4. 门禁
 
 | 门 | 检查 | 通过条件 | 不通过就停 |
 | :--- | :--- | :--- | :--- |
-| **S0 静态** | `gsgpu` Makefile/对象/PCI 绑定；当前内核符号 | 关键符号齐全；冲突点明确 | 不进入编译 |
-| **S1 Linux 6.6.52** | 3A6000 + 7A2000，`gsgpu` 全栈或 3D-only | `/dev/dri/card0`、`renderD128`、`glmark2-es2` 800×600 通过 | 不进入 6.6.76 |
-| **S2 1080p 稳定** | 1920×1080，30 分钟混合负载 | `GPU fault detected` 计数 0；FBO 画面正确 | 不进入 OpenHarmony |
-| **S3 6.6.76** | 同一测试换本项目内核 | 编译、probe、1080p、30 分钟均通过 | 回退 C 或暂停 |
-| **S4 OpenHarmony** | musl 重建 Mesa/EGL/GLES；HDF Display 接 `gsgpu` 或 `lsdc` | `eglinfo` 能看到 `lg1xx`；RS 能出帧；8 小时 soak | 不写入产品路线 |
+| **S0 静态（已完成）** | `gsgpu` Makefile/对象/PCI 绑定；当前内核符号；HDF `drmOpen` 名称 | 关键符号齐全；冲突点明确；HDF 改名为 `"gsgpu"` 的补丁点已定位；6.6.76 实编通过 | 不进入编译 |
+| **S1 Linux 6.6.52** | 3A6000 + 7A2000，A 全栈；或作者公开的 3D-only | `/dev/dri/card0`、`renderD128`、`glmark2-es2` 800×600 通过 | 不进入 6.6.76 |
+| **S2 1080p 稳定** | 1920×1080，30 分钟混合负载 | `GPU fault detected` 计数 0；FBO 画面正确；Y 镜像/缺行等显示缺陷单独记账 | 不进入 OpenHarmony |
+| **S3 6.6.76** | 同一测试换本项目内核 | probe、1080p、30 分钟均通过（编译已完成） | 回退 C 或暂停 |
+| **S4 OpenHarmony** | musl 重建 Mesa/EGL/GLES；A 改 HDF `drmOpen("gsgpu")`，B 保留 `lsdc` | `eglinfo` 能看到 `lg1xx`；RS 能出帧；8 小时 soak | 不写入产品路线 |
 
 **S1 之前不要谈“5–6 倍 UI 提升”。** 作者的 100–206 fps 是 3A5000、800×600、`glmark2-es2`、GLSHIM surfaceless 的结果，不是 OpenHarmony 1080p UI 的帧率。
 
@@ -134,29 +202,34 @@ C 是备胎，不是首选。
 | :--- | :--- | :--- |
 | 仓库整体许可 | **风险** | 根目录无 `LICENSE`；组件级 MIT/GPL-2.0；不能默认整仓可按 MIT 使用 |
 | CP 固件 `lg100_cp.bin` | **风险** | 41,600 B，EULA 允许未修改再分发；OpenHarmony 是否落在 Linux-derived 范围需法务确认 |
-| 可执行二进制 | **缺失** | README 明确“不含任何可执行二进制”；`build/env` 16GB 未导出 |
-| 内核版本 | **未验证** | 作者 6.6.52；本项目 6.6.76，未编译 |
+| 可执行二进制 | **已补** | README 未导出二进制；本机已实编出 `gsgpu.ko`（36 MB，含 debug_info） |
+| 内核版本 | **编译通过，未上机** | 目标 6.6.76；`vermagic` 一致；未 `insmod`、未 probe |
+| 模块依赖 | **待核** | `depends=drm_ttm_helper,gpu-sched,drm_buddy,regmap-i2c`；四个 `.ko` 已在本机构建树生成，但 P0 `system.img`/`vendor.img` 根下未发现 `/lib/modules`，默认镜像大概率不含它们 |
+| 模块打包 | **待核** | `gsgpu.ko` 未进 P0 镜像；加载路径、`modules.load`、依赖顺序都未定 |
 | 3A6000 | **未验证** | 作者 3A5000；CPU 侧应相近，但内存/PCIe/固件仍需真机验证 |
-| HDF Display 兼容 | **未验证** | `gsgpu` 的 connector/plane 属性是否满足 `libdisplay_composer_vendor` 未测 |
+| HDF Display 兼容 | **结构核对通过，未运行** | `drmOpen` 名称是硬编码点；`OUT_FENCE_PTR` 由核心创建；connector/plane 属性未真机跑 |
 | OpenHarmony ABI | **未验证** | 作者 glibc 2.36；OpenHarmony 通常是 musl，不能直接复用 `.so` |
 | 官方“仅能亮机” | **UNVERIFIED** | 未找到可核原文；本机只能证明 display/gralloc/composer 骨架存在，不能证明 3D 路径 |
 
 ## 6. 下一步
 
 1. **不碰 P0 主线**：`25` 的真机首启仍是最高优先级；图形研究不进 `7a2000_boot_defconfig` 的发布配置。
-2. **做 B 的限时 spike**：在临时分支里尝试从 `gsgpu` 摘除 7A36/`gsgpu-dc`，只保留 7A25 GPU + render node；记录改动的文件和失败点。
-3. **同时做 A 的编译预检**：不合并，只确认 `gsgpu` 全栈在 6.6.76 能否 `make -C <kernel> M=<tree>` 通过；如果编译都不过，B 也不用谈。
-4. **只有 S1/S2 通过后**，才评估 Mesa `lg1xx` 的 OpenHarmony musl 重建；否则不要动 HDF Display。
+2. **A 的编译已完成，下一步是上机**：先把 `gsgpu.ko` 和 `drm_ttm_helper`/`gpu-sched`/`drm_buddy`/`regmap-i2c` 四个依赖放进 3A6000 的 Linux 6.6.76 测试环境。当前 P0 `system.img`/`vendor.img` 根下未发现 `/lib/modules`，不能假设镜像自带这些模块；需要先定模块目录与 `insmod` 顺序。加载后看 `dmesg` 是否 probe 到 7A25/7A36、`/dev/dri/card0` 与 `renderD128` 是否出现，再跑 `glmark2-es2` 800×600。**这一步不通过，A 就停。**
+3. **B 单独立项**：只有作者公开 3D-only 变体，或你能安排专职 DRM 工程师时，才启动 render-only 端口；先写“要改的文件 + 验证用例”，不要直接动 `7a2000_boot_defconfig`。
+4. **C 只做对照**：如需证明硬件/厂商栈，可在 Linux 上跑 `loonggpu` 1.0.2 lnd25.1；不把它当 OpenHarmony 用户态方案。
+5. **HDF 改名放到上机之后**：A 路线把 `DrmDevice::Create()` 的 `"loongson"` 改为 `"gsgpu"`；B 路线保持 `lsdc`，不动 HDF。任何情况下都先用 `modetest`/`eglinfo` 验证，再改 HDF。
 
 ---
 
-**一句话**：`gsgpu` 的公开树是“显示 + GPU 全栈”，不是“GPU 补丁”。这既是它的价值，也是它不能直接塞进现有 `lsdc` 路线的原因。先决定要不要为 B 做驱动裁剪；不做，就在 A 和 C 之间选，不要把三者混成一个“加个模块”的工程。
+**一句话**：`gsgpu` 的公开树是“显示 + GPU 全栈”，不是“GPU 补丁”；B 也不是“裁剪 DC”，而是把 `gsgpu` 再端口成 render-only。短期拿 3D 帧走 A，产品级 UI 才值得为 B 立项，C 只做 Linux 侧对照。
 
 ## 7. 来源
 
 - `leesin872/lg110-open-gpu`：<https://github.com/leesin872/lg110-open-gpu>
 - `KNOWN-ISSUES.md`：<https://raw.githubusercontent.com/leesin872/lg110-open-gpu/main/KNOWN-ISSUES.md>
-- 龙芯 LoongGPU 1.0.2 lnd.2 发布页：<https://www.loongnix.cn/zh/loonggpu/2026/05/18/loonggpu-1.0.2-lnd.2-released/>
+- 龙芯 LoongGPU 1.0.2 lnd25.1 发布页（6.6.52）：<https://www.loongnix.cn/zh/loonggpu/2026/06/28/loonggpu-1.0.2-lnd25.1-released/>
+- 龙芯 LoongGPU 1.0.1 lnd.4 发布页（4.19/5.4）：<https://www.loongnix.cn/zh/loonggpu/2025/02/11/loonggpu-1.0.1-lnd.4-released/>
+- 社区 DKMS 说明（6.6/6.12/6.13/6.14）：<https://lauosc.cn/d/538>
 - 龙芯 7A2000 产品页：<https://www.loongeco.cn/product/217>
-- 本机源码：`/root/oh/device/soc/loongson/ls3a5000/hardware/display/BUILD.gn`
+- 本机 HDF Display：`/root/oh/device/soc/loongson/ls3a5000/hardware/display/src/display_device/drm/drm_device.cpp`、`src/display_device/drm/hdi_drm_composition.cpp`、`src/display_gralloc/drm_allocator.h`、`src/display_gralloc/display_gralloc_gbm.cpp`
 - 本机发布包：`release/7a2000-stage1-boot-20261209/7a2000_boot_defconfig`、`kernel.config`、`System.map`
