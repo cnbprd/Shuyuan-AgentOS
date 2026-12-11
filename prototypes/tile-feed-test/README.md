@@ -62,7 +62,7 @@ Start-Process -FilePath $emu -ArgumentList $argLine
 
 - DevEco Studio 26.0.1；HarmonyOS 7.0.1 x86 模拟器 `Mate 90 Pro`。
 - 1280×2832、560 dpi；1 vp = 3.5 物理像素。
-- 页面按 56 vp 顶部安全区避让状态栏；这是手机模拟器验证，3A6000/2in1 桌面布局尚未验证。
+- 页面隐藏系统状态栏与导航栏，保留 56 vp 顶部呼吸区；这是手机模拟器验证，3A6000/2in1 桌面布局尚未验证。
 - 手机模拟器只声明 `phone/tablet`，暂不声明 `2in1`；`setWindowSystemBarProperties` 对 2in1 不可用的编译警告因此消除。
 - 页面数据是 mock，未实现 `TileFeed` 的 `getSnapshot/subscribe/pause/resume/ack`，也未接入真实 Form/GenUI。
 - 截图归档：`tile-feed.jpeg`（初始 LIVE）、`tile-feed-paused.jpeg`（上翻冻结）、`tile-feed-toggle.jpeg`（暂停 PAUSED）等，均在本目录。
@@ -72,8 +72,8 @@ Start-Process -FilePath $emu -ArgumentList $argLine
 - `assembleHap` 成功，33 tasks；ArkTS 无功能警告，仅 `No signingConfig found`。
 - 初始 `LIVE`：2×1 从 1/3 翻到 2/3，2×2 日志 `rev` 持续递增。
 - 暂停：打开“暂停刷新”后页头、奏报磁贴、日志磁贴均显示 `PAUSED`，分页与追加停止。
-- 减少动态：打开后 3 秒内 `rev` 保持 26 不变，分页不前进。
-- 断流：打开“强制断流”后保留 `rev 26 · 20:38:28` 快照，奏报与日志状态点变琥珀，显示 `STALE`。
+- 减少动态：打开后 3 秒内 `rev` 保持不变，分页不前进。
+- 断流：打开“强制断流”后保留上次快照时间，奏报与日志状态点变琥珀，显示 `STALE`。
 - 上翻：点“模拟上翻·暂停跟随”后日志停在 `#8–#10`，累计 1 条新日志；点“回到最新”恢复“跟随中”并清空计数。
 - 截图见 `screenshots/01-live.jpeg`、`02-up-follow.jpeg`、`03-paused.jpeg`、`04-stale.jpeg`。
 

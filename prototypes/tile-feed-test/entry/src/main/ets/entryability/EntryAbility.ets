@@ -15,6 +15,9 @@ export default class EntryAbility extends UIAbility {
       mainWindow.setWindowLayoutFullScreen(true).catch((err: Error) => {
         hilog.warn(DOMAIN, 'shuyuan-tile', 'fullscreen failed: %{public}s', err.message);
       });
+      mainWindow.setWindowSystemBarEnable([]).catch((err: Error) => {
+        hilog.warn(DOMAIN, 'shuyuan-tile', 'hide bars failed: %{public}s', err.message);
+      });
       mainWindow.setWindowSystemBarProperties({
         statusBarColor: '#07090C',
         statusBarContentColor: '#FFFFFF',
