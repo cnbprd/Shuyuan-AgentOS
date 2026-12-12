@@ -72,6 +72,16 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
     if (planId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    // steps 是第一版兼容字段：超过上限直接拒绝，避免无界文本进入协作实例；
+    // 未超限也只记录长度，不持久化、不执行。
+    const size_t stepsBytes = steps.size();
+    if (stepsBytes > HEMING_MAX_PLAN_STEPS_BYTES) {
+        HiLog::Error(LABEL,
+            "DispatchPlan rejected: plan=%{public}s steps_bytes=%{public}s limit=%{public}s.",
+            planId.c_str(), std::to_string(stepsBytes).c_str(),
+            std::to_string(HEMING_MAX_PLAN_STEPS_BYTES).c_str());
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
     // 第一版 planId 就是灵台任务 ID。先查任务是否存在、属于谁，再决定是否放行；
     // 特权身份可以代编排层下发，但同样不能对不存在的任务凭空建协作实例。
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
@@ -91,8 +101,10 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
     collabSeq_++;
     collabId = "C-" + std::to_string(3000 + collabSeq_);
     collabStatus_[collabId] = "dispatched";
-    HiLog::Info(LABEL, "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d owner=%{public}d.",
-        planId.c_str(), collabId.c_str(), callerUid, ownerUid);
+    HiLog::Info(LABEL,
+        "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d owner=%{public}d steps_bytes=%{public}s.",
+        planId.c_str(), collabId.c_str(), callerUid, ownerUid,
+        std::to_string(stepsBytes).c_str());
     return SHUYUAN_OK;
 }
 

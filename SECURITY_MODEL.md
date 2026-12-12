@@ -1,0 +1,213 @@
+# 枢元 AgentOS · 安全模型与验收基线
+
+- 状态：草案 v0.1
+- 日期：2026-12-13
+- 适用：`src/foundation/shuyuan` 五层 SA、P0 安全核心、令终任务/资源账本；QEMU x86_64 与目标 3A6000
+- 关系：`26-安全威胁模型与免疫架构.md` 定义威胁与目标态；本文定义**当前代码可验收的边界**；`17-漏洞与Bug审计.md` 记录缺陷；`27-全链路闭环工程约束.md` 记录工程闭环约束。
+
+> **结论先行：当前不是“系统级不可绕过”，而是“系统内 SA IPC 的属主/边界校验 + 可测的 fail-closed”。**
+>
+> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 的审批目标尚未落地。任何“已经安全”“不可绕过”“多租户隔离”的表述，都超出本文件授权范围。
+
+---
+
+## 1. 暴露面裁决
+
+| 暴露面 | 当前事实 | 目标态 | 判定 |
+| :--- | :--- | :--- | :--- |
+| 系统内 SA IPC（9901–9905） | SAMGR 注册，能发起 binder 调用的系统进程可按 SA ID 访问；服务端用 `IPCSkeleton::GetCallingUid()` 做粗粒度权限判断 | 保留为系统内控制面，逐方法做属主/参数/状态校验 | **当前主暴露面** |
+| 测试客户端（uid 1000 / 2000） | `shuyuan_demo_client`、`shuyuan_status --guard` 在验证镜像中运行 | 仅测试镜像；产品镜像不默认安装 | 非产品面 |
+| 未来 LAN / 多租户池 | 未实现；没有网关、没有 access token、没有租户标识 | 只能经认证网关暴露；不允许裸 SA IPC 过网；按租户隔离 WAL/任务/审计 | **未实现，禁止宣称** |
+| UI / 语音 / 灵枢 | 未实现真实入口；当前只有概念与边界文档 | 所有高风险动作经知止审批，物理确认，审批绑定精确效果 | 未实现 |
+| `/data/local/tmp` WAL 回退 | 真实存在：主路径失败后的最后回退，`0600` | 是否保留为产品路径未裁决 | **Unresolved** |
+
+**暴露面结论：当前是 `system-local`，不是 `LAN-ready`。** 未来接入 LAN 池时，以下三条是硬门槛，缺一不可：
+
+1. 认证网关终止外部连接，服务 SA 不直接监听网络；
+2. 请求携带租户/主体标识，服务端不以调用方自报字段作为授权依据；
+3. 每租户独立任务命名空间、WAL 目录、审计序列，禁止跨租户 taskId 复用。
+
+---
+
+## 2. 信任边界
+
+### 2.1 受信面
+
+- 内核、`init`、SAMGR、系统镜像；
+- `root` / `system`：受信管理面，可跨属主操作；这是**已接受风险**，不是租户隔离；
+- 只读系统分区与已签名/已校验的构建产物（当前构建可复现性仍未解决，见 `17`）。
+
+### 2.2 非受信面
+
+- 非特权应用 UID；
+- 测试 UID 2000；
+- 未来 LAN 客户端、第三方 Skill、网页/邮件/工具返回内容；
+- 任何调用方自报的 `subject`、`allow:` / `deny:` 前缀、`callerUid` 字段。
+
+### 2.3 当前明确的公开读面
+
+`LingtaiService::GetTaskOwner` / `GetTaskStatus` 仍是公开读接口，未加属主校验。它们会泄露任务存在性、属主 UID 与状态；当前按“系统内元数据”接受，**不当作秘密数据边界**。若要收紧，必须单独立项，不能与任务结果读接口混为一谈。
+
+---
+
+## 3. 不变量（INV-1 … INV-7）
+
+| ID | 不变量 | 强制点 | 当前证据 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| **INV-1** | 授权身份只能来自内核提供的调用方 UID，不能来自调用方自报字段 | `IPCSkeleton::GetCallingUid()`；`CheckTaskOwnership()`；`PreAuthorize` 服务端动词白名单 | guard：uid 2000 非属主读/写/派发全部 `-4`；`allow:rm-rf` 被动词白名单拒绝 | **部分成立**：旧 `PreAuthorize` 仍是字符串 + UID 占位，没有证书/能力令牌 |
+| **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 16 项 PASS：读结果/版本/终态均 `-4`，写/挂接/收口/资源均 `-4`；属主本人读回成功 | **Lingzhong 任务 API 已成立**；Lingtai 元数据读仍公开 |
+| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | 目标：`PolicyEngine` + `ApprovalStore`；当前：`LegacyPreAuthorizeBridge` 把 `task.dispatch` / `task.finish` 映射为 ALLOW | 无审批令牌、无结构化 IPC；`task.dispatch` / `task.finish` 仍由 UID 白名单放行 | **未成立（CR-003）**：这是实现债，不是政策已覆盖 |
+| **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
+| **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
+| **INV-6** | 外部暴露面不得裸奔；LAN/多租户必须经认证网关与租户隔离 | 当前仅 SAMGR 系统内访问；无网络监听；无 access token | 代码中无 LAN 服务；`GetTaskOwner` 等仅系统内 | **当前 system-local 成立**；LAN 目标未实现 |
+| **INV-7** | `root` / `system` 是受信管理面，不是租户边界；不得用“特权 UID 放行”冒充多租户隔离 | `IsPrivilegedUid()` 显式放行；文档标注 | guard 证明非特权被拒；未做 root 跨租户测试 | **已接受风险**；产品对外不得宣称租户隔离 |
+
+### 3.1 不变量与代码的对应
+
+- `CheckTaskOwnership()`：先取调用方 UID；特权 UID 直接放行；否则向灵台查 `ownerUid`，查询失败原样返回，属主不匹配返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。
+- `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState`：空 taskId → `-3`；属主校验失败 → 原错误码；通过后才读账本。
+- `HemingService::DispatchPlan`：空 planId → `-3`；`steps` 超过 `HEMING_MAX_PLAN_STEPS_BYTES = 64 KiB` → `-3`；然后查灵台属主，任务不存在 → `-2`，非属主且非特权 → `-4`。
+- `TaskLedger::RestoreWalFile`：归档缺失/校验失败/空归档/复制/`link`/`rename`/父目录 `fsync` 失败均返回错误；失败时尽量保留旧主 WAL；调用方必须先停服务/关闭账本。
+
+---
+
+## 4. 缺陷分类与关闭证据
+
+| 类别 | 典型问题 | 最低严重度 | 关闭证据 |
+| :--- | :--- | :--- | :--- |
+| `AUTHZ-READ` | 跨 UID 读任务结果/版本/终态 | High | 非属主负向测试 + 属主正向测试 + QEMU guard |
+| `AUTHZ-WRITE` | 跨 UID 改状态、挂接、收口、借还资源 | High | 同上；必须覆盖每个写入口 |
+| `AUTHZ-PRIV` | 特权 UID 越权被当成普通路径 | High | 明确受信管理面；不得用它证明租户隔离 |
+| `INPUT-BOUND` | 无界字符串、超大 `steps`、未校验 IPC 参数 | Medium | 上限常量 + 超限拒绝 + 负向测试 |
+| `PERSIST-ATOMIC` | 半写、`rename`/`fsync` 失败、恢复覆盖主 WAL | High | `LD_PRELOAD` 故障注入 + 重开校验 + 恢复测试 |
+| `AUDIT-DURABLE` | 审计只在内存、可被 root 改 | High | 落盘/WORM/外部锚定；仅内存时只能标“未成立” |
+| `EXPOSURE-LAN` | 裸 SA 过网、无租户标识、无网关 | High | 网关 + 认证 + 租户隔离 + 渗透测试 |
+| `RACE-LOCK` | 跨对象锁拆分、终态与释放竞态 | Medium | 并发 race test；分布式池上线前必须补 |
+| `DOC-CLAIM` | 文档把“代码存在”写成“边界成立” | Low | 文档与 `17`/本文件对齐，删除超范围断言 |
+| `SUPPLY-CHAIN` | 构建不可复现、无 SBOM、补丁体不可导出 | High | 可复现构建 + SBOM + 签名比对 |
+
+**规则：没有负向测试的授权修复，不得标“已关闭”；只有主机测试、没有 QEMU guard 的授权修复，最多标“主机通过”。**
+
+---
+
+## 5. 已裁决事项
+
+### 5.1 暴露面
+
+- 当前：`system` 内 SA IPC + 测试客户端。
+- 目标：`system` + 未来 LAN 池；LAN 只经认证网关，不裸暴露 9901–9905。
+- 禁止：把 SAMGR 可达当成“网络可达”；把 `GetTaskOwner` 公开读当成“可对外查询”。
+
+### 5.2 `task.*`
+
+- 政策目标：`task.dispatch` / `task.finish` / 跨 Agent 委托统一走 `agent.delegate` 审批；审批绑定任务、目标、参数摘要、一次性令牌。
+- 当前实现：`LegacyPreAuthorizeBridge` 仍把 `task.dispatch` / `task.finish` 映射为 ALLOW；`jingzhi_service` 的旧 `PreAuthorize` 仍是字符串 + UID 白名单。
+- 裁决：**保留旧行为作为兼容层，但不能把它写成 INV-3 已成立。** 关闭 CR-003 前，任何“任务派发已经审批”的表述都不成立。
+
+### 5.3 审计与 `/data/local/tmp`
+
+- 审计：当前是内存 `AuditChain`，有哈希链与篡改定位，但没有 WORM、没有外部锚定、没有轮转；重启即丢。**Unresolved：是否把审计落盘作为 P0 阻塞项，尚未拍板。**
+- `/data/local/tmp` WAL 回退：真实存在，`0600`，仅在主路径失败后使用。**Unresolved：是否允许作为产品回退路径，尚未拍板；当前只能标“最后回退”，不能标“已批准”。**
+
+### 5.4 特权 UID
+
+- `root` / `system` 可跨属主；这是系统管理面，不是租户隔离。
+- 任何多租户/LAN 池方案，必须新增独立主体标识与租户边界，不能复用 `IsPrivilegedUid()` 作为隔离手段。
+
+---
+
+## 6. 当前问题登记
+
+| ID | 类别 | 状态 | 证据 / 说明 |
+| :--- | :--- | :--- | :--- |
+| CR-001 | `AUTHZ-READ` | **已关闭（代码）** | 三个读接口补 `CheckTaskOwnership`；guard `read_result/read_version/read_state` 均 `-4`，`victim_state_intact=ok` |
+| CR-002 | `INPUT-BOUND` | **已关闭（代码）** | `steps` 上限 64 KiB，超限 `-3`；guard `oversized_steps_rejected=ok`；仍不持久化步骤内容，接口注释已改为“兼容字段” |
+| CR-003 | `AUTHZ-PRIV` / `task.*` | **未关闭** | 旧 `PreAuthorize` + UID 白名单仍对 `task.dispatch` / `task.finish` 放行；目标 `agent.delegate` 审批未接 |
+| CR-004 | `RACE-LOCK` | **待验证** | 终态转移在 `mutex_` 内，`ReleaseAll` 在锁外；当前未发现具体双租约，但跨对象锁拆分需 race test |
+| SEC-005 | `AUTHZ-READ` | **未关闭** | `LingtaiService::GetTaskOwner` / `GetTaskStatus` 公开；按系统内元数据接受，未做属主校验 |
+| SEC-006 | `AUDIT-DURABLE` | **未关闭** | 审计在内存；无 WORM/外部锚定；重启丢失 |
+| SEC-007 | `EXPOSURE-LAN` | **未实现** | 无 access token、无网关、无租户隔离；LAN 池未上线 |
+| SEC-008 | `EXPOSURE-LAN` | **Unresolved** | `/data/local/tmp` WAL 回退是否保留，未拍板 |
+| SEC-009 | `AUTHZ-PRIV` | **已接受风险** | root/system 可跨属主；受信管理面，不是租户边界 |
+| SEC-010 | `SUPPLY-CHAIN` | **未关闭** | `/root/oh` 非 git、移植补丁体无法导出、Rust 哈希硬编码、CI 无全量 GN/ninja |
+
+---
+
+## 7. 验收基线
+
+### 7.1 主机
+
+```bash
+cd "src/foundation/shuyuan/lingzhong/closure"
+bash tests/run_host_tests.sh
+```
+
+当前：`182/182 PASS`；17 个 WAL 模式 138 项检查全 PASS；`task_archive_restore_file` 20 项。
+
+### 7.2 QEMU x86_64
+
+2026-12-13 使用 `system_CR01.img` + 干净 `userdata_CR01_clean.img`：
+
+- `shuyuan_demo_test`：`exit code 0`
+- `shuyuan_closure_test`：`exit code 0`
+- `shuyuan_closure_typed_test`：`exit code 0`
+- `shuyuan_guard_test`：`exit code 0`；`guard_rc=0`；16 项全 `ok`
+
+guard 关键负向证据：
+
+```text
+read_result_ret=-4      read_result_denied=ok
+read_version_ret=-4     read_version_denied=ok
+read_state_ret=-4       read_state_denied=ok
+update_ret=-4           update_denied=ok
+attach_ret=-4           attach_denied=ok
+finish_ret=-4           finish_denied=ok
+dispatch_ret=-4         dispatch_denied=ok
+dispatch_missing_ret=-2 dispatch_missing_rejected=ok
+oversized_dispatch_ret=-3 oversized_steps_rejected=ok
+victim_state_intact=ok  result=PASS
+```
+
+证据：`/root/oh/qemu_CR01_clean.log`、`/root/oh/userdata_CR01_clean.img` 的 `/local/tmp/shuyuan_guard.log`。
+
+### 7.3 构建
+
+x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interfaces.z.so`、`libheming_service.z.so`、`libheming_interfaces.z.so`、`shuyuan_status` 均构建通过。
+
+### 7.4 授权修复的关闭门槛
+
+- 新增/修改任务读接口：必须有非属主负向 + 属主正向测试；
+- 新增/修改 `task.*`：必须说明是否进入审批；未进入审批的，不得标 INV-3 成立；
+- 新增 IPC 字符串参数：必须定义上限并测试超限；
+- 新增持久化路径：必须有半写/失败注入或明确标注未验证。
+
+---
+
+## 8. 非目标与未决问题
+
+**非目标（本文件不授权）：**
+
+- 不把 TEE、安全启动、HVB/dm-verity 写成已实现；
+- 不把 SELinux 写成已 enforcing；真机 `build_selinux=false`；
+- 不把内存审计链写成 WORM；
+- 不把 `root` 跨属主写成租户隔离；
+- 不把 QEMU x86_64 结果写成 3A6000 真机结果。
+
+**未决问题：**
+
+1. 审计落盘/WORM/外部锚定是否作为 P0 阻塞项；
+2. `/data/local/tmp` WAL 回退是否保留；
+3. `task.*` 接 `agent.delegate` 审批的时间点与迁移策略；
+4. CR-004 的跨对象锁 race test 何时补；
+5. LAN 池的网关、租户标识、WAL 目录隔离方案；
+6. 3A6000 真机 SELinux enforcing 与性能预算。
+
+---
+
+## 9. 变更控制
+
+1. 任何新增 SA IPC 方法，必须在本文件第 3 节增加/更新不变量，并给出负向测试 ID。
+2. 任何授权修复，必须在 `17-漏洞与Bug审计.md` 留下“代码位置 + 测试证据 + 未覆盖边界”。
+3. 任何“已关闭”结论，必须同时满足：代码、主机测试、QEMU guard（授权类）、文档四处一致。
+4. 不允许用“主机测试通过”替代 QEMU 授权证据；也不允许用“QEMU 一次通过”替代真实掉电/崩溃证据。
+5. 本文件与 `26` 冲突时：`26` 是目标态，本文是当前可验收边界；不得用本文限制 `26` 的长期目标，也不得用 `26` 的目标态给当前实现背书。

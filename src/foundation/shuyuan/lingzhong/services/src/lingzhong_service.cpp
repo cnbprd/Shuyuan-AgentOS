@@ -363,6 +363,13 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
 
 int32_t LingzhongService::GetTaskResult(const std::string& taskId, std::string& result)
 {
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "GetTaskResult");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     Closure::TaskRecord record;
     const int32_t ret = taskLedger_.Get(taskId, record);
@@ -442,6 +449,13 @@ int32_t LingzhongService::TransitionTask(const std::string& taskId, int64_t expe
 
 int32_t LingzhongService::GetTaskVersion(const std::string& taskId, int64_t& version)
 {
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "GetTaskVersion");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     Closure::TaskRecord record;
     const int32_t ret = taskLedger_.Get(taskId, record);
@@ -590,6 +604,13 @@ int32_t LingzhongService::NotifyLingtaiStatus(const std::string& taskId, const s
 
 int32_t LingzhongService::GetTaskFinalState(const std::string& taskId, std::string& state)
 {
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = CheckTaskOwnership(taskId, "GetTaskFinalState");
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     Closure::TaskRecord record;
     const int32_t ret = taskLedger_.Get(taskId, record);
