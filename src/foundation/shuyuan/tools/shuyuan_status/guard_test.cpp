@@ -33,6 +33,7 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -91,6 +92,67 @@ bool WaitVictimReady(const sptr<ILingtaiService> &proxy, const std::string &task
         }
         std::this_thread::sleep_for(std::chrono::seconds(2));
     }
+}
+
+struct RaceOutcome {
+    bool setup = false;
+    bool terminal = false;
+    bool acquire = false;
+    bool units = false;
+};
+
+// CR-004 验证：终态转移与资源借入共用同一把服务锁，但 ReleaseAll 在锁外。
+// 两个线程同时起跑；无论谁先拿到锁，最终状态必须是 done，且余额必须归零。
+RaceOutcome RunTerminalAcquireRace(const sptr<ILingtaiService> &lingtai,
+    const sptr<ILingzhongService> &finisher, LingzhongClosureProxy &closure)
+{
+    RaceOutcome outcome;
+    std::string taskId;
+    int32_t ret = lingtai->SubmitIntent("guard race intent", "guard", taskId);
+    if (ret != SHUYUAN_OK || taskId.empty()) {
+        std::printf("[shuyuan-guard] race submit ret=%d\n", ret);
+        return outcome;
+    }
+    ret = finisher->AttachTask(taskId);
+    if (ret != SHUYUAN_OK) {
+        std::printf("[shuyuan-guard] race attach ret=%d task=%s\n", ret, taskId.c_str());
+        return outcome;
+    }
+    outcome.setup = true;
+
+    std::string finalState;
+    int32_t finishRet = SHUYUAN_ERR_IPC;
+    int32_t acquireRet = SHUYUAN_ERR_IPC;
+    int64_t acquiredUnits = -1;
+    std::atomic<bool> start{false};
+
+    std::thread finisherThread([&]() {
+        while (!start.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        finishRet = finisher->FinishTask(taskId, "race result", finalState);
+    });
+    std::thread acquirerThread([&]() {
+        while (!start.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        acquireRet = closure.AcquireResource(taskId, "cpu-core", 1, acquiredUnits);
+    });
+    start.store(true, std::memory_order_release);
+    finisherThread.join();
+    acquirerThread.join();
+
+    int64_t units = -1;
+    const int32_t unitsRet = closure.GetResourceUnits(taskId, units);
+    outcome.terminal = (finishRet == SHUYUAN_OK && finalState == "done");
+    outcome.acquire = (acquireRet == SHUYUAN_OK || acquireRet == SHUYUAN_ERR_STATE_INVALID);
+    outcome.units = (unitsRet == SHUYUAN_OK && units == 0);
+    if (!outcome.terminal || !outcome.acquire || !outcome.units) {
+        std::printf("[shuyuan-guard] race task=%s finish=%d state=%s acquire=%d units_ret=%d units=%lld\n",
+            taskId.c_str(), finishRet, finalState.c_str(), acquireRet, unitsRet,
+            static_cast<long long>(units));
+    }
+    return outcome;
 }
 
 std::string ReadTaskIdFromFile()
@@ -200,6 +262,15 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     std::printf("[shuyuan-guard] finish_ret=%d\n", ret);
     Check("finish_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 36);
 
+    // 资源借入/查询同样必须过属主校验，不能成为读后借的旁路。
+    int64_t victimUnits = -1;
+    ret = closure.AcquireResource(targetTask, "cpu-core", 1, victimUnits);
+    std::printf("[shuyuan-guard] resource_acquire_ret=%d\n", ret);
+    Check("resource_acquire_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 47);
+    ret = closure.GetResourceUnits(targetTask, victimUnits);
+    std::printf("[shuyuan-guard] resource_units_ret=%d\n", ret);
+    Check("resource_units_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 48);
+
     // 6. 和鸣派发：非属主不能借“特权身份”之外的口子下发协作。
     std::string collabId;
     ret = heming->DispatchPlan(targetTask, "guard-dispatch", collabId);
@@ -234,6 +305,22 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     ret = heming->GetCollabStatus(ownCollab, ownStatus);
     std::printf("[shuyuan-guard] own_collab_ret=%d status=%s\n", ret, ownStatus.c_str());
     Check("owner_collab_dispatched", ret == SHUYUAN_OK && ownStatus == "dispatched", 42);
+
+    // CR-004：终态收口与资源借入并发。两者串行化后，最终必须 done 且余额 0。
+    bool raceSetup = true;
+    bool raceTerminal = true;
+    bool raceAcquire = true;
+    bool raceUnits = true;
+    for (int i = 0; i < 4; ++i) {
+        const RaceOutcome outcome = RunTerminalAcquireRace(lingtai, lingzhong, closure);
+        raceSetup = raceSetup && outcome.setup;
+        raceTerminal = raceTerminal && outcome.terminal;
+        raceAcquire = raceAcquire && outcome.acquire;
+        raceUnits = raceUnits && outcome.units;
+    }
+    Check("race_task_setup", raceSetup, 49);
+    Check("terminal_acquire_race", raceTerminal && raceAcquire, 50);
+    Check("terminal_race_units_zero", raceUnits, 51);
 
     // 9. 原任务状态未被污染。
     std::string status;
