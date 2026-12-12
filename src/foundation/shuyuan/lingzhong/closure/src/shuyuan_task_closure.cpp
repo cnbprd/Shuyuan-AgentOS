@@ -228,6 +228,63 @@ bool ParsePayload(const std::string& payload, TaskRecord& record)
         HexDecode(fields[14], record.reason);
 }
 
+int32_t ReadFdContents(int fd, std::string& content)
+{
+    if (lseek(fd, 0, SEEK_SET) < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    content.clear();
+    char buffer[4096];
+    while (true) {
+        const ssize_t n = read(fd, buffer, sizeof(buffer));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return SHUYUAN_ERR_IO;
+        }
+        if (n == 0) {
+            break;
+        }
+        content.append(buffer, static_cast<size_t>(n));
+    }
+    return SHUYUAN_OK;
+}
+
+int32_t ParseWalContent(const std::string& content, std::unordered_map<std::string, TaskRecord>& loaded)
+{
+    loaded.clear();
+    size_t start = 0;
+    while (true) {
+        const size_t newline = content.find('\n', start);
+        if (newline == std::string::npos) {
+            // 崩溃留下的半行：忽略；下一条完整记录仍然有效。
+            break;
+        }
+        const std::string line = content.substr(start, newline - start);
+        start = newline + 1;
+        if (line.empty()) {
+            continue;
+        }
+        const size_t split = line.find_last_of('\t');
+        if (split == std::string::npos) {
+            return SHUYUAN_ERR_IO;
+        }
+        const std::string payload = line.substr(0, split);
+        const std::string checksumText = line.substr(split + 1);
+        uint64_t checksum = 0;
+        if (!ParseHexUint64(checksumText, checksum) || checksum != Fnv1a(payload)) {
+            return SHUYUAN_ERR_IO;
+        }
+        TaskRecord record;
+        if (!ParsePayload(payload, record)) {
+            return SHUYUAN_ERR_IO;
+        }
+        loaded[record.taskId] = record;
+    }
+    return SHUYUAN_OK;
+}
+
 int32_t EnsureParentDirs(const std::string& path)
 {
     const size_t slash = path.find_last_of('/');
@@ -500,6 +557,40 @@ size_t TaskLedger::ListArchives(std::vector<std::string>& out) const
     return out.size();
 }
 
+int32_t TaskLedger::ReadArchive(int generation, std::vector<TaskRecord>& out) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.clear();
+    if (walPath_.empty() || generation < 1 || generation > kMaxWalArchives) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const std::string path = ArchivePathLocked(generation);
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return errno == ENOENT ? SHUYUAN_ERR_NOT_FOUND : SHUYUAN_ERR_IO;
+    }
+    std::string content;
+    int32_t ret = ReadFdContents(fd, content);
+    close(fd);
+    if (ret != SHUYUAN_OK) {
+        return ret;
+    }
+    std::unordered_map<std::string, TaskRecord> loaded;
+    ret = ParseWalContent(content, loaded);
+    if (ret != SHUYUAN_OK) {
+        return ret;
+    }
+    out.reserve(loaded.size());
+    for (const auto& item : loaded) {
+        out.push_back(item.second);
+    }
+    std::sort(out.begin(), out.end(),
+        [](const TaskRecord& left, const TaskRecord& right) {
+            return left.taskId < right.taskId;
+        });
+    return SHUYUAN_OK;
+}
+
 int32_t TaskLedger::ArchiveCurrentWalLocked()
 {
     if (walFd_ < 0 || walPath_.empty()) {
@@ -536,53 +627,15 @@ int32_t TaskLedger::ArchiveCurrentWalLocked()
 
 int32_t TaskLedger::LoadLocked()
 {
-    if (lseek(walFd_, 0, SEEK_SET) < 0) {
-        return SHUYUAN_ERR_IO;
-    }
     std::string content;
-    char buffer[4096];
-    while (true) {
-        const ssize_t n = read(walFd_, buffer, sizeof(buffer));
-        if (n < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return SHUYUAN_ERR_IO;
-        }
-        if (n == 0) {
-            break;
-        }
-        content.append(buffer, static_cast<size_t>(n));
+    const int32_t readRet = ReadFdContents(walFd_, content);
+    if (readRet != SHUYUAN_OK) {
+        return readRet;
     }
-
     std::unordered_map<std::string, TaskRecord> loaded;
-    size_t start = 0;
-    while (true) {
-        const size_t newline = content.find('\n', start);
-        if (newline == std::string::npos) {
-            // 崩溃留下的半行：忽略；下一条完整记录仍然有效。
-            break;
-        }
-        const std::string line = content.substr(start, newline - start);
-        start = newline + 1;
-        if (line.empty()) {
-            continue;
-        }
-        const size_t split = line.find_last_of('\t');
-        if (split == std::string::npos) {
-            return SHUYUAN_ERR_IO;
-        }
-        const std::string payload = line.substr(0, split);
-        const std::string checksumText = line.substr(split + 1);
-        uint64_t checksum = 0;
-        if (!ParseHexUint64(checksumText, checksum) || checksum != Fnv1a(payload)) {
-            return SHUYUAN_ERR_IO;
-        }
-        TaskRecord record;
-        if (!ParsePayload(payload, record)) {
-            return SHUYUAN_ERR_IO;
-        }
-        loaded[record.taskId] = record;
+    const int32_t parseRet = ParseWalContent(content, loaded);
+    if (parseRet != SHUYUAN_OK) {
+        return parseRet;
     }
     records_.swap(loaded);
     return SHUYUAN_OK;

@@ -99,6 +99,12 @@ public:
      * 归档文件不参与启动重放，只用于审计/人工恢复。
      */
     size_t ListArchives(std::vector<std::string>& out) const;
+    /**
+     * 只读校验并加载指定代归档，out 按 taskId 排序，语义与启动重放一致。
+     * 归档不存在返回 SHUYUAN_ERR_NOT_FOUND；代数越界返回 SHUYUAN_ERR_INVALID_PARAM；
+     * 校验失败返回 SHUYUAN_ERR_IO。此接口不修改主 WAL，也不把归档接入启动重放。
+     */
+    int32_t ReadArchive(int generation, std::vector<TaskRecord>& out) const;
 
     /** 创建任务；重复创建是幂等成功，返回已有记录。 */
     int32_t Create(const std::string& taskId, const std::string& owner, TaskRecord& out,

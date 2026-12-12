@@ -76,6 +76,20 @@ bool ReadFile(const std::string& path, std::string& content)
     return true;
 }
 
+bool CopyFile(const std::string& from, const std::string& to)
+{
+    std::string content;
+    if (!ReadFile(from, content)) {
+        return false;
+    }
+    std::ofstream output(to, std::ios::binary | std::ios::trunc);
+    if (!output.is_open()) {
+        return false;
+    }
+    output.write(content.data(), static_cast<std::streamsize>(content.size()));
+    return output.good();
+}
+
 void SetFault(const std::string& mode, const std::string& path)
 {
     setenv("SHUYUAN_FAULT_MODE", mode.c_str(), 1);
@@ -88,6 +102,7 @@ void Cleanup(const std::string& dir)
     std::remove((dir + "/closure.wal.compact").c_str());
     std::remove((dir + "/closure.wal.archive.1").c_str());
     std::remove((dir + "/closure.wal.archive.2").c_str());
+    std::remove((dir + "/closure.wal.recovered").c_str());
     std::remove((dir + "/resource.wal").c_str());
     std::remove((dir + "/resource.wal.compact").c_str());
     rmdir(dir.c_str());
@@ -387,6 +402,55 @@ void TestTaskArchiveCopyFault(const std::string& path)
         "task_archive_copy_reopen");
 }
 
+void TestTaskArchiveRestore(const std::string& path)
+{
+    TaskLedger ledger(path);
+    TaskRecord out;
+    Expect(ledger.Create("T-A", "tester", out) == SHUYUAN_OK, "task_archive_restore_seed_a");
+    Expect(ledger.Transition("T-A", 1, TaskState::ADMITTED, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_archive_restore_transition_a");
+    Expect(ledger.Create("T-B", "tester", out) == SHUYUAN_OK, "task_archive_restore_seed_b");
+    Expect(ledger.Compact() == SHUYUAN_OK, "task_archive_restore_compact");
+
+    std::vector<TaskRecord> archived;
+    Expect(ledger.ReadArchive(1, archived) == SHUYUAN_OK, "task_archive_restore_read");
+    Expect(archived.size() == 2, "task_archive_restore_count");
+    const TaskRecord* restoredA = nullptr;
+    const TaskRecord* restoredB = nullptr;
+    for (const auto& record : archived) {
+        if (record.taskId == "T-A") {
+            restoredA = &record;
+        } else if (record.taskId == "T-B") {
+            restoredB = &record;
+        }
+    }
+    Expect(restoredA != nullptr && restoredA->state == TaskState::ADMITTED &&
+        restoredA->version == 2, "task_archive_restore_a");
+    Expect(restoredB != nullptr && restoredB->state == TaskState::CREATED &&
+        restoredB->version == 1, "task_archive_restore_b");
+    Expect(ledger.ReadArchive(2, archived) == SHUYUAN_ERR_NOT_FOUND,
+        "task_archive_restore_missing");
+    Expect(ledger.ReadArchive(3, archived) == SHUYUAN_ERR_INVALID_PARAM,
+        "task_archive_restore_bad_generation");
+
+    const std::string recovery = path + ".recovered";
+    Expect(CopyFile(path + ".archive.1", recovery), "task_archive_restore_copy");
+    TaskLedger recovered(recovery);
+    Expect(recovered.Size() == 2, "task_archive_restore_reopen_count");
+    Expect(recovered.Get("T-A", out) == SHUYUAN_OK && out.state == TaskState::ADMITTED &&
+        out.version == 2, "task_archive_restore_reopen_a");
+    Expect(recovered.Get("T-B", out) == SHUYUAN_OK && out.state == TaskState::CREATED &&
+        out.version == 1, "task_archive_restore_reopen_b");
+
+    {
+        std::ofstream corrupt(path + ".archive.1", std::ios::app);
+        corrupt << "BAD\n";
+        Expect(corrupt.good(), "task_archive_restore_corrupt_write");
+    }
+    Expect(ledger.ReadArchive(1, archived) == SHUYUAN_ERR_IO,
+        "task_archive_restore_corrupt_rejected");
+}
+
 int Run(const std::string& mode)
 {
     const std::string dir = TempDir();
@@ -410,6 +474,8 @@ int Run(const std::string& mode)
         TestTaskArchiveRotation(path);
     } else if (mode == "task_archive_copy") {
         TestTaskArchiveCopyFault(path);
+    } else if (mode == "task_archive_restore") {
+        TestTaskArchiveRestore(path);
     } else if (mode == "resource_append_partial") {
         TestResourceAppendPartial(path);
     } else if (mode == "resource_append_fsync") {

@@ -380,7 +380,7 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 
 **已验证事实**：
 
-- `TaskLedger`：追加式 WAL、启动重放、TTL 扫描、`UNKNOWN` 超时对账、`DEAD_LETTERED` 终态与列表、4 MiB 快照压缩、压缩前保留 `.archive.1/.archive.2` 两代；主机测试 **182/182 PASS**，15 个 WAL 故障注入模式共 102 项检查全 PASS（`lingzhong/closure/tests/run_host_tests.sh`）。
+- `TaskLedger`：追加式 WAL、启动重放、TTL 扫描、`UNKNOWN` 超时对账、`DEAD_LETTERED` 终态与列表、4 MiB 快照压缩、压缩前保留 `.archive.1/.archive.2` 两代；主机测试 **182/182 PASS**，16 个 WAL 故障注入模式共 118 项检查全 PASS（含 `ReadArchive` 只读校验、缺代/越界与复制归档后重放恢复演练；`lingzhong/closure/tests/run_host_tests.sh`）。
 - `ResourceLedger`：按 `taskId + resourceId` 借还、部分/全量释放、超量冲突、固定回执；类库已加可选追加式 WAL（2026-12-12），服务启动尝试 `resource.wal`；任务终态、TTL 过期、对账超时自动 `ReleaseAll`，终态后的新租约被拒绝。
 - x86_64 与 LoongArch64 构建树均编译链接通过；LoongArch64 未跑 QEMU，只到链接。
 - QEMU x86_64 `system_Q.img` 同一 userdata 启动两次，demo/raw/typed 六条均 `exit 0`；固定探针从 WAL 读回 `version=4 / executing`，二次启动后 `/data/shuyuan/closure.wal` 为 8,470 B、56 条记录。
@@ -391,12 +391,12 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - QEMU x86_64 任务 WAL 自动压缩 fixture（2026-12-12，`system_W.img` / `userdata_W.img`）：预置 `T-BIG` 的 45,365 条历史记录、`closure.wal` 4,480,029 B；服务加载后由 typed 客户端首次追加越过 4 MiB 阈值，按当前任务记录重写并原子替换，最终 `closure.wal` 5,326 B、36 条；`T-BIG` 仍在，version=45365；`shuyuan_demo_test`、`shuyuan_closure_test`、`shuyuan_closure_typed_test` 均 `exit code : 0`。证据 `/root/oh/qemu_W3.log`、`/root/oh/closure_W3_after.wal`（本地测试产物，未入库）。提交 `db15eeb`；`compliance` #142、`host-tests` #6 均 success、0 annotations。
 - QEMU x86_64 父目录 `fsync` 回归（2026-12-12，`system_Z.img` / `userdata_Z.img`）：`system_Z` 注入 12-12 重建的 `liblingzhong_service.z.so`；全新 userdata 上 demo/closure/typed/guard 四条均 `exit code : 0`，guard 12 项全 `ok`、`guard_rc=0`；运行后 `closure.wal` 5,353 B、`resource.wal` 701 B。证据 `/root/oh/qemu_Z2.log`。
 - QEMU x86_64 压缩路径回归（2026-12-12，`system_Z.img` / `userdata_W2.img`）：预置 `T-BIG` 45,365 条、4,616,124 B；typed 首次追加越过 4 MiB 后最终 `closure.wal` 5,329 B、36 条，`T-BIG` version=45365；demo/closure/typed/guard 四条均 `exit code : 0`，guard 12 项全 `ok`。证据 `/root/oh/qemu_Z3.log`、`/root/oh/closure_Z3_after.wal`（本地测试产物，未入库）。这证明新库在 QEMU ext4 上实际执行了压缩并收缩 WAL；父目录 `fsync` 的失败语义由主机 `LD_PRELOAD` 注入验证，QEMU 侧没有单独捕获 `fsync` 返回值。
-- QEMU x86_64 任务 WAL 归档（2026-12-12，`system_Zarch.img` / `userdata_Zarch.img`）：预置 4,480,759 B 任务 WAL（45,365 条 `T-BIG` 加 6 条重启探针记录）与 701 B `resource.wal`；typed 客户端追加越过 4 MiB 后，`/shuyuan/closure.wal` 4,806 B、`/shuyuan/closure.wal.archive.1` 4,480,885 B、`.archive.2` 不存在；demo/closure/typed/guard 四条均 `exit code : 0`，guard 整体 PASS。证据 `/root/oh/qemu_Zarch_final.log`、`userdata_Zarch.img`；这证明归档在 QEMU ext4 上实际生成并保留，但不能替代掉电/崩溃恢复演练，归档也不参与启动重放。
+- QEMU x86_64 任务 WAL 归档（2026-12-12，`system_Zarch.img` / `userdata_Zarch.img`）：预置 4,480,759 B 任务 WAL（45,365 条 `T-BIG` 加 6 条重启探针记录）与 701 B `resource.wal`；typed 客户端追加越过 4 MiB 后，`/shuyuan/closure.wal` 4,806 B、`/shuyuan/closure.wal.archive.1` 4,480,885 B、`.archive.2` 不存在；demo/closure/typed/guard 四条均 `exit code : 0`，guard 整体 PASS。证据 `/root/oh/qemu_Zarch_final.log`、首次启动后的 `userdata_Zarch_evidence.img`。2026-12-13 用含 `ReadArchive` 的新库在 `system_Zrestore` / `userdata_Zrestore` 上复跑同一 fixture，尺寸复现为 4,806 B / 4,480,885 B / 无 `.archive.2`，`resource.wal` 1,402 B，四条测试仍 exit 0（`/root/oh/qemu_Zrestore.log`）。这证明归档在 QEMU ext4 上实际生成并保留，且新库未破坏归档路径；但不能替代服务级自动恢复或掉电/崩溃恢复演练，归档也不参与启动重放。
 
 **必须保留的边界**：
 
 - 资源账本类库已有可选 WAL、服务接线与主机测试；启动时对“终态残留租约”和“任务账本中已不存在的孤儿租约”做一次扫描释放，并已用 QEMU fixture 验到两条 `X` 记录；TTL 线程每约 30 秒做一次周期对账。WAL 部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 已做主机注入；QEMU `system_Z` 验到压缩实际执行并收缩，但父目录 `fsync` 返回值未在 QEMU 单独观测。真实掉电/内核崩溃仍未做；资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败已做主机注入；“服务重启归零”不再是当前事实。
-- 任务 WAL 归档只证明 ext4 上生成 `.archive.1` 并保留两代；归档不是审计链，不参与启动重放，也没有做掉电/崩溃后的恢复演练；不能把“有归档副本”写成“可任意恢复”。
+- 任务 WAL 归档已在主机侧补 `ReadArchive` 只读校验与“复制 `.archive.1` 为 `.recovered` 后由新账本重放”的恢复演练；QEMU 只证明 ext4 上生成 `.archive.1` 并保留两代。归档不是审计链，不参与启动重放；服务级自动替换和真实掉电/崩溃后的恢复仍未做，不能把“有归档副本 + 主机复制重放”写成“可任意恢复”。
 - QEMU 镜像仍是“复制既有 `system_P/S` 镜像 + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物；完整构建仍被 `faultloggerd` 的 Rust `rustc_demangle` 版本不兼容挡住。
 - typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工执行回执、和鸣结果校验。
 - 3A6000 真机未运行；LoongArch64 结论只覆盖编译链接。
