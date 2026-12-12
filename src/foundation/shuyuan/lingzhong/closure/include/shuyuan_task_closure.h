@@ -105,6 +105,18 @@ public:
      * 校验失败返回 SHUYUAN_ERR_IO。此接口不修改主 WAL，也不把归档接入启动重放。
      */
     int32_t ReadArchive(int generation, std::vector<TaskRecord>& out) const;
+    /**
+     * 离线恢复：校验指定代归档，复制为临时文件，用硬链接保留旧主 WAL 备份，
+     * 再把临时文件原子替换为主 WAL；成功后 backupPath 为旧 WAL 备份
+     * （主 WAL 不存在时为空），restoredCount 为归档记录数。
+     *
+     * 调用方必须确保令终服务已停止、没有线程正在使用 walPath；本接口不负责停服务。
+     * 备份依赖 walPath 同目录硬链接；文件系统不支持硬链接时返回 IO，不碰主 WAL。
+     * 归档缺失/校验失败/空归档/复制/rename/父目录 fsync 失败返回错误；失败时尽量保留旧主 WAL。
+     * 若最终父目录 fsync 失败，新主 WAL 已可见、备份已存在，调用方不能假设旧 WAL 仍可读。
+     */
+    static int32_t RestoreWalFile(const std::string& walPath, int generation,
+        std::string& backupPath, size_t& restoredCount);
 
     /** 创建任务；重复创建是幂等成功，返回已有记录。 */
     int32_t Create(const std::string& taskId, const std::string& owner, TaskRecord& out,
@@ -179,6 +191,7 @@ private:
     int32_t CompactLocked();
     int32_t ArchiveCurrentWalLocked();
     std::string ArchivePathLocked(int generation) const;
+    static int32_t ValidateWalFile(const std::string& path, std::vector<TaskRecord>& out);
     int32_t LoadLocked();
     int32_t TruncateLocked();
 

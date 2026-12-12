@@ -557,28 +557,26 @@ size_t TaskLedger::ListArchives(std::vector<std::string>& out) const
     return out.size();
 }
 
-int32_t TaskLedger::ReadArchive(int generation, std::vector<TaskRecord>& out) const
+int32_t TaskLedger::ValidateWalFile(const std::string& path, std::vector<TaskRecord>& out)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
     out.clear();
-    if (walPath_.empty() || generation < 1 || generation > kMaxWalArchives) {
+    if (path.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    const std::string path = ArchivePathLocked(generation);
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return errno == ENOENT ? SHUYUAN_ERR_NOT_FOUND : SHUYUAN_ERR_IO;
     }
     std::string content;
-    int32_t ret = ReadFdContents(fd, content);
+    const int32_t readRet = ReadFdContents(fd, content);
     close(fd);
-    if (ret != SHUYUAN_OK) {
-        return ret;
+    if (readRet != SHUYUAN_OK) {
+        return readRet;
     }
     std::unordered_map<std::string, TaskRecord> loaded;
-    ret = ParseWalContent(content, loaded);
-    if (ret != SHUYUAN_OK) {
-        return ret;
+    const int32_t parseRet = ParseWalContent(content, loaded);
+    if (parseRet != SHUYUAN_OK) {
+        return parseRet;
     }
     out.reserve(loaded.size());
     for (const auto& item : loaded) {
@@ -588,6 +586,83 @@ int32_t TaskLedger::ReadArchive(int generation, std::vector<TaskRecord>& out) co
         [](const TaskRecord& left, const TaskRecord& right) {
             return left.taskId < right.taskId;
         });
+    return SHUYUAN_OK;
+}
+
+int32_t TaskLedger::ReadArchive(int generation, std::vector<TaskRecord>& out) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.clear();
+    if (walPath_.empty() || generation < 1 || generation > kMaxWalArchives) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    return ValidateWalFile(ArchivePathLocked(generation), out);
+}
+
+int32_t TaskLedger::RestoreWalFile(const std::string& walPath, int generation,
+    std::string& backupPath, size_t& restoredCount)
+{
+    backupPath.clear();
+    restoredCount = 0;
+    if (walPath.empty() || generation < 1 || generation > kMaxWalArchives) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+
+    const std::string archive = walPath + ".archive." + std::to_string(generation);
+    std::vector<TaskRecord> records;
+    int32_t ret = ValidateWalFile(archive, records);
+    if (ret != SHUYUAN_OK) {
+        return ret;
+    }
+    if (records.empty()) {
+        return SHUYUAN_ERR_IO;
+    }
+
+    const std::string temp = walPath + ".restore." +
+        std::to_string(static_cast<long long>(::getpid())) + ".tmp";
+    (void)unlink(temp.c_str());
+    if (!CopyFileContents(archive, temp)) {
+        return SHUYUAN_ERR_IO;
+    }
+    std::vector<TaskRecord> copied;
+    ret = ValidateWalFile(temp, copied);
+    if (ret != SHUYUAN_OK || copied.size() != records.size()) {
+        (void)unlink(temp.c_str());
+        return SHUYUAN_ERR_IO;
+    }
+
+    const bool hadMain = access(walPath.c_str(), F_OK) == 0;
+    std::string backup;
+    if (hadMain) {
+        const std::string prefix = walPath + ".corrupt." +
+            std::to_string(static_cast<long long>(std::time(nullptr))) + "." +
+            std::to_string(static_cast<long long>(::getpid()));
+        backup = prefix;
+        for (int suffix = 1; access(backup.c_str(), F_OK) == 0 && suffix < 1000; ++suffix) {
+            backup = prefix + "." + std::to_string(suffix);
+        }
+        if (access(backup.c_str(), F_OK) == 0 || link(walPath.c_str(), backup.c_str()) != 0) {
+            (void)unlink(temp.c_str());
+            return SHUYUAN_ERR_IO;
+        }
+    }
+
+    if (rename(temp.c_str(), walPath.c_str()) != 0) {
+        if (hadMain) {
+            (void)unlink(backup.c_str());
+        }
+        (void)unlink(temp.c_str());
+        return SHUYUAN_ERR_IO;
+    }
+
+    const size_t count = records.size();
+    if (!FsyncParentDir(walPath)) {
+        backupPath = backup;
+        restoredCount = count;
+        return SHUYUAN_ERR_IO;
+    }
+    backupPath = backup;
+    restoredCount = count;
     return SHUYUAN_OK;
 }
 

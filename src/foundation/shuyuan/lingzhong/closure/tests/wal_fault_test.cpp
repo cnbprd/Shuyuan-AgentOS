@@ -451,6 +451,75 @@ void TestTaskArchiveRestore(const std::string& path)
         "task_archive_restore_corrupt_rejected");
 }
 
+void TestTaskArchiveRestoreFile(const std::string& path)
+{
+    TaskLedger ledger(path);
+    TaskRecord out;
+    Expect(ledger.Create("T-A", "tester", out) == SHUYUAN_OK,
+        "task_archive_restore_file_seed_a");
+    Expect(ledger.Transition("T-A", 1, TaskState::ADMITTED, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_archive_restore_file_transition_a");
+    Expect(ledger.Create("T-B", "tester", out) == SHUYUAN_OK,
+        "task_archive_restore_file_seed_b");
+    Expect(ledger.Compact() == SHUYUAN_OK, "task_archive_restore_file_compact");
+    ledger.CloseWal();
+
+    {
+        std::ofstream corrupt(path, std::ios::binary | std::ios::trunc);
+        corrupt << "BAD\n";
+        Expect(corrupt.good(), "task_archive_restore_file_corrupt_main_write");
+    }
+    std::string backup;
+    size_t restored = 0;
+    Expect(TaskLedger::RestoreWalFile(path, 1, backup, restored) == SHUYUAN_OK,
+        "task_archive_restore_file_apply");
+    Expect(!backup.empty() && FileExists(backup), "task_archive_restore_file_backup");
+    Expect(restored == 2, "task_archive_restore_file_count");
+    Expect(FileSize(path) == FileSize(path + ".archive.1"),
+        "task_archive_restore_file_size");
+    std::string backupContent;
+    Expect(ReadFile(backup, backupContent) && backupContent == "BAD\n",
+        "task_archive_restore_file_backup_content");
+    const std::string goodBackup = backup;
+
+    TaskLedger recovered(path);
+    Expect(recovered.Size() == 2, "task_archive_restore_file_reopen_count");
+    Expect(recovered.Get("T-A", out) == SHUYUAN_OK && out.state == TaskState::ADMITTED &&
+        out.version == 2, "task_archive_restore_file_reopen_a");
+    Expect(recovered.Get("T-B", out) == SHUYUAN_OK && out.state == TaskState::CREATED &&
+        out.version == 1, "task_archive_restore_file_reopen_b");
+    recovered.CloseWal();
+
+    const long before = FileSize(path);
+    std::string noBackup;
+    size_t noCount = 0;
+    Expect(TaskLedger::RestoreWalFile(path, 2, noBackup, noCount) ==
+        SHUYUAN_ERR_NOT_FOUND, "task_archive_restore_file_missing");
+    Expect(FileSize(path) == before && noBackup.empty() && noCount == 0,
+        "task_archive_restore_file_missing_unchanged");
+
+    std::remove(path.c_str());
+    std::string missingBackup;
+    size_t missingCount = 0;
+    Expect(TaskLedger::RestoreWalFile(path, 1, missingBackup, missingCount) == SHUYUAN_OK,
+        "task_archive_restore_file_missing_main");
+    Expect(missingBackup.empty() && missingCount == 2,
+        "task_archive_restore_file_missing_main_meta");
+
+    {
+        std::ofstream corrupt(path + ".archive.1", std::ios::app);
+        corrupt << "BAD\n";
+        Expect(corrupt.good(), "task_archive_restore_file_corrupt_archive_write");
+    }
+    const long beforeBad = FileSize(path);
+    Expect(TaskLedger::RestoreWalFile(path, 1, backup, restored) == SHUYUAN_ERR_IO,
+        "task_archive_restore_file_bad_archive");
+    Expect(FileSize(path) == beforeBad && backup.empty() && restored == 0,
+        "task_archive_restore_file_bad_archive_unchanged");
+
+    std::remove(goodBackup.c_str());
+}
+
 int Run(const std::string& mode)
 {
     const std::string dir = TempDir();
@@ -476,6 +545,8 @@ int Run(const std::string& mode)
         TestTaskArchiveCopyFault(path);
     } else if (mode == "task_archive_restore") {
         TestTaskArchiveRestore(path);
+    } else if (mode == "task_archive_restore_file") {
+        TestTaskArchiveRestoreFile(path);
     } else if (mode == "resource_append_partial") {
         TestResourceAppendPartial(path);
     } else if (mode == "resource_append_fsync") {

@@ -2,7 +2,7 @@
 
 这是 `27-全链路闭环工程约束.md` 的落代码件：**可独立编译、可跑状态机用例、带追加式 WAL 和后台 TTL 扫描的任务账本**。
 
-它现在证明十二件事：
+它现在证明十三件事：
 
 1. 状态只能沿转移表走，`CREATED` 不能直接跳 `SUCCEEDED`；
 2. 终态唯一且不可变，重复写同一终态幂等，写不同终态冲突；
@@ -16,6 +16,7 @@
 10. 任务 WAL 追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；压缩前把当前 WAL 复制为 `.archive.1`，旧归档顺移，最多保留两代，归档不参与启动重放；临时写/fsync/rename 失败保留旧 WAL，父目录 fsync 失败则新快照已替换；
 11. 主机侧用 `LD_PRELOAD` 对追加部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync` 注入故障；失败后不留下半行，旧 WAL 或新快照的可见性有断言；
 12. 任务归档在 QEMU ext4 上实际生成：4,480,759 B 预置 WAL 压缩后主 WAL 4,806 B、`.archive.1` 4,480,885 B、`.archive.2` 不存在。
+13. `ReadArchive` 可只读校验归档；`RestoreWalFile` 可在服务停止后校验归档、保留旧主 WAL 备份、原子替换并重开重放，损坏归档/缺代不会改主 WAL。
 
 ## 状态与规则
 
@@ -45,7 +46,7 @@
 - 写路径：先改内存，再 `write + fsync`；失败时把记录回滚到变更前，返回 `SHUYUAN_ERR_IO`。崩溃留下的半行会被忽略，完整行损坏则 `OpenWal` 失败关闭。
 - 快照压缩的 `rename` 成功后还会 `fsync` 父目录；父目录 `fsync` 失败时 `Compact()` 返回 `SHUYUAN_ERR_IO`，但新快照已经替换旧 WAL，调用方不能按“旧 WAL 不变”处理，应重新打开账本并重试。
 - 主机测试的故障注入不进入生产库：`tests/wal_fault_inject.c` 只在 `LD_PRELOAD` 下拦截 `write/fsync/rename`，对目标 WAL 或 `.compact` 文件注入一次失败；`tests/wal_fault_test.cpp` 分别验证部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync` 的返回码和重开结果。
-- 任务 WAL 仍是单文件主账本；追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；压缩前保留 `.archive.1`/`.archive.2` 两代独立副本，归档不参与启动重放。`ReadArchive(generation, out)` 可只读校验并解析归档，缺代返回 `SHUYUAN_ERR_NOT_FOUND`、代数越界返回 `SHUYUAN_ERR_INVALID_PARAM`、校验失败返回 IO；测试会把 `.archive.1` 复制为 `.recovered` 后用新账本重放，验证归档可作为恢复源。资源 WAL 同样在超过 4 MiB 时按当前租约生成快照并原子替换，避免长期只增不减。
+- 任务 WAL 仍是单文件主账本；追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；压缩前保留 `.archive.1`/`.archive.2` 两代独立副本，归档不参与启动重放。`ReadArchive(generation, out)` 可只读校验并解析归档，缺代返回 `SHUYUAN_ERR_NOT_FOUND`、代数越界返回 `SHUYUAN_ERR_INVALID_PARAM`、校验失败返回 IO；测试会把 `.archive.1` 复制为 `.recovered` 后用新账本重放，验证归档可作为恢复源。`RestoreWalFile(walPath, generation, backupPath, restoredCount)` 提供离线恢复：校验归档、复验临时文件、用 `link` 保留旧主 WAL 的 `.corrupt.<epoch>.<pid>` 备份、`rename` 原子替换并 `fsync` 父目录；主 WAL 不存在时允许直接恢复；备份依赖同目录硬链接，不支持时返回 IO 且不碰主 WAL。该接口不自动在服务启动时调用，调用前必须停止服务/关闭账本。资源 WAL 同样在超过 4 MiB 时按当前租约生成快照并原子替换，避免长期只增不减。
 - 资源账本 WAL 使用 `SHUYR1` 记录族：`A` = Acquire、`R` = Release、`X` = ReleaseAll；同样带 FNV-1a 校验，重启时按顺序重放；崩溃留下的半行会被截断，避免后续追加接在半行后面。`ReleaseAll` 写失败返回 `SHUYUAN_ERR_IO` 并回滚内存，不再静默当成“已释放”。
 
 ## 资源账本
@@ -65,9 +66,9 @@ cd src/foundation/shuyuan/lingzhong/closure
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**182/182 PASS**，外加 16 个 WAL 故障注入模式、118 项检查全 PASS；编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**182/182 PASS**，外加 17 个 WAL 故障注入模式、138 项检查全 PASS；编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
-覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放/快照压缩/重开/空账本、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本；WAL 故障注入覆盖任务/资源的追加部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync`，以及任务归档、归档轮转、归档复制失败、`ReadArchive` 缺代/越界、复制归档后重放与损坏归档拒绝。
+覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放/快照压缩/重开/空账本、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本；WAL 故障注入覆盖任务/资源的追加部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync`，以及任务归档、归档轮转、归档复制失败、`ReadArchive` 缺代/越界、复制归档后重放、`RestoreWalFile` 损坏主 WAL 恢复/备份/缺代/损坏归档拒绝/主 WAL 缺失恢复。
 
 OHOS 构建树验证（WSL，`/root/oh`）：
 
@@ -109,7 +110,7 @@ ninja -w dupbuild=warn -C out/qemu-loongarch64-linux \
 ## 还没做的
 
 - **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）+ WAL 路径级故障注入”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 启动压缩把 4,480,000 B 重写为空账本，typed 写入 7 条后 701 B；已完成追加部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 与资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败注入，以及 QEMU 压缩回归；仍未做真实掉电/内核崩溃、真实文件句柄/显存回收。
-- **任务 WAL 已到“4 MiB 快照压缩 + 两代归档 + 路径级故障注入 + 主机侧恢复演练”**：`system_W` 把 45,365 条历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；`system_Z`/`userdata_W2` 把 4,616,124 B 收敛到 5,329 B、36 条，`T-BIG` 仍为 version=45365；`system_Zarch`/`userdata_Zarch` 预置 4,480,759 B，压缩后主 WAL 4,806 B、`.archive.1` 4,480,885 B、`.archive.2` 不存在；`ReadArchive` 已做只读校验，测试复制归档后重开重放成功；仍未做真实掉电/内核崩溃与服务级自动恢复；资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败已由主机注入覆盖。
+- **任务 WAL 已到“4 MiB 快照压缩 + 两代归档 + 路径级故障注入 + 离线恢复 API”**：`system_W` 把 45,365 条历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；`system_Z`/`userdata_W2` 把 4,616,124 B 收敛到 5,329 B、36 条，`T-BIG` 仍为 version=45365；`system_Zarch`/`userdata_Zarch` 预置 4,480,759 B，压缩后主 WAL 4,806 B、`.archive.1` 4,480,885 B、`.archive.2` 不存在；`ReadArchive` 已做只读校验，`RestoreWalFile` 已做损坏主 WAL 的离线替换与备份；仍未做真实掉电/内核崩溃与服务级自动恢复；资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败已由主机注入覆盖。
 - **没有通政消息总线**：没有 ACK/重试/毒消息隔离；`ListDeadLetters` 只是状态查询，不是可重放队列。
 - **没有审计落盘/WORM**：任务 WAL 不是审计链，审批记录也未持久化。
 - **没有完整 typed 业务编排**：typed 客户端覆盖 `Attach -> PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`、TTL、UNKNOWN 对账和 WAL 探针，但没有接知止审批、百工执行回执、和鸣结果校验。
