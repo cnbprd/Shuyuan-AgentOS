@@ -170,6 +170,8 @@ victim_state_intact=ok  result=PASS
 
 证据：`/root/oh/qemu_CR01_clean.log`、`/root/oh/userdata_CR01_clean.img` 的 `/local/tmp/shuyuan_guard.log`。
 
+本次验收对应提交 `5daf71f`；`compliance` #150 success、0 annotations；`host-tests` 未因本路径触发，最新仍为 #11（`1c18eb6`）。
+
 ### 7.3 构建
 
 x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interfaces.z.so`、`libheming_service.z.so`、`libheming_interfaces.z.so`、`shuyuan_status` 均构建通过。
