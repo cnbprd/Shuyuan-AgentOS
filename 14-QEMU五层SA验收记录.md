@@ -389,10 +389,12 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - QEMU x86_64 启动资源对账 fixture（2026-12-12，`system_U.img` / `userdata_U.img`）：预置 `T-TERM`（任务账本中为 `SUCCEEDED`，持有 5 单位 `gpu-mem`）与 `T-ORPHAN`（任务账本无记录，持有 3 单位 `cpu-core`）。启动后 `resource.wal` 出现两条 `X` 记录，两条租约均被启动对账释放；typed 客户端仍 `exit code : 0`。证据 `/root/oh/qemu_U.log`、`/tmp/resource_U_after.wal`（本地测试产物，未入库）。
 - QEMU x86_64 资源 WAL 自动压缩 fixture（2026-12-12，`system_V.img` / `userdata_V.img`）：预置 `T-COMPACT` 的 70,000 条 `A` 记录，`resource.wal` 4,480,000 B；启动时按孤儿租约释放，`ReleaseAll` 追加 `X` 后越过 4 MiB 阈值，按空账本重写并原子替换；typed 客户端随后写入 7 条记录，最终 `resource.wal` 701 B；typed 客户端 `exit code : 0`。证据 `/root/oh/qemu_V.log`、`/root/oh/resource_V_after.wal`（本地测试产物，未入库）。
 - QEMU x86_64 任务 WAL 自动压缩 fixture（2026-12-12，`system_W.img` / `userdata_W.img`）：预置 `T-BIG` 的 45,365 条历史记录、`closure.wal` 4,480,029 B；服务加载后由 typed 客户端首次追加越过 4 MiB 阈值，按当前任务记录重写并原子替换，最终 `closure.wal` 5,326 B、36 条；`T-BIG` 仍在，version=45365；`shuyuan_demo_test`、`shuyuan_closure_test`、`shuyuan_closure_typed_test` 均 `exit code : 0`。证据 `/root/oh/qemu_W3.log`、`/root/oh/closure_W3_after.wal`（本地测试产物，未入库）。提交 `db15eeb`；`compliance` #142、`host-tests` #6 均 success、0 annotations。
+- QEMU x86_64 父目录 `fsync` 回归（2026-12-12，`system_Z.img` / `userdata_Z.img`）：`system_Z` 注入 12-12 重建的 `liblingzhong_service.z.so`；全新 userdata 上 demo/closure/typed/guard 四条均 `exit code : 0`，guard 12 项全 `ok`、`guard_rc=0`；运行后 `closure.wal` 5,353 B、`resource.wal` 701 B。证据 `/root/oh/qemu_Z2.log`。
+- QEMU x86_64 压缩路径回归（2026-12-12，`system_Z.img` / `userdata_W2.img`）：预置 `T-BIG` 45,365 条、4,616,124 B；typed 首次追加越过 4 MiB 后最终 `closure.wal` 5,329 B、36 条，`T-BIG` version=45365；demo/closure/typed/guard 四条均 `exit code : 0`，guard 12 项全 `ok`。证据 `/root/oh/qemu_Z3.log`、`/root/oh/closure_Z3_after.wal`（本地测试产物，未入库）。这证明新库在 QEMU ext4 上实际执行了压缩并收缩 WAL；父目录 `fsync` 的失败语义由主机 `LD_PRELOAD` 注入验证，QEMU 侧没有单独捕获 `fsync` 返回值。
 
 **必须保留的边界**：
 
-- 资源账本类库已有可选 WAL、服务接线与主机测试；启动时对“终态残留租约”和“任务账本中已不存在的孤儿租约”做一次扫描释放，并已用 QEMU fixture 验到两条 `X` 记录；TTL 线程每约 30 秒做一次周期对账。掉电/半写对账、`ReleaseAll` 写失败的真实故障注入仍未做；“服务重启归零”不再是当前事实。
+- 资源账本类库已有可选 WAL、服务接线与主机测试；启动时对“终态残留租约”和“任务账本中已不存在的孤儿租约”做一次扫描释放，并已用 QEMU fixture 验到两条 `X` 记录；TTL 线程每约 30 秒做一次周期对账。WAL 部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 已做主机注入；QEMU `system_Z` 验到压缩实际执行并收缩，但父目录 `fsync` 返回值未在 QEMU 单独观测。真实掉电/内核崩溃与 `ReleaseAll` 写失败的真实故障注入仍未做；“服务重启归零”不再是当前事实。
 - QEMU 镜像仍是“复制既有 `system_P/S` 镜像 + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物；完整构建仍被 `faultloggerd` 的 Rust `rustc_demangle` 版本不兼容挡住。
 - typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工执行回执、和鸣结果校验。
 - 3A6000 真机未运行；LoongArch64 结论只覆盖编译链接。

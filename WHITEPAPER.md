@@ -184,13 +184,14 @@ FAILED / REJECTED / CANCELLED / EXPIRED / DEAD_LETTERED / UNKNOWN
 | 资源 WAL 跨重启 | 首次借 7 单位 `gpu-mem`，第二次启动重放读回 7 并显式释放；两次三条测试均 `exit 0` | `/root/oh/qemu_T4.log`、`/root/oh/qemu_T5.log` |
 | 资源 WAL 快照压缩 | `system_V` 预置 4,480,000 B 的 70,000 条 `A`，启动压缩重写为空账本；typed 客户端随后写入 7 条，最终 701 B，`exit 0` | `/root/oh/qemu_V.log`、`/root/oh/resource_V_after.wal` |
 | 任务 WAL 快照压缩 | `system_W` 预置 45,365 条、4,480,029 B；最终 36 条、5,326 B，`T-BIG` version=45365 保留，三条测试 `exit 0` | `/root/oh/qemu_W3.log`、`/root/oh/closure_W3_after.wal` |
+| WAL 路径故障注入 | 任务/资源各 5 个模式（部分写、追加 fsync、压缩 fsync、rename、父目录 fsync），10 模式 50 项检查全 PASS；`system_Z`/`userdata_W2` 把 4,616,124 B 压到 5,329 B、36 条，`T-BIG` version=45365 | `tests/run_host_tests.sh`、`/root/oh/qemu_Z3.log`、`/root/oh/closure_Z3_after.wal` |
 
 `system_S` 验证的是“资源账本 + TTL 清退”的最终版本；QEMU 镜像仍采用“复制 `system_P.img` + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物。
 
 ## 7. 边界：现在还不能宣称什么
 
-- **资源 WAL 已到单探针跨重启 + 启动对账（周期兜底）+ 4 MiB 快照压缩**：类库已支持可选 WAL，服务启动尝试 `resource.wal`，QEMU 已验证一次借还跨重启重放；启动对账已用 fixture 验证终态残留/孤儿租约释放，TTL 线程每约 30 秒再扫一次；`system_V` 已验证 4,480,000 B 启动压缩为空账本、typed 写入 7 条后 701 B。但还没有掉电/半写对账、`ReleaseAll` 写失败的真实故障注入和真实句柄/显存回收，不能宣称“任意掉电已闭环”。
-- **任务 WAL 已到 4 MiB 快照压缩**：`system_W` 把 45,365 条任务历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；但还没有历史归档/轮转、掉电/半写对账。
+- **资源 WAL 已到单探针跨重启 + 启动对账（周期兜底）+ 4 MiB 快照压缩 + 路径级故障注入**：类库已支持可选 WAL，服务启动尝试 `resource.wal`，QEMU 已验证一次借还跨重启重放；启动对账已用 fixture 验证终态残留/孤儿租约释放，TTL 线程每约 30 秒再扫一次；`system_V` 已验证 4,480,000 B 启动压缩为空账本、typed 写入 7 条后 701 B；主机侧已注入部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync`。但还没有真实掉电/内核崩溃、`ReleaseAll` 写失败的真实故障注入和真实句柄/显存回收，不能宣称“任意掉电已闭环”。
+- **任务 WAL 已到 4 MiB 快照压缩 + 路径级故障注入**：`system_W` 把 45,365 条任务历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；`system_Z`/`userdata_W2` 把 4,616,124 B 收敛到 5,329 B、36 条；但还没有历史归档/轮转、真实掉电/内核崩溃。
 - **死信不可重放**：`DEAD_LETTERED` 只有终态和列表，没有 attempt 记录、毒消息隔离和重放策略。
 - **审批未闭环**：没有待审批持久化、审批消费 IPC、执行回执和 WORM 审计。
 - **业务编排未闭环**：typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工 ACK、和鸣结果校验。
