@@ -270,6 +270,10 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     ret = closure.GetResourceUnits(targetTask, victimUnits);
     std::printf("[shuyuan-guard] resource_units_ret=%d\n", ret);
     Check("resource_units_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 48);
+    std::string victimReceipt;
+    ret = closure.ReleaseResource(targetTask, "cpu-core", 1, victimReceipt);
+    std::printf("[shuyuan-guard] resource_release_ret=%d\n", ret);
+    Check("resource_release_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 52);
 
     // 6. 和鸣派发：非属主不能借“特权身份”之外的口子下发协作。
     std::string collabId;
