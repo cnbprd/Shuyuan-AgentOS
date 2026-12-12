@@ -437,10 +437,12 @@ PolicyDecision PolicyEngine::Evaluate(const ToolCallRequest& request)
         return Allow("policy.readonly.metadata", "read-only metadata action");
     }
 
-    // 旧 9905 的 dispatch/finish 是任务编排动作，不是文件/网络特权动作。
-    // 接入 broker 后，真正的跨 Agent 派发应改走 agent.delegate 审批。
+    // 旧 9905 的 dispatch/finish 是任务编排动作，但不能只凭特权 UID 自动放行。
+    // 接入审批消费端前先 fail-closed 到 NEEDS_APPROVAL；真正跨 Agent 派发仍应走
+    // agent.delegate 的一次性审批。
     if (action == "task.dispatch" || action == "task.finish") {
-        return Allow("policy.task.control", "legacy task control action");
+        return NeedsApproval(request, "policy.task.control",
+            "task control requires one-time approval");
     }
 
     if (action == "file.read") {

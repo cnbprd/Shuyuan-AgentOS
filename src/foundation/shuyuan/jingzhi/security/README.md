@@ -23,7 +23,7 @@
 | 动作 | 结果 | 说明 |
 |---|---|---|
 | `query` / `summary` / `audit` / `status` | ALLOW | 只读元数据 |
-| `task.dispatch` / `task.finish` | ALLOW | 旧 9905 任务编排；真正跨 Agent 派发后续改走 `agent.delegate` |
+| `task.dispatch` / `task.finish` | NEEDS_APPROVAL | 不再凭特权 UID 自动放行；审批消费端/UI 未接前保持 fail-closed |
 | `file.read` + public/internal | ALLOW | 公开只读 |
 | `file.read` + private/secret | NEEDS_APPROVAL | 同时把任务标记为敏感 |
 | `file.write` | NEEDS_APPROVAL | 写操作 |
@@ -72,7 +72,7 @@ bash tests/run_host_tests.sh
 - 旧的 `PreAuthorize` 仍保留 UID 白名单和显式 `deny:` / `pending:` 语义；
 - 真正走到“允许”的路径，会先映射成 `ToolCallRequest`，再交给 `PolicyEngine` 裁决；
 - `Audit()` 不再写 `std::deque<std::string>`，改为写 `AuditChain` 哈希链；
-- `dispatch` / `finish` 映射为 `task.dispatch` / `task.finish`，保持旧行为。
+- `dispatch` / `finish` 映射为 `task.dispatch` / `task.finish`，现在返回 `NEEDS_APPROVAL`，不再自动 ALLOW。
 
 但这条桥用的是 **UID 占位身份**（`sha256:uid-<uid>`），不是证书认证；它只证明“旧接口可以经过结构化策略”，不能证明“调用者身份可信”。
 
@@ -84,7 +84,7 @@ bash tests/run_host_tests.sh
 - **审计链是内存且无上限**：没有 WORM、没有外部锚定，也没有轮转；长时间运行会持续占用内存。本地 root 仍可改内存/文件。
 - **策略是代码**：还不是可配置策略文件，也没有策略签名/热更新。
 - **身份是桩**：旧桥用 UID 占位，`knownAgents_` 还没有证书链/CA/TPM 注入。
-- **没有审批 UI**：`NEEDS_APPROVAL` 还没有“精确效果 + 一次性令牌”的展示与确认入口。
+- **没有审批 UI / 消费端**：`NEEDS_APPROVAL` 还没有“精确效果 + 一次性令牌”的展示、确认与消费入口；`task.dispatch` / `task.finish` 现在会停在 `NEEDS_APPROVAL`，在消费端接入前不可执行。
 
 ## 下一步接线
 

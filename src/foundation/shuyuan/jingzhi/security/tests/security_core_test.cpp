@@ -242,10 +242,10 @@ void TestLegacyBridge()
         verdict == Verdict::ALLOW, "bridge_query_allow");
 
     Expect(bridge.PreAuthorize("lingtai", "dispatch", 1000, verdict, reason) &&
-        verdict == Verdict::ALLOW, "bridge_dispatch_allow");
+        verdict == Verdict::NEEDS_APPROVAL, "bridge_dispatch_pending");
 
     Expect(bridge.PreAuthorize("lingtai", "finish", 1000, verdict, reason) &&
-        verdict == Verdict::ALLOW, "bridge_finish_allow");
+        verdict == Verdict::NEEDS_APPROVAL, "bridge_finish_pending");
 
     Expect(bridge.PreAuthorize("lingtai", "deny:query", 1000, verdict, reason) &&
         verdict == Verdict::DENY, "bridge_explicit_deny");
