@@ -56,7 +56,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **INV-1** | 授权身份只能来自内核提供的调用方 UID，不能来自调用方自报字段 | `IPCSkeleton::GetCallingUid()`；`CheckTaskOwnership()`；`PreAuthorize` 服务端动词白名单 | guard：uid 2000 非属主读/写/派发全部 `-4`；`allow:rm-rf` 被动词白名单拒绝 | **部分成立**：旧 `PreAuthorize` 仍是字符串 + UID 占位，没有证书/能力令牌 |
 | **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 22 项 PASS：读结果/版本/终态、资源借入/查询/释放均 `-4`；写/挂接/收口/派发均 `-4`；属主本人派发成功 | **Lingzhong 任务读写与资源借入/查询/释放的属主负向已成立**；Lingtai 元数据读仍公开 |
-| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | 目标：`PolicyEngine` + `ApprovalStore`；当前：`LegacyPreAuthorizeBridge` 把 `task.dispatch` / `task.finish` 映射为 ALLOW | 无审批令牌、无结构化 IPC；`task.dispatch` / `task.finish` 仍由 UID 白名单放行 | **未成立（CR-003）**：这是实现债，不是政策已覆盖 |
+| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | `PolicyEngine` 已将 `task.dispatch` / `task.finish` 从 ALLOW 改为 `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 映射为 PENDING | 知止安全核心 44/44：`bridge_dispatch_pending`、`bridge_finish_pending`；无结构化 IPC、无审批消费端/UI、无一次性令牌回传 | **部分成立（CR-003 收窄）**：不再自动放行，但审批令牌的签发/消费/UI 仍未接，`task.*` 当前停在 PENDING |
 | **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
 | **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
 | **INV-6** | 外部暴露面不得裸奔；LAN/多租户必须经认证网关与租户隔离 | 当前仅 SAMGR 系统内访问；无网络监听；无 access token | 代码中无 LAN 服务；`GetTaskOwner` 等仅系统内 | **当前 system-local 成立**；LAN 目标未实现 |
@@ -66,6 +66,7 @@
 
 - `CheckTaskOwnership()`：先取调用方 UID；特权 UID 直接放行；否则向灵台查 `ownerUid`，查询失败原样返回，属主不匹配返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。
 - `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState`：空 taskId → `-3`；属主校验失败 → 原错误码；通过后才读账本。
+- `PolicyEngine::Evaluate`：`task.dispatch` / `task.finish` 不再返回 ALLOW，改为 `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 把它映射为 `VERDICT_PENDING`，没有审批令牌就不执行。
 - `HemingService::DispatchPlan`：空 planId → `-3`；`steps` 超过 `HEMING_MAX_PLAN_STEPS_BYTES = 64 KiB` → `-3`；然后查灵台属主，任务不存在 → `-2`，非属主且非特权 → `-4`。
 - `TaskLedger::RestoreWalFile`：归档缺失/校验失败/空归档/复制/`link`/`rename`/父目录 `fsync` 失败均返回错误；失败时尽量保留旧主 WAL；调用方必须先停服务/关闭账本。
 
@@ -122,7 +123,7 @@
 | :--- | :--- | :--- | :--- |
 | CR-001 | `AUTHZ-READ` | **已关闭（代码）** | 三个读接口补 `CheckTaskOwnership`；guard `read_result/read_version/read_state` 均 `-4`，`victim_state_intact=ok` |
 | CR-002 | `INPUT-BOUND` | **已关闭（代码）** | `steps` 上限 64 KiB，超限 `-3`；guard `oversized_steps_rejected=ok`；仍不持久化步骤内容，接口注释已改为“兼容字段” |
-| CR-003 | `AUTHZ-PRIV` / `task.*` | **未关闭** | 旧 `PreAuthorize` + UID 白名单仍对 `task.dispatch` / `task.finish` 放行；目标 `agent.delegate` 审批未接 |
+| CR-003 | `AUTHZ-PRIV` / `task.*` | **部分关闭（策略层）** | `task.dispatch` / `task.finish` 已从 ALLOW 改为 `NEEDS_APPROVAL`，host `bridge_dispatch_pending` / `bridge_finish_pending`；仍无审批令牌签发/消费、结构化 IPC 与 UI，`task.*` 当前停在 PENDING |
 | CR-004 | `RACE-LOCK` | **已验证（QEMU）** | guard 4 轮双线程 `FinishTask`/`AcquireResource` 并发：终态均 `done`，资源借入返回 `0` 或 `-7`，余额均 0；未做真机长时间压力 |
 | SEC-005 | `AUTHZ-READ` | **未关闭** | `LingtaiService::GetTaskOwner` / `GetTaskStatus` 公开；按系统内元数据接受，未做属主校验 |
 | SEC-006 | `AUDIT-DURABLE` | **未关闭** | 审计在内存；无 WORM/外部锚定；重启丢失 |
@@ -177,16 +178,18 @@ victim_state_intact=ok   result=PASS
 
 本次验收对应提交 `4342d42`；`compliance` #153（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49020584250`）success；`host-tests` 未因 `tools/shuyuan_status` 路径触发，最新仍为 #11（`1c18eb6`）。
 
+2026-12-13 CR-003 策略层收窄使用 `system_CR06.img` + 由 `userdata.img` 新复制的 `userdata_CR06_clean.img`：`system_CR06` 由 `system_CR05.img` 替换重建的 `libjingzhi_service.z.so`，把 `task.dispatch` / `task.finish` 从 ALLOW 改为 NEEDS_APPROVAL。demo/closure/typed/guard 四条仍均 `exit code 0`，guard 22 项全 `ok`、`guard_rc=0`；知止安全核心 `44/44 PASS`，`bridge_dispatch_pending` / `bridge_finish_pending` 通过。QEMU 进程在 100 秒超时被终止，原因是 `watchdog_service` 重启循环（四条测试在 41 秒前均已退出 0），不是测试失败。证据：`/root/oh/qemu_CR06_clean.log`、`userdata_CR06_clean.img` 的 `/local/tmp/shuyuan_guard.log`、`/tmp/jingzhi_security_cr003.log`。对应提交 `df173f7`；`compliance` #155（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49022277688`）success。
+
 ### 7.3 构建
 
-x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interfaces.z.so`、`libheming_service.z.so`、`libheming_interfaces.z.so`、`shuyuan_status` 均构建通过。
+x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interfaces.z.so`、`libheming_service.z.so`、`libheming_interfaces.z.so`、`libjingzhi_service.z.so`、`shuyuan_status` 均构建通过。
 
 ### 7.4 授权修复的关闭门槛
 
 - 新增/修改任务读接口：必须有非属主负向 + 属主正向测试；
 - 新增/修改资源借入/查询/释放接口：必须有非属主负向测试；
 - 新增/修改终态释放顺序：必须有终态与借入并发的回归测试；
-- 新增/修改 `task.*`：必须说明是否进入审批；未进入审批的，不得标 INV-3 成立；
+- 新增/修改 `task.*`：未接审批消费端/UI 前不得自动 ALLOW；当前 `task.dispatch` / `task.finish` 已 fail-closed 到 `NEEDS_APPROVAL`；
 - 新增 IPC 字符串参数：必须定义上限并测试超限；
 - 新增持久化路径：必须有半写/失败注入或明确标注未验证。
 
@@ -206,7 +209,7 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 
 1. 审计落盘/WORM/外部锚定是否作为 P0 阻塞项；
 2. `/data/local/tmp` WAL 回退是否保留；
-3. `task.*` 接 `agent.delegate` 审批的时间点与迁移策略；
+3. `task.*` 已 fail-closed 到 `NEEDS_APPROVAL`；审批令牌的签发/消费 IPC、精确效果回传与 UI 仍待接；
 4. CR-004 的 QEMU 4 轮并发是否足够，是否补真机/多轮压力；
 5. LAN 池的网关、租户标识、WAL 目录隔离方案；
 6. 3A6000 真机 SELinux enforcing 与性能预算。
