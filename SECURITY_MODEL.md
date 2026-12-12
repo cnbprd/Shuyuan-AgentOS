@@ -55,7 +55,7 @@
 | ID | 不变量 | 强制点 | 当前证据 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | **INV-1** | 授权身份只能来自内核提供的调用方 UID，不能来自调用方自报字段 | `IPCSkeleton::GetCallingUid()`；`CheckTaskOwnership()`；`PreAuthorize` 服务端动词白名单 | guard：uid 2000 非属主读/写/派发全部 `-4`；`allow:rm-rf` 被动词白名单拒绝 | **部分成立**：旧 `PreAuthorize` 仍是字符串 + UID 占位，没有证书/能力令牌 |
-| **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 21 项 PASS：读结果/版本/终态、资源借入/查询均 `-4`；写/挂接/收口/派发均 `-4`；属主本人派发成功 | **Lingzhong 任务读写与资源借入/查询的属主负向已成立**；`ReleaseResource` 未单独负向；Lingtai 元数据读仍公开 |
+| **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 22 项 PASS：读结果/版本/终态、资源借入/查询/释放均 `-4`；写/挂接/收口/派发均 `-4`；属主本人派发成功 | **Lingzhong 任务读写与资源借入/查询/释放的属主负向已成立**；Lingtai 元数据读仍公开 |
 | **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | 目标：`PolicyEngine` + `ApprovalStore`；当前：`LegacyPreAuthorizeBridge` 把 `task.dispatch` / `task.finish` 映射为 ALLOW | 无审批令牌、无结构化 IPC；`task.dispatch` / `task.finish` 仍由 UID 白名单放行 | **未成立（CR-003）**：这是实现债，不是政策已覆盖 |
 | **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
 | **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
@@ -146,12 +146,12 @@ bash tests/run_host_tests.sh
 
 ### 7.2 QEMU x86_64
 
-2026-12-13 使用 `system_CR04.img` + 由 `userdata.img` 新复制的 `userdata_CR04_clean2.img`：
+2026-12-13 最新使用 `system_CR05.img` + 由 `userdata.img` 新复制的 `userdata_CR05_clean.img`：
 
 - `shuyuan_demo_test`：`exit code 0`
 - `shuyuan_closure_test`：`exit code 0`
 - `shuyuan_closure_typed_test`：`exit code 0`
-- `shuyuan_guard_test`：`exit code 0`；`guard_rc=0`；21 项全 `ok`
+- `shuyuan_guard_test`：`exit code 0`；`guard_rc=0`；22 项全 `ok`
 
 guard 关键负向与并发证据：
 
@@ -161,6 +161,7 @@ read_version_ret=-4      read_version_denied=ok
 read_state_ret=-4        read_state_denied=ok
 resource_acquire_ret=-4  resource_acquire_denied=ok
 resource_units_ret=-4    resource_units_denied=ok
+resource_release_ret=-4  resource_release_denied=ok
 update_ret=-4            update_denied=ok
 attach_ret=-4            attach_denied=ok
 finish_ret=-4            finish_denied=ok
@@ -172,9 +173,9 @@ terminal_race_units_zero=ok
 victim_state_intact=ok   result=PASS
 ```
 
-证据：`/root/oh/qemu_CR04_clean2.log`、`userdata_CR04_clean2.img` 的 `/local/tmp/shuyuan_guard.log`。另一次用 `userdata_CR04_clean.img`（由已被上一轮使用过的 `userdata_CR01_clean.img` 复制）运行，typed 因旧 WAL 任务状态返回 `exit 32`；该次不作为 clean 验收，guard 本身仍 PASS。
+证据：`/root/oh/qemu_CR05_clean.log`、`userdata_CR05_clean.img` 的 `/local/tmp/shuyuan_guard.log`。上一轮 `system_CR04.img` + `userdata_CR04_clean2.img` 的 21 项（未含 `ReleaseResource` 负向）仍 PASS，证据在 `/root/oh/qemu_CR04_clean2.log`；本表以 CR05 的 22 项为准。
 
-本次验收对应提交 `4bb2026`；`compliance` #151（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49019782814`）success；`host-tests` 未因 `tools/shuyuan_status` 路径触发，最新仍为 #11（`1c18eb6`）。
+本次验收对应提交 `4342d42`；`compliance` #153（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49020584250`）success；`host-tests` 未因 `tools/shuyuan_status` 路径触发，最新仍为 #11（`1c18eb6`）。
 
 ### 7.3 构建
 
@@ -183,7 +184,7 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 ### 7.4 授权修复的关闭门槛
 
 - 新增/修改任务读接口：必须有非属主负向 + 属主正向测试；
-- 新增/修改资源借入/查询接口：必须有非属主负向测试；
+- 新增/修改资源借入/查询/释放接口：必须有非属主负向测试；
 - 新增/修改终态释放顺序：必须有终态与借入并发的回归测试；
 - 新增/修改 `task.*`：必须说明是否进入审批；未进入审批的，不得标 INV-3 成立；
 - 新增 IPC 字符串参数：必须定义上限并测试超限；
