@@ -292,6 +292,44 @@ bool WriteAll(int fd, const std::string& data)
     return true;
 }
 
+bool CopyFileContents(const std::string& from, const std::string& to)
+{
+    const int inFd = open(from.c_str(), O_RDONLY | O_CLOEXEC);
+    if (inFd < 0) {
+        return false;
+    }
+    const int outFd = open(to.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+    if (outFd < 0) {
+        close(inFd);
+        return false;
+    }
+    bool ok = true;
+    char buffer[4096];
+    while (ok) {
+        const ssize_t n = read(inFd, buffer, sizeof(buffer));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        ok = WriteAll(outFd, std::string(buffer, static_cast<size_t>(n)));
+    }
+    if (ok && fsync(outFd) != 0) {
+        ok = false;
+    }
+    close(outFd);
+    close(inFd);
+    if (!ok) {
+        unlink(to.c_str());
+    }
+    return ok;
+}
+
 } // namespace
 
 const char* ToString(TaskState state)
@@ -441,6 +479,61 @@ std::string TaskLedger::WalPath() const
     return walPath_;
 }
 
+std::string TaskLedger::ArchivePathLocked(int generation) const
+{
+    return walPath_ + ".archive." + std::to_string(generation);
+}
+
+size_t TaskLedger::ListArchives(std::vector<std::string>& out) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.clear();
+    if (walPath_.empty()) {
+        return 0;
+    }
+    for (int generation = 1; generation <= kMaxWalArchives; ++generation) {
+        const std::string path = ArchivePathLocked(generation);
+        if (access(path.c_str(), F_OK) == 0) {
+            out.push_back(path);
+        }
+    }
+    return out.size();
+}
+
+int32_t TaskLedger::ArchiveCurrentWalLocked()
+{
+    if (walFd_ < 0 || walPath_.empty()) {
+        return SHUYUAN_OK;
+    }
+    struct stat info {};
+    if (fstat(walFd_, &info) != 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    if (info.st_size == 0) {
+        return SHUYUAN_OK;
+    }
+
+    // 先淘汰最旧一代，再逐代顺移；归档是独立副本，不能与主 WAL 共用 inode。
+    const std::string oldest = ArchivePathLocked(kMaxWalArchives);
+    if (unlink(oldest.c_str()) != 0 && errno != ENOENT) {
+        return SHUYUAN_ERR_IO;
+    }
+    for (int generation = kMaxWalArchives - 1; generation >= 1; --generation) {
+        const std::string from = ArchivePathLocked(generation);
+        const std::string to = ArchivePathLocked(generation + 1);
+        if (rename(from.c_str(), to.c_str()) != 0 && errno != ENOENT) {
+            return SHUYUAN_ERR_IO;
+        }
+    }
+
+    const std::string first = ArchivePathLocked(1);
+    if (!CopyFileContents(walPath_, first)) {
+        return SHUYUAN_ERR_IO;
+    }
+    // 归档副本内容已 fsync；目录项由 CompactLocked 替换主 WAL 后的父目录 fsync 覆盖。
+    return SHUYUAN_OK;
+}
+
 int32_t TaskLedger::LoadLocked()
 {
     if (lseek(walFd_, 0, SEEK_SET) < 0) {
@@ -550,6 +643,10 @@ int32_t TaskLedger::CompactLocked()
         }
     }
     if (ret == SHUYUAN_OK && fsync(tmpFd) != 0) {
+        ret = SHUYUAN_ERR_IO;
+    }
+    // 归档必须在替换主 WAL 前落盘；失败时旧主 WAL 仍完整。
+    if (ret == SHUYUAN_OK && ArchiveCurrentWalLocked() != SHUYUAN_OK) {
         ret = SHUYUAN_ERR_IO;
     }
     if (ret == SHUYUAN_OK && rename(tmpPath.c_str(), walPath_.c_str()) != 0) {

@@ -80,6 +80,9 @@ struct TaskRecord {
  */
 class TaskLedger {
 public:
+    /** 压缩时保留的最近历史 WAL 代数；更多历史由外部归档承担。 */
+    static constexpr int kMaxWalArchives = 2;
+
     explicit TaskLedger(const std::string& walPath = "");
     ~TaskLedger();
 
@@ -91,6 +94,11 @@ public:
     void CloseWal();
     bool IsWalOpen() const;
     std::string WalPath() const;
+    /**
+     * 列出压缩保留的历史 WAL 归档，最新在前；无归档返回 0。
+     * 归档文件不参与启动重放，只用于审计/人工恢复。
+     */
+    size_t ListArchives(std::vector<std::string>& out) const;
 
     /** 创建任务；重复创建是幂等成功，返回已有记录。 */
     int32_t Create(const std::string& taskId, const std::string& owner, TaskRecord& out,
@@ -125,9 +133,11 @@ public:
     size_t Size() const;
     /**
      * 把 WAL 重写为“当前任务记录”快照并原子替换；不保留历史版本。
-     * 无 WAL 时为空操作；写临时文件/fsync/rename 失败返回 SHUYUAN_ERR_IO，旧 WAL 不变。
-     * rename 后父目录 fsync 失败也返回 SHUYUAN_ERR_IO，但新快照已替换旧 WAL；
-     * 此时不能假设旧 WAL 仍可读，调用方应重试并重新打开账本。
+     * 压缩前把当前 WAL 复制为 `.archive.1`，旧归档顺移，最多保留
+     * `kMaxWalArchives` 代；归档不参与启动重放。
+     * 无 WAL 时为空操作；归档/临时写/fsync/rename 失败返回 SHUYUAN_ERR_IO，
+     * 旧 WAL 不变。rename 后父目录 fsync 失败也返回 SHUYUAN_ERR_IO，
+     * 但新快照已替换旧 WAL；此时不能假设旧 WAL 仍可读，调用方应重试并重新打开账本。
      * 自动压缩在追加后触发（阈值见实现），此入口供测试与显式维护。
      */
     int32_t Compact();
@@ -161,6 +171,8 @@ private:
     int32_t CommitLocked(TaskRecord& record, const TaskRecord& before);
     int32_t AppendLocked(const TaskRecord& record);
     int32_t CompactLocked();
+    int32_t ArchiveCurrentWalLocked();
+    std::string ArchivePathLocked(int generation) const;
     int32_t LoadLocked();
     int32_t TruncateLocked();
 

@@ -11,9 +11,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 using namespace OHOS::Shuyuan;
 using namespace OHOS::Shuyuan::Closure;
@@ -63,6 +66,16 @@ bool FileExists(const std::string& path)
     return access(path.c_str(), F_OK) == 0;
 }
 
+bool ReadFile(const std::string& path, std::string& content)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input.is_open()) {
+        return false;
+    }
+    content.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    return true;
+}
+
 void SetFault(const std::string& mode, const std::string& path)
 {
     setenv("SHUYUAN_FAULT_MODE", mode.c_str(), 1);
@@ -73,6 +86,8 @@ void Cleanup(const std::string& dir)
 {
     std::remove((dir + "/closure.wal").c_str());
     std::remove((dir + "/closure.wal.compact").c_str());
+    std::remove((dir + "/closure.wal.archive.1").c_str());
+    std::remove((dir + "/closure.wal.archive.2").c_str());
     std::remove((dir + "/resource.wal").c_str());
     std::remove((dir + "/resource.wal.compact").c_str());
     rmdir(dir.c_str());
@@ -145,10 +160,17 @@ void TestTaskParentFsync(const std::string& path)
     TaskLedger ledger(path);
     TaskRecord out;
     Expect(ledger.Create("T-COMPACT", "tester", out) == SHUYUAN_OK, "task_parent_fsync_seed");
+    Expect(ledger.Transition("T-COMPACT", 1, TaskState::ADMITTED, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_parent_fsync_transition");
+    std::string beforeContent;
+    Expect(ReadFile(path, beforeContent), "task_parent_fsync_before_content");
     const int32_t ret = ledger.Compact();
     Expect(ret == SHUYUAN_ERR_IO, "task_parent_fsync_rc", std::to_string(ret));
     Expect(!FileExists(path + ".compact"), "task_parent_fsync_tmp_removed");
     Expect(FileSize(path) > 0, "task_parent_fsync_new_wal_visible");
+    std::string afterContent;
+    Expect(ReadFile(path, afterContent) && afterContent != beforeContent,
+        "task_parent_fsync_new_snapshot");
     TaskRecord after;
     Expect(ledger.Create("T-AFTER", "tester", after) == SHUYUAN_OK,
         "task_parent_fsync_after_append");
@@ -285,6 +307,86 @@ void TestResourceReleaseAllFsync(const std::string& path)
     TestResourceReleaseAllPersistFailure(path, "append_fsync", "resource_releaseall_fsync");
 }
 
+void TestTaskArchive(const std::string& path)
+{
+    TaskLedger ledger(path);
+    TaskRecord out;
+    Expect(ledger.Create("T-A", "tester", out) == SHUYUAN_OK, "task_archive_seed");
+    Expect(ledger.Transition("T-A", 1, TaskState::ADMITTED, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_archive_transition");
+    const long before = FileSize(path);
+    std::string beforeContent;
+    Expect(ReadFile(path, beforeContent), "task_archive_before_content");
+    Expect(ledger.Compact() == SHUYUAN_OK, "task_archive_compact");
+
+    std::vector<std::string> archives;
+    Expect(ledger.ListArchives(archives) == 1, "task_archive_count");
+    Expect(!archives.empty() && archives[0] == path + ".archive.1", "task_archive_path");
+    Expect(FileSize(archives[0]) == before, "task_archive_size");
+    std::string archive;
+    Expect(ReadFile(archives[0], archive), "task_archive_read");
+    Expect(archive == beforeContent, "task_archive_exact_copy");
+    Expect(FileSize(path) < before, "task_archive_main_shrunk");
+    ledger.CloseWal();
+
+    TaskLedger reopened(path);
+    Expect(reopened.Get("T-A", out) == SHUYUAN_OK && out.state == TaskState::ADMITTED,
+        "task_archive_reopen");
+}
+
+void TestTaskArchiveRotation(const std::string& path)
+{
+    TaskLedger ledger(path);
+    TaskRecord out;
+    Expect(ledger.Create("T-R", "tester", out) == SHUYUAN_OK, "task_archive_rotation_seed");
+    Expect(ledger.Compact() == SHUYUAN_OK, "task_archive_rotation_first");
+
+    Expect(ledger.Transition("T-R", 1, TaskState::ADMITTED, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_archive_rotation_v2");
+    Expect(ledger.Compact() == SHUYUAN_OK, "task_archive_rotation_second");
+
+    std::vector<std::string> archives;
+    Expect(ledger.ListArchives(archives) == 2, "task_archive_rotation_two");
+    std::string secondArchive;
+    Expect(!archives.empty() && ReadFile(archives[0], secondArchive),
+        "task_archive_rotation_read_second");
+
+    Expect(ledger.Transition("T-R", 2, TaskState::PLANNING, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_archive_rotation_v3");
+    Expect(ledger.Compact() == SHUYUAN_OK, "task_archive_rotation_third");
+    Expect(ledger.ListArchives(archives) == 2, "task_archive_rotation_bounded");
+    Expect(!FileExists(path + ".archive.3"), "task_archive_rotation_no_third");
+    std::string oldest;
+    Expect(archives.size() == 2 && ReadFile(archives[1], oldest),
+        "task_archive_rotation_read_oldest");
+    Expect(oldest == secondArchive, "task_archive_rotation_shifted");
+
+    ledger.CloseWal();
+    TaskLedger reopened(path);
+    Expect(reopened.Get("T-R", out) == SHUYUAN_OK && out.state == TaskState::PLANNING,
+        "task_archive_rotation_reopen");
+}
+
+void TestTaskArchiveCopyFault(const std::string& path)
+{
+    TaskLedger ledger(path);
+    TaskRecord out;
+    Expect(ledger.Create("T-A", "tester", out) == SHUYUAN_OK, "task_archive_copy_seed");
+    Expect(ledger.Transition("T-A", 1, TaskState::ADMITTED, TaskEvidence{}, "", out) ==
+        SHUYUAN_OK, "task_archive_copy_transition");
+    const long before = FileSize(path);
+    const int32_t ret = ledger.Compact();
+    Expect(ret == SHUYUAN_ERR_IO, "task_archive_copy_rc", std::to_string(ret));
+    Expect(FileSize(path) == before, "task_archive_copy_old_wal");
+    Expect(!FileExists(path + ".archive.1"), "task_archive_copy_no_archive");
+    Expect(!FileExists(path + ".compact"), "task_archive_copy_no_tmp");
+    ledger.CloseWal();
+
+    TaskLedger reopened(path);
+    Expect(reopened.Get("T-A", out) == SHUYUAN_OK && out.state == TaskState::ADMITTED,
+        "task_archive_copy_reopen");
+}
+
 int Run(const std::string& mode)
 {
     const std::string dir = TempDir();
@@ -302,6 +404,12 @@ int Run(const std::string& mode)
         TestTaskCompactRename(path);
     } else if (mode == "task_parent_fsync") {
         TestTaskParentFsync(path);
+    } else if (mode == "task_archive") {
+        TestTaskArchive(path);
+    } else if (mode == "task_archive_rotation") {
+        TestTaskArchiveRotation(path);
+    } else if (mode == "task_archive_copy") {
+        TestTaskArchiveCopyFault(path);
     } else if (mode == "resource_append_partial") {
         TestResourceAppendPartial(path);
     } else if (mode == "resource_append_fsync") {

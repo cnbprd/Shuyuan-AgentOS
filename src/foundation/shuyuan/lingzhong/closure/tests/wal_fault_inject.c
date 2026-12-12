@@ -59,6 +59,12 @@ static int IsCompactFd(int fd)
     return len >= sizeof(suffix) - 1 && strcmp(path + len - (sizeof(suffix) - 1), suffix) == 0;
 }
 
+static int IsArchiveFd(int fd)
+{
+    char path[PATH_MAX];
+    return FdPath(fd, path, sizeof(path)) != 0 && strstr(path, ".archive.") != NULL;
+}
+
 static int IsParentDirFd(int fd)
 {
     const char* target = FaultPath();
@@ -85,6 +91,10 @@ static int HasMode(const char* needle)
 
 ssize_t write(int fd, const void* buf, size_t count)
 {
+    if (HasMode("archive_copy") && IsArchiveFd(fd)) {
+        errno = EIO;
+        return -1;
+    }
     if (HasMode("append_partial") && IsTargetFd(fd)) {
         const size_t half = count > 1 ? count / 2 : 0;
         if (half > 0) {
