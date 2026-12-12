@@ -55,7 +55,7 @@
 | ID | 不变量 | 强制点 | 当前证据 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | **INV-1** | 授权身份只能来自内核提供的调用方 UID，不能来自调用方自报字段 | `IPCSkeleton::GetCallingUid()`；`CheckTaskOwnership()`；`PreAuthorize` 服务端动词白名单 | guard：uid 2000 非属主读/写/派发全部 `-4`；`allow:rm-rf` 被动词白名单拒绝 | **部分成立**：旧 `PreAuthorize` 仍是字符串 + UID 占位，没有证书/能力令牌 |
-| **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 16 项 PASS：读结果/版本/终态均 `-4`，写/挂接/收口/资源均 `-4`；属主本人读回成功 | **Lingzhong 任务 API 已成立**；Lingtai 元数据读仍公开 |
+| **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 16 项 PASS：读结果/版本/终态均 `-4`，写/挂接/收口/派发均 `-4`；资源方法走同一校验，但未在 guard 单独做负向用例；属主本人读回成功 | **Lingzhong 任务 API 已成立**；资源负向未单测；Lingtai 元数据读仍公开 |
 | **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | 目标：`PolicyEngine` + `ApprovalStore`；当前：`LegacyPreAuthorizeBridge` 把 `task.dispatch` / `task.finish` 映射为 ALLOW | 无审批令牌、无结构化 IPC；`task.dispatch` / `task.finish` 仍由 UID 白名单放行 | **未成立（CR-003）**：这是实现债，不是政策已覆盖 |
 | **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
 | **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
