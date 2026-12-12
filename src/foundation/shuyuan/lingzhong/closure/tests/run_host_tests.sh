@@ -15,3 +15,28 @@ g++ -std=c++17 -Wall -Wextra -Werror \
     -o build/task_closure_test
 
 ./build/task_closure_test
+
+# 故障注入层只用于主机测试，不链接进生产库。
+gcc -std=c11 -Wall -Wextra -Werror -fPIC -shared \
+    tests/wal_fault_inject.c \
+    -o build/libwal_fault.so
+
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -Iinclude \
+    -I../../interfaces/innerkits/include \
+    src/shuyuan_task_closure.cpp \
+    src/shuyuan_resource_ledger.cpp \
+    tests/wal_fault_test.cpp \
+    -o build/wal_fault_test
+
+for mode in \
+    task_append_partial task_append_fsync \
+    task_compact_fsync task_compact_rename task_parent_fsync \
+    resource_append_partial resource_append_fsync \
+    resource_compact_fsync resource_compact_rename resource_parent_fsync
+do
+    echo "[wal-fault] ${mode}"
+    SHUYUAN_FAULT_MODE="${mode}" \
+        LD_PRELOAD="./build/libwal_fault.so" \
+        ./build/wal_fault_test "${mode}"
+done

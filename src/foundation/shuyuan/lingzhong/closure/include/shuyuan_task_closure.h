@@ -126,6 +126,8 @@ public:
     /**
      * 把 WAL 重写为“当前任务记录”快照并原子替换；不保留历史版本。
      * 无 WAL 时为空操作；写临时文件/fsync/rename 失败返回 SHUYUAN_ERR_IO，旧 WAL 不变。
+     * rename 后父目录 fsync 失败也返回 SHUYUAN_ERR_IO，但新快照已替换旧 WAL；
+     * 此时不能假设旧 WAL 仍可读，调用方应重试并重新打开账本。
      * 自动压缩在追加后触发（阈值见实现），此入口供测试与显式维护。
      */
     int32_t Compact();

@@ -165,6 +165,20 @@ int32_t EnsureParentDirs(const std::string& path)
     return SHUYUAN_OK;
 }
 
+bool FsyncParentDir(const std::string& path)
+{
+    const size_t slash = path.find_last_of('/');
+    const std::string dir = slash == std::string::npos ? "." :
+        (slash == 0 ? "/" : path.substr(0, slash));
+    const int dirFd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) {
+        return false;
+    }
+    const bool ok = fsync(dirFd) == 0;
+    close(dirFd);
+    return ok;
+}
+
 bool WriteAll(int fd, const std::string& data)
 {
     size_t written = 0;
@@ -362,7 +376,8 @@ int32_t ResourceLedger::AppendLocked(char op, const std::string& taskId,
     const int64_t endOffset = static_cast<int64_t>(appendOffset) +
         static_cast<int64_t>(line.size());
     if (endOffset >= WAL_COMPACT_THRESHOLD_BYTES) {
-        // 压缩失败不能回滚本次业务写入；旧 WAL 仍完整，下次追加再试。
+        // 压缩失败不能回滚本次业务写入；临时写/fsync/rename 失败时旧 WAL 仍完整，
+        // 但 rename 后的父目录 fsync 失败已经替换旧 WAL，只能保留新快照。
         (void)CompactLocked();
     }
     return SHUYUAN_OK;
@@ -409,6 +424,11 @@ int32_t ResourceLedger::CompactLocked()
     walFd_ = tmpFd;
     if (oldFd >= 0) {
         close(oldFd);
+    }
+    // rename 可见性还需要父目录 fsync 才能跨掉电保持；失败时新快照已在
+    // 正式路径上，不能回退到旧 inode，只能把 IO 错误报给显式调用方。
+    if (!FsyncParentDir(walPath_)) {
+        return SHUYUAN_ERR_IO;
     }
     return SHUYUAN_OK;
 }
