@@ -33,7 +33,8 @@ for mode in \
     task_append_partial task_append_fsync \
     task_compact_fsync task_compact_rename task_parent_fsync \
     resource_append_partial resource_append_fsync \
-    resource_compact_fsync resource_compact_rename resource_parent_fsync
+    resource_compact_fsync resource_compact_rename resource_parent_fsync \
+    resource_releaseall_partial resource_releaseall_fsync
 do
     echo "[wal-fault] ${mode}"
     SHUYUAN_FAULT_MODE="${mode}" \

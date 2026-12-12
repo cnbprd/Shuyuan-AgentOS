@@ -394,7 +394,7 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 
 **必须保留的边界**：
 
-- 资源账本类库已有可选 WAL、服务接线与主机测试；启动时对“终态残留租约”和“任务账本中已不存在的孤儿租约”做一次扫描释放，并已用 QEMU fixture 验到两条 `X` 记录；TTL 线程每约 30 秒做一次周期对账。WAL 部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 已做主机注入；QEMU `system_Z` 验到压缩实际执行并收缩，但父目录 `fsync` 返回值未在 QEMU 单独观测。真实掉电/内核崩溃与 `ReleaseAll` 写失败的真实故障注入仍未做；“服务重启归零”不再是当前事实。
+- 资源账本类库已有可选 WAL、服务接线与主机测试；启动时对“终态残留租约”和“任务账本中已不存在的孤儿租约”做一次扫描释放，并已用 QEMU fixture 验到两条 `X` 记录；TTL 线程每约 30 秒做一次周期对账。WAL 部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 已做主机注入；QEMU `system_Z` 验到压缩实际执行并收缩，但父目录 `fsync` 返回值未在 QEMU 单独观测。真实掉电/内核崩溃仍未做；资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败已做主机注入；“服务重启归零”不再是当前事实。
 - QEMU 镜像仍是“复制既有 `system_P/S` 镜像 + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物；完整构建仍被 `faultloggerd` 的 Rust `rustc_demangle` 版本不兼容挡住。
 - typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工执行回执、和鸣结果校验。
 - 3A6000 真机未运行；LoongArch64 结论只覆盖编译链接。

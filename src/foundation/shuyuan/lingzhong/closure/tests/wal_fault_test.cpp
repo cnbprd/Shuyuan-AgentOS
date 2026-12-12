@@ -249,6 +249,42 @@ void TestResourceParentFsync(const std::string& path)
         "resource_parent_fsync_after_reopen");
 }
 
+void TestResourceReleaseAllPersistFailure(const std::string& path, const std::string& fault,
+    const std::string& prefix)
+{
+    ResourceLedger ledger(path);
+    ResourceLease out;
+    Expect(ledger.Acquire("T-REL", "gpu-mem", 3, out) == SHUYUAN_OK, prefix + "_seed_gpu");
+    Expect(ledger.Acquire("T-REL", "cpu-core", 2, out) == SHUYUAN_OK, prefix + "_seed_cpu");
+    Expect(ledger.OutstandingUnits("T-REL") == 5, prefix + "_before");
+
+    SetFault(fault, path);
+    std::string receipt;
+    const int64_t ret = ledger.ReleaseAll("T-REL", receipt);
+    Expect(ret == SHUYUAN_ERR_IO, prefix + "_rc", std::to_string(ret));
+    Expect(receipt.empty(), prefix + "_receipt_empty");
+    Expect(ledger.OutstandingUnits("T-REL") == 5, prefix + "_memory_rollback");
+    ledger.CloseWal();
+
+    ResourceLedger reopened(path);
+    ResourceLease loaded;
+    Expect(reopened.OutstandingUnits("T-REL") == 5, prefix + "_reopen_outstanding");
+    Expect(reopened.Get("T-REL", "gpu-mem", loaded) && loaded.units == 3,
+        prefix + "_reopen_gpu");
+    Expect(reopened.Get("T-REL", "cpu-core", loaded) && loaded.units == 2,
+        prefix + "_reopen_cpu");
+}
+
+void TestResourceReleaseAllPartial(const std::string& path)
+{
+    TestResourceReleaseAllPersistFailure(path, "append_partial", "resource_releaseall_partial");
+}
+
+void TestResourceReleaseAllFsync(const std::string& path)
+{
+    TestResourceReleaseAllPersistFailure(path, "append_fsync", "resource_releaseall_fsync");
+}
+
 int Run(const std::string& mode)
 {
     const std::string dir = TempDir();
@@ -276,6 +312,10 @@ int Run(const std::string& mode)
         TestResourceCompactRename(path);
     } else if (mode == "resource_parent_fsync") {
         TestResourceParentFsync(path);
+    } else if (mode == "resource_releaseall_partial") {
+        TestResourceReleaseAllPartial(path);
+    } else if (mode == "resource_releaseall_fsync") {
+        TestResourceReleaseAllFsync(path);
     } else {
         std::printf("[wal-fault-test] unknown mode: %s\n", mode.c_str());
         Cleanup(dir);

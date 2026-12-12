@@ -53,7 +53,7 @@
 - 回执格式：单资源 `released:<taskId>:<resourceId>:<units>@<epoch>`；全量 `released-all:<taskId>:<total>@<epoch>`。
 - 令终服务通过 IPC 9/10/11 暴露 `AcquireResource/ReleaseResource/GetResourceUnits`；任务进入终态、TTL 过期或 `UNKNOWN` 对账超时时自动 `ReleaseAll`，终态后的新租约请求被拒绝。
 - 资源账本默认由令终服务尝试 `/data/shuyuan/resource.wal` 等路径；打开失败则降级为内存账本。类库支持 `Acquire/Release/ReleaseAll` 的 WAL 重放、`Reset` 截断、崩溃半行截断和损坏完整记录拒绝。
-- 已完成 QEMU 单探针跨重启：首次借 7 单位 `gpu-mem`，服务重启后从 `resource.wal` 重放，typed 客户端读回 7 并显式释放；启动对账已用 QEMU fixture 验证任务终态残留与任务账本中已不存在的孤儿租约都会写出 `X`；周期对账代码已接，未单独注入验证；已完成 WAL syscall 级故障注入（部分写、追加 `fsync`、压缩 `fsync`、`rename`、父目录 `fsync`），但真实掉电/内核崩溃、`ReleaseAll` 写失败的真实故障注入仍未做。因此当前只能说“干净重启、单探针跨重启、启动/周期对账与 WAL 路径级故障可恢复”，不能说“任意掉电场景已闭环”。
+- 已完成 QEMU 单探针跨重启：首次借 7 单位 `gpu-mem`，服务重启后从 `resource.wal` 重放，typed 客户端读回 7 并显式释放；启动对账已用 QEMU fixture 验证任务终态残留与任务账本中已不存在的孤儿租约都会写出 `X`；周期对账代码已接，未单独注入验证；已完成 WAL syscall 级故障注入（部分写、追加 `fsync`、压缩 `fsync`、`rename`、父目录 `fsync`）与资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败注入，但真实掉电/内核崩溃仍未做。因此当前只能说“干净重启、单探针跨重启、启动/周期对账与 WAL 路径级故障可恢复”，不能说“任意掉电场景已闭环”。
 
 ## 构建与测试
 
@@ -64,7 +64,7 @@ cd src/foundation/shuyuan/lingzhong/closure
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**182/182 PASS**，外加 10 个 WAL 故障注入模式、50 项检查全 PASS；编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**182/182 PASS**，外加 12 个 WAL 故障注入模式、68 项检查全 PASS；编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
 覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放/快照压缩/重开/空账本、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本；WAL 故障注入覆盖任务/资源的追加部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync`。
 
@@ -105,8 +105,8 @@ ninja -w dupbuild=warn -C out/qemu-loongarch64-linux \
 
 ## 还没做的
 
-- **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）+ WAL 路径级故障注入”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 启动压缩把 4,480,000 B 重写为空账本，typed 写入 7 条后 701 B；已完成追加部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 的主机注入和 QEMU 压缩回归；仍未做真实掉电/内核崩溃、`ReleaseAll` 写失败的真实故障注入、真实文件句柄/显存回收。
-- **任务 WAL 已到“4 MiB 快照压缩 + 路径级故障注入”**：`system_W` 把 45,365 条历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；`system_Z`/`userdata_W2` 把 4,616,124 B 收敛到 5,329 B、36 条，`T-BIG` 仍为 version=45365；但仍无历史归档/轮转、真实掉电/内核崩溃和 `ReleaseAll` 写失败故障注入。
+- **资源账本已到“类库 WAL + 4 MiB 快照压缩 + 服务接线 + 单探针跨重启 + 启动对账（周期兜底）+ WAL 路径级故障注入”**：已有借还登记、超量冲突、回执、终态自动清退和可选 WAL；已完成 QEMU 单探针跨重启重放与释放，并用 fixture 验证终态残留/孤儿租约在启动对账时写出 `X`，`system_V` 启动压缩把 4,480,000 B 重写为空账本，typed 写入 7 条后 701 B；已完成追加部分写、追加/压缩 `fsync`、`rename`、父目录 `fsync` 与资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败注入，以及 QEMU 压缩回归；仍未做真实掉电/内核崩溃、真实文件句柄/显存回收。
+- **任务 WAL 已到“4 MiB 快照压缩 + 路径级故障注入”**：`system_W` 把 45,365 条历史记录、4,480,029 B 收敛到 36 条、5,326 B，`T-BIG` 仍可读回；`system_Z`/`userdata_W2` 把 4,616,124 B 收敛到 5,329 B、36 条，`T-BIG` 仍为 version=45365；但仍无历史归档/轮转、真实掉电/内核崩溃；资源 `ReleaseAll` 的 `X` 追加/`fsync` 失败已由主机注入覆盖。
 - **没有通政消息总线**：没有 ACK/重试/毒消息隔离；`ListDeadLetters` 只是状态查询，不是可重放队列。
 - **没有审计落盘/WORM**：任务 WAL 不是审计链，审批记录也未持久化。
 - **没有完整 typed 业务编排**：typed 客户端覆盖 `Attach -> PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`、TTL、UNKNOWN 对账和 WAL 探针，但没有接知止审批、百工执行回执、和鸣结果校验。
