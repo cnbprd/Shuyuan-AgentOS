@@ -90,6 +90,7 @@ bash tests/run_host_tests.sh
 
 ## 还没做的
 
+- **执行路径没接线（CR-005）**：`lingtai` / `lingzhong` / `heming` 目前都不调用 `PreAuthorize*`，`task.*` 的审批只在“调用方主动来问”时生效；派发/收口在执行前并不强制审批。guard 里 uid 2000 的 `own_dispatch_ret=0` 就是证据：和鸣 `DispatchPlan` 没先问敬止。
 - **没有结构化 IPC**：9905 对外仍是 `subject + action` 字符串，客户端拿不到完整 `PolicyDecision`；审批 IPC 只回传 `approvalId` + 效果摘要，不回传整份裁决。
 - **没有真实执行出口**：没有 broker/LSM/seccomp，拦不住 shell/浏览器绕过。
 - **审批存储是内存**：重启即丢，真实版本要持久化 + 防重放；设备侧只验证了负向（非特权申请/审批/消费），正向链路只在主机测试跑通。

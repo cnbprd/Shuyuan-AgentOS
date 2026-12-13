@@ -7,7 +7,7 @@
 
 > **结论先行：当前不是“系统级不可绕过”，而是“系统内 SA IPC 的属主/边界校验 + 可测的 fail-closed”。**
 >
-> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 已 fail-closed 到 PENDING，审批 IPC（申请/确认/消费）已在代码中打通，但审批 UI、审批存储持久化与设备侧正向链路尚未落地。任何“已经安全”“不可绕过”“多租户隔离”“审批已上线”的表述，都超出本文件授权范围。
+> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 已 fail-closed 到 PENDING，审批 IPC（申请/确认/消费）已在代码中打通，但**执行路径尚未调用该审批（CR-005）**，审批 UI、审批存储持久化与设备侧正向链路也未落地。任何“已经安全”“不可绕过”“多租户隔离”“审批已上线并强制执行”的表述，都超出本文件授权范围。
 
 ---
 
@@ -56,7 +56,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **INV-1** | 授权身份只能来自内核提供的调用方 UID，不能来自调用方自报字段 | `IPCSkeleton::GetCallingUid()`；`CheckTaskOwnership()`；`PreAuthorize` 服务端动词白名单 | guard：uid 2000 非属主读/写/派发全部 `-4`；`allow:rm-rf` 被动词白名单拒绝 | **部分成立**：旧 `PreAuthorize` 仍是字符串 + UID 占位，没有证书/能力令牌 |
 | **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 25 项（授权类 22 项 + 审批负向 3 项）PASS：读结果/版本/终态、资源借入/查询/释放均 `-4`；写/挂接/收口/派发均 `-4`；属主本人派发成功 | **Lingzhong 任务读写与资源借入/查询/释放的属主负向已成立**；Lingtai 元数据读仍公开 |
-| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | `PolicyEngine`：`task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 的 `RequestApproval` / `Approve` / `PreAuthorizeWithApproval` 负责签发、确认、消费；服务层审批人固定 root | 知止安全核心 56/56：`approval_request_pending`、`approval_unconfirmed_pending`、`approval_confirm_ok`、`approval_subject_mismatch_denied`、`approval_consume_allow`、`approval_replay_denied`、`approval_queue_bounded`；guard 25 项：非特权身份申请不签发、审批 `-4`、消费不执行 | **部分成立（CR-003 接上审批 IPC）**：令牌签发/确认/一次性消费已在代码与主机测试中闭环；仍无审批 UI、审批存储仅内存、无设备侧正向链路证据；`task.*` 在无令牌时保持 PENDING |
+| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | `PolicyEngine`：`task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 的 `RequestApproval` / `Approve` / `PreAuthorizeWithApproval` 负责签发、确认、消费；服务层审批人固定 root | 知止安全核心 56/56：`approval_request_pending`、`approval_unconfirmed_pending`、`approval_confirm_ok`、`approval_subject_mismatch_denied`、`approval_consume_allow`、`approval_replay_denied`、`approval_queue_bounded`；guard 25 项：非特权身份申请不签发、审批 `-4`、消费不执行 | **部分成立（CR-003 接上审批 IPC，但执行路径未接线 CR-005）**：令牌签发/确认/一次性消费在代码与主机测试中闭环；`lingtai`/`lingzhong`/`heming` 尚未调用，执行前不强制；仍无审批 UI、审批存储仅内存、无设备侧正向链路证据 |
 | **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
 | **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
 | **INV-6** | 外部暴露面不得裸奔；LAN/多租户必须经认证网关与租户隔离 | 当前仅 SAMGR 系统内访问；无网络监听；无 access token | 代码中无 LAN 服务；`GetTaskOwner` 等仅系统内 | **当前 system-local 成立**；LAN 目标未实现 |
@@ -125,6 +125,7 @@
 | CR-002 | `INPUT-BOUND` | **已关闭（代码）** | `steps` 上限 64 KiB，超限 `-3`；guard `oversized_steps_rejected=ok`；仍不持久化步骤内容，接口注释已改为“兼容字段” |
 | CR-003 | `AUTHZ-PRIV` / `task.*` | **部分关闭（策略层 + 审批 IPC）** | `task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；新增 `REQUEST_APPROVAL` / `APPROVE` / `PRE_AUTHORIZE_WITH_APPROVAL` 三个 IPC，令牌绑定精确效果、一次性、5 分钟 TTL、待审批表上限 64；审批人固定 root（1000 只能申请，不能自批）。host 56/56；guard 25 项：uid 2000 申请不签发、审批 `-4`、消费不执行。仍无审批 UI、审批存储仅内存、设备侧无正向审批链路证据 |
 | CR-004 | `RACE-LOCK` | **已验证（QEMU）** | guard 4 轮双线程 `FinishTask`/`AcquireResource` 并发：终态均 `done`，资源借入返回 `0` 或 `-7`，余额均 0；未做真机长时间压力 |
+| CR-005 | `AUTHZ-WIRE` | **未关闭** | `task.*` 审批裁决目前只在 `jingzhi` 的 IPC 上可查；`lingtai` / `lingzhong` / `heming` 服务代码没有调用 `PreAuthorize*`，所以派发/收口执行前并不强制审批。guard 里 uid 2000 的 `own_dispatch_ret=0` 就是证据：和鸣 `DispatchPlan` 没先问敬止。不得写成“审批已在执行路径生效” |
 | SEC-005 | `AUTHZ-READ` | **未关闭** | `LingtaiService::GetTaskOwner` / `GetTaskStatus` 公开；按系统内元数据接受，未做属主校验 |
 | SEC-006 | `AUDIT-DURABLE` | **未关闭** | 审计在内存；无 WORM/外部锚定；重启丢失 |
 | SEC-007 | `EXPOSURE-LAN` | **未实现** | 无 access token、无网关、无租户隔离；LAN 池未上线 |
@@ -214,10 +215,11 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 
 1. 审计落盘/WORM/外部锚定是否作为 P0 阻塞项；
 2. `/data/local/tmp` WAL 回退是否保留；
-3. `task.*` 已 fail-closed 到 `NEEDS_APPROVAL`，签发/确认/一次性消费 IPC 已在代码中闭环；审批 UI、审批人身份策略（是否只 root、是否引入独立 approver UID）、审批存储持久化仍待定；
+3. `task.*` 已 fail-closed 到 `NEEDS_APPROVAL`，签发/确认/一次性消费 IPC 已在代码中闭环；但执行路径尚未调用（CR-005）。审批 UI、审批人身份策略（是否只 root、是否引入独立 approver UID）、审批存储持久化、以及“谁在派发前强制查询敬止”仍待定；
 4. CR-004 的 QEMU 4 轮并发是否足够，是否补真机/多轮压力；
-5. LAN 池的网关、租户标识、WAL 目录隔离方案；
-6. 3A6000 真机 SELinux enforcing 与性能预算。
+5. CR-005 的接线方案：由和鸣 `DispatchPlan` / 令终 `FinishTask` 在动作前调用 `PreAuthorizeWithApproval`，还是由灵台在状态转移时统一拦截；接线前不要把 `task.*` 的 PENDING 当作已强制执行；
+6. LAN 池的网关、租户标识、WAL 目录隔离方案；
+7. 3A6000 真机 SELinux enforcing 与性能预算。
 
 ---
 
