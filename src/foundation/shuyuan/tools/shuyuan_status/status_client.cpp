@@ -38,6 +38,9 @@
 int RunShuyuanGuardChecks(int argc, char **argv);
 // 定义在 approval_probe.cpp：root 审批 CLI（`--approval-probe` / `--approve <id>`）。
 int RunShuyuanApprovalCli(int argc, char **argv);
+// 定义在 cross_owner_probe.cpp：CR-005 跨属主探针
+// （`--create-root-task` / `--cross-owner-probe`）。
+int RunShuyuanCrossOwnerCli(int argc, char **argv);
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -155,6 +158,10 @@ int main(int argc, char **argv)
     if (argc > 1 && (std::strcmp(argv[1], "--approval-probe") == 0 ||
         std::strcmp(argv[1], "--approve") == 0)) {
         return RunShuyuanApprovalCli(argc - 1, argv + 1);
+    }
+    if (argc > 1 && (std::strcmp(argv[1], "--create-root-task") == 0 ||
+        std::strcmp(argv[1], "--cross-owner-probe") == 0)) {
+        return RunShuyuanCrossOwnerCli(argc - 1, argv + 1);
     }
     const int timeoutSec = ReadTimeout();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);

@@ -314,6 +314,20 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
     if (taskId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    // CR-005 执行层收窄：特权身份替别人收口，属于越权动作；审批通道未接前 fail-closed。
+    // CheckTaskOwnership 对特权 UID 直接返回 OK，所以这里必须先单独查一次属主。
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    if (IsPrivilegedUid(callerUid)) {
+        int32_t ownerUid = -1;
+        const int32_t ownerRet = QueryTaskOwner(taskId, ownerUid);
+        if (ownerRet != SHUYUAN_OK || callerUid != ownerUid) {
+            HiLog::Error(LABEL,
+                "FinishTask denied: task=%{public}s caller=%{public}d owner=%{public}d ownerRet=%{public}d "
+                "privileged cross-owner finish requires approval (CR-005).",
+                taskId.c_str(), callerUid, ownerUid, ownerRet);
+            return SHUYUAN_ERR_PERMISSION_DENIED;
+        }
+    }
     int32_t check = CheckTaskOwnership(taskId, "FinishTask");
     if (check != SHUYUAN_OK) {
         return check;

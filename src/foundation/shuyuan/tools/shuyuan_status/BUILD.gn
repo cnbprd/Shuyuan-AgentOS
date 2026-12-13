@@ -8,6 +8,7 @@ ohos_executable("shuyuan_status") {
         "status_client.cpp",
         "guard_test.cpp",
         "approval_probe.cpp",
+        "cross_owner_probe.cpp",
     ]
 
     include_dirs = [

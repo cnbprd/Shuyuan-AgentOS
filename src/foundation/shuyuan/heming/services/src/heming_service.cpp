@@ -83,7 +83,7 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     // 第一版 planId 就是灵台任务 ID。先查任务是否存在、属于谁，再决定是否放行；
-    // 特权身份可以代编排层下发，但同样不能对不存在的任务凭空建协作实例。
+    // 特权身份可以代编排层下发，但那是越权动作，必须先拿审批凭证（当前 fail-closed）。
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
     int32_t ownerUid = -1;
     const int32_t ownerRet = QueryTaskOwner(planId, ownerUid);
@@ -94,6 +94,15 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
     }
     if (!IsPrivilegedUid(callerUid) && callerUid != ownerUid) {
         HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s caller=%{public}d owner=%{public}d.",
+            planId.c_str(), callerUid, ownerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    // CR-005 执行层收窄：特权身份代别人派发，是“越权动作”，不能像属主本人那样直接放行。
+    // 审批通道（DispatchPlanWithApproval）还没接，这里先 fail-closed，宁可拒绝也不静默放行。
+    if (IsPrivilegedUid(callerUid) && callerUid != ownerUid) {
+        HiLog::Error(LABEL,
+            "DispatchPlan denied: plan=%{public}s caller=%{public}d owner=%{public}d "
+            "privileged cross-owner dispatch requires approval (CR-005).",
             planId.c_str(), callerUid, ownerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
