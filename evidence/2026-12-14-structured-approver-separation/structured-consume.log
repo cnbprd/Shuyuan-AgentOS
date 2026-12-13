@@ -1,0 +1,8 @@
+[shuyuan-cross-owner] uid=1000 mode=structured-approver-consume
+[shuyuan-structured] system consume task=T-1797183365155810-156-7 ret=0 verdict=0 reason=approval consumed, approver uid=0
+[shuyuan-cross-owner] structured_cross_uid_approval_allow=ok
+[shuyuan-cross-owner] structured_cross_uid_read_ok=ok
+[shuyuan-structured] read bytes=34 digest=sha256:26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7
+[shuyuan-structured] replay ret=0 verdict=1 reason=unknown approval id
+[shuyuan-cross-owner] structured_cross_uid_replay_denied=ok
+[shuyuan-structured] result=PASS

@@ -18,8 +18,9 @@
  *
  * `--probe` 是镜像内自检：root 建任务、派发、审批、执行、收口，并跑四组
  * 负向（无审批、重放、错配、shell.exec 伪装 file.read）。它证明的是治理链
- * 与执行器闭环；跨 UID 的审批人分离由既有 CR-010 探针覆盖，不能把本探针
- * 的 root 自批写成“多用户审批已完成”。
+ * 与执行器闭环；本探针的 root 自批不能写成“多用户审批已完成”。`file.read`
+ * 的跨 UID 审批人分离由 `shuyuan_status --structured-approver-*` 覆盖；
+ * CR-010 覆盖的是 dispatch/finish/attach/deadline/transition，不是本能力。
  */
 
 #include "i_lingtai_service.h"

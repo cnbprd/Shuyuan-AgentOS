@@ -14,6 +14,7 @@ ohos_executable("shuyuan_status") {
     include_dirs = [
         "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
         "//foundation/shuyuan/jingzhi/interfaces/innerkits/include",
+        "//foundation/shuyuan/jingzhi/security/include",
         "//foundation/shuyuan/jianguan/interfaces/innerkits/include",
         "//foundation/shuyuan/heming/interfaces/innerkits/include",
         "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
@@ -25,6 +26,7 @@ ohos_executable("shuyuan_status") {
     deps = [
         "//foundation/shuyuan/lingtai:lingtai_interfaces",
         "//foundation/shuyuan/jingzhi:jingzhi_interfaces",
+        "//foundation/shuyuan/jingzhi:jingzhi_security_core",
         "//foundation/shuyuan/jianguan:jianguan_interfaces",
         "//foundation/shuyuan/heming:heming_interfaces",
         "//foundation/shuyuan/lingzhong:lingzhong_interfaces",

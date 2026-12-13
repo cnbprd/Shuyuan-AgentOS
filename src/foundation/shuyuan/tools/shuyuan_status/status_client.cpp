@@ -164,7 +164,10 @@ int main(int argc, char **argv)
         std::strcmp(argv[1], "--request-cross-owner-approvals") == 0 ||
         std::strcmp(argv[1], "--approve-cross-owner") == 0 ||
         std::strcmp(argv[1], "--consume-cross-owner-approvals") == 0 ||
-        std::strcmp(argv[1], "--ttl-expiry-probe") == 0)) {
+        std::strcmp(argv[1], "--ttl-expiry-probe") == 0 ||
+        std::strcmp(argv[1], "--structured-approver-request") == 0 ||
+        std::strcmp(argv[1], "--structured-approver-approve") == 0 ||
+        std::strcmp(argv[1], "--structured-approver-consume") == 0)) {
         return RunShuyuanCrossOwnerCli(argc - 1, argv + 1);
     }
     const int timeoutSec = ReadTimeout();

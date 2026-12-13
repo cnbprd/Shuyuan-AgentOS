@@ -3,20 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 /**
- * CR-005 执行层收窄的跨 UID 探针（`shuyuan_status --create-root-task` / `--cross-owner-probe`）。
+ * 跨 UID 探针集合（`shuyuan_status` 的 `--create-root-task` / `--cross-owner-probe`
+ * / V2 审批三段式 / `--structured-approver-request|approve|consume`）。
  *
  * 背景：`IsPrivilegedUid` 让 root/system 直接跳过属主校验，等于“特权身份可代任何人
  * 派发/收口且不留审批”。2026-12-13 在和鸣 `DispatchPlan` 与令终 `FinishTask` 上
- * 先 fail-closed：特权身份跨属主一律返回 `SHUYUAN_ERR_PERMISSION_DENIED`。
+ * 先 fail-closed：特权身份跨属主一律返回 `SHUYUAN_ERR_PERMISSION_DENIED`；
+ * CR-005 V2 / CR-010 再补“持凭证才可跨属主”的放行通道。
  *
- * 验证方式（两个 UID 分别跑）：
- *   1. root 跑 `--create-root-task`：建任务 T1（留给 system 越权）与 T2（自己收口），
- *      把 T1 写到 `/data/local/tmp/shuyuan_root_task.txt`，并断言 T2 收口成功；
- *   2. system 跑 `--cross-owner-probe`：读 T1，调和鸣 `DispatchPlan`、令终 `FinishTask`，
- *      两者都必须返回 `-4`。
+ * 验证方式（不同 UID 分别跑）：
+ *   1. root 跑 `--create-root-task`：建任务 T1/T3/T4，留给 system 越权与持凭证；
+ *   2. system 跑 `--cross-owner-probe`：对 root 任务派发/收口/结构化授权均须 `-4`；
+ *   3. V2 三段式：system 申请 → root 审批 → system 持凭证消费；
+ *   4. structured approver：system 建自己的任务、申请私有 file.read → root 独立批准
+ *      → root 不能替 system 消费 → system 消费并读取，重放必须 DENY。
  *
- * 边界：这只证明“特权跨属主被拒”。审批凭证（DispatchPlanWithApproval /
- * FinishTaskWithApproval）尚未实现，所以放行通道仍不存在；CR-005 未关闭。
+ * 边界：这些探针证明执行层与单级审批人分离；审批人仍只有 root 一个 UID，
+ * 多级审批、双人规则、审批 UI/持久化未实现。
  */
 
 #include "i_lingtai_service.h"
@@ -32,6 +35,10 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "shuyuan_common.h"
+#include "shuyuan_security.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #include <chrono>
 #include <cstdarg>
@@ -54,6 +61,12 @@ constexpr const char *ROOT_TASK_FILE = "/data/local/tmp/shuyuan_root_task.txt";
 // /data 根属主是 system(1000)：申请单由 system 写、root 读；放行标记反过来。
 constexpr const char *APPROVAL_IDS_FILE = "/data/shuyuan_approval_ids.txt";
 constexpr const char *APPROVAL_OK_FILE = "/data/shuyuan_approval_ok.txt";
+// system 申请 / root 审批 / system 消费的跨 UID 结构化授权申请单。
+// 放在 /data 根：system 可写，root 可读，不使用 system 无权写的 /data/local/tmp。
+constexpr const char *STRUCTURED_APPROVAL_FILE = "/data/shuyuan_structured_approval.txt";
+constexpr const char *STRUCTURED_APPROVAL_OK_FILE = "/data/shuyuan_structured_approval_ok.txt";
+constexpr const char *STRUCTURED_PRIVATE_PATH = "/data/shuyuan/baigong/private.txt";
+constexpr size_t kStructuredMaxReadBytes = 64 * 1024;
 constexpr int kProbeConnectSeconds = 60;
 
 FILE *g_crossLog = nullptr;
@@ -280,6 +293,44 @@ bool WaitLines(const char *path, size_t haveLines, int seconds, std::vector<std:
     }
     out = ReadLines(path);
     return out.size() >= haveLines;
+}
+
+std::string StructuredArgsDigest(const std::string& path, int32_t label)
+{
+    return "sha256:" + Security::Sha256Hex(
+        "path=" + path + "|mode=read|label=" + std::to_string(label));
+}
+
+bool ReadStructuredFile(const std::string& path, std::string& content, std::string& digest)
+{
+    content.clear();
+    digest.clear();
+    if (path.rfind("/data/shuyuan/baigong/", 0) != 0 || path.find("..") != std::string::npos) {
+        return false;
+    }
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        static_cast<size_t>(st.st_size) > kStructuredMaxReadBytes) {
+        close(fd);
+        return false;
+    }
+    content.resize(static_cast<size_t>(st.st_size));
+    size_t done = 0;
+    while (done < content.size()) {
+        ssize_t n = read(fd, content.data() + done, content.size() - done);
+        if (n <= 0) {
+            close(fd);
+            return false;
+        }
+        done += static_cast<size_t>(n);
+    }
+    close(fd);
+    digest = "sha256:" + Security::Sha256Hex(content);
+    return true;
 }
 
 /**
@@ -540,6 +591,167 @@ int RunTtlExpiryProbe()
     return g_crossFailed == 0 ? 0 : 102;
 }
 
+/**
+ * system：为“跨 UID 审批人分离”建一个自己所属的任务，申请私有 file.read
+ * 凭证，并立即尝试自批（必须被拒），把申请单写到 /data 等 root 审批。
+ *
+ * 这里不能复用百工自检：百工是 root 单进程，root 建任务、root 自批，只能证明
+ * 单进程闭环，不能证明审批人与申请人分离。
+ */
+int RunStructuredApproverRequest()
+{
+    auto lingtai = WaitSa<ILingtaiService>(LINGTAI_SA_ID, "lingtai");
+    auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    if (lingtai == nullptr || jingzhi == nullptr) {
+        return 103;
+    }
+    std::string taskId;
+    if (lingtai->SubmitIntent("structured cross-uid approval", "structured-approver",
+        taskId) != SHUYUAN_OK || taskId.empty()) {
+        CrossLog("[shuyuan-structured] create task failed");
+        return 104;
+    }
+    const int32_t uid = static_cast<int32_t>(getuid());
+    const std::string subject = "uid:" + std::to_string(uid);
+    const std::string argsDigest = StructuredArgsDigest(STRUCTURED_PRIVATE_PATH, 2);
+    int32_t verdict = VERDICT_DENY;
+    std::string issued;
+    std::string effect;
+    std::string reason;
+    const int32_t ret = jingzhi->AuthorizeToolCall(subject, taskId, "file.read",
+        STRUCTURED_PRIVATE_PATH, argsDigest, 2, "", verdict, issued, effect, reason);
+    CrossLog("[shuyuan-structured] request task=%s ret=%d verdict=%d id=%s reason=%s",
+        taskId.c_str(), ret, verdict, issued.c_str(), reason.c_str());
+    CrossCheck("structured_request_pending", ret == SHUYUAN_OK &&
+        verdict == VERDICT_PENDING && !issued.empty(), 105);
+
+    // system 只能申请，不能自己批准；审批人必须是独立 root 进程。
+    const int32_t selfApprove = jingzhi->Approve(issued, reason);
+    CrossLog("[shuyuan-structured] system self-approve id=%s ret=%d reason=%s",
+        issued.c_str(), selfApprove, reason.c_str());
+    CrossCheck("structured_system_self_approve_denied",
+        selfApprove == SHUYUAN_ERR_PERMISSION_DENIED, 106);
+
+    std::FILE *file = std::fopen(STRUCTURED_APPROVAL_FILE, "w");
+    if (file == nullptr) {
+        CrossLog("[shuyuan-structured] cannot write %s", STRUCTURED_APPROVAL_FILE);
+        return 107;
+    }
+    std::fprintf(file, "%s\n%s\n%s\n%s\n", taskId.c_str(), issued.c_str(),
+        argsDigest.c_str(), STRUCTURED_PRIVATE_PATH);
+    std::fclose(file);
+    CrossLog("[shuyuan-structured] request written task=%s id=%s", taskId.c_str(),
+        issued.c_str());
+    CrossLog("[shuyuan-structured] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
+    return g_crossFailed == 0 ? 0 : 107;
+}
+
+/**
+ * root：批准 system 的申请单，然后故意用自己的 UID 消费 system 的凭证；
+ * 任务属主是 system，root 即使持有已批准凭证也必须被 owner mismatch 拒绝。
+ * 最后写放行标记，让 system 自己消费。
+ */
+int RunStructuredApproverApprove()
+{
+    std::vector<std::string> lines;
+    if (!WaitLines(STRUCTURED_APPROVAL_FILE, 4, 40, lines)) {
+        CrossLog("[shuyuan-structured] request file %s not ready", STRUCTURED_APPROVAL_FILE);
+        return 108;
+    }
+    auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    if (jingzhi == nullptr) {
+        return 108;
+    }
+    const std::string taskId = lines[0];
+    const std::string approvalId = lines[1];
+    const std::string argsDigest = lines[2];
+    const std::string path = lines[3];
+    std::string reason;
+    const int32_t approveRet = jingzhi->Approve(approvalId, reason);
+    CrossLog("[shuyuan-structured] root approve id=%s ret=%d reason=%s", approvalId.c_str(),
+        approveRet, reason.c_str());
+    CrossCheck("structured_root_approve_ok", approveRet == SHUYUAN_OK, 109);
+
+    int32_t rootVerdict = VERDICT_ALLOW;
+    std::string issued;
+    std::string effect;
+    const int32_t rootRet = jingzhi->AuthorizeToolCall("uid:0", taskId, "file.read", path,
+        argsDigest, 2, approvalId, rootVerdict, issued, effect, reason);
+    CrossLog("[shuyuan-structured] root consume other-owner task=%s ret=%d verdict=%d reason=%s",
+        taskId.c_str(), rootRet, rootVerdict, reason.c_str());
+    CrossCheck("structured_root_cannot_consume_other_task",
+        rootRet == SHUYUAN_OK && rootVerdict == VERDICT_DENY && issued.empty(), 110);
+
+    std::FILE *file = std::fopen(STRUCTURED_APPROVAL_OK_FILE, "w");
+    if (file == nullptr) {
+        CrossLog("[shuyuan-structured] cannot write %s", STRUCTURED_APPROVAL_OK_FILE);
+        return 111;
+    }
+    std::fprintf(file, "ok\n");
+    std::fclose(file);
+    CrossLog("[shuyuan-structured] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
+    return g_crossFailed == 0 ? 0 : 111;
+}
+
+/**
+ * system：等 root 批准后消费凭证，读 private.txt，校验内容摘要，再重放一次。
+ * 这是 A 的 file.read 路径上第一次真正跨 UID 的“system 申请 → root 批准 →
+ * system 消费”，而不是 root 单进程自批。
+ */
+int RunStructuredApproverConsume()
+{
+    std::vector<std::string> lines;
+    if (!WaitLines(STRUCTURED_APPROVAL_FILE, 4, 60, lines)) {
+        CrossLog("[shuyuan-structured] request file missing");
+        return 112;
+    }
+    std::vector<std::string> okLines;
+    if (!WaitLines(STRUCTURED_APPROVAL_OK_FILE, 1, 60, okLines)) {
+        CrossLog("[shuyuan-structured] root approval marker missing");
+        return 112;
+    }
+    auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    if (jingzhi == nullptr) {
+        return 112;
+    }
+    const std::string taskId = lines[0];
+    const std::string approvalId = lines[1];
+    const std::string argsDigest = lines[2];
+    const std::string path = lines[3];
+    const std::string subject = "uid:" + std::to_string(static_cast<int>(getuid()));
+    int32_t verdict = VERDICT_DENY;
+    std::string issued;
+    std::string effect;
+    std::string reason;
+    const int32_t ret = jingzhi->AuthorizeToolCall(subject, taskId, "file.read", path,
+        argsDigest, 2, approvalId, verdict, issued, effect, reason);
+    CrossLog("[shuyuan-structured] system consume task=%s ret=%d verdict=%d reason=%s",
+        taskId.c_str(), ret, verdict, reason.c_str());
+    CrossCheck("structured_cross_uid_approval_allow",
+        ret == SHUYUAN_OK && verdict == VERDICT_ALLOW && issued.empty(), 113);
+
+    std::string content;
+    std::string actualDigest;
+    CrossCheck("structured_cross_uid_read_ok",
+        ReadStructuredFile(path, content, actualDigest) && !content.empty() &&
+        actualDigest.rfind("sha256:", 0) == 0 && actualDigest.size() == 71, 114);
+    CrossLog("[shuyuan-structured] read bytes=%zu digest=%s", content.size(),
+        actualDigest.c_str());
+
+    int32_t replay = VERDICT_ALLOW;
+    std::string replayIssued;
+    std::string replayEffect;
+    const int32_t replayRet = jingzhi->AuthorizeToolCall(subject, taskId, "file.read", path,
+        argsDigest, 2, approvalId, replay, replayIssued, replayEffect, reason);
+    CrossLog("[shuyuan-structured] replay ret=%d verdict=%d reason=%s", replayRet, replay,
+        reason.c_str());
+    CrossCheck("structured_cross_uid_replay_denied",
+        replayRet == SHUYUAN_OK && replay == VERDICT_DENY, 115);
+
+    CrossLog("[shuyuan-structured] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
+    return g_crossFailed == 0 ? 0 : 115;
+}
+
 } // namespace
 
 /**
@@ -548,6 +760,8 @@ int RunTtlExpiryProbe()
  * `--request-cross-owner-approvals` / `--approve-cross-owner` / `--consume-cross-owner-approvals`：
  * CR-005 V2 放行通道的跨 UID 三段式（system 申请 → root 审批 → system 持凭证放行）。
  * `--ttl-expiry-probe`：持已批准的 `deadline:T4` 凭证等 320 秒后再消费，必须被拒。
+ * `--structured-approver-request|approve|consume`：结构化 file.read 的跨 UID
+ * 审批三段式；system 自批、root 替 system 消费都必须被拒。
  */
 int RunShuyuanCrossOwnerCli(int argc, char **argv)
 {
@@ -558,6 +772,9 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
     bool approve = false;
     bool consume = false;
     bool ttlExpiry = false;
+    bool structuredRequest = false;
+    bool structuredApprove = false;
+    bool structuredConsume = false;
     // 与 --approval-probe 同理：调用方传 argv+1，模式标志在 argv[0]，必须从 0 扫。
     for (int i = 0; i < argc; ++i) {
         if (std::strcmp(argv[i], "--create-root-task") == 0) {
@@ -572,17 +789,26 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
             consume = true;
         } else if (std::strcmp(argv[i], "--ttl-expiry-probe") == 0) {
             ttlExpiry = true;
+        } else if (std::strcmp(argv[i], "--structured-approver-request") == 0) {
+            structuredRequest = true;
+        } else if (std::strcmp(argv[i], "--structured-approver-approve") == 0) {
+            structuredApprove = true;
+        } else if (std::strcmp(argv[i], "--structured-approver-consume") == 0) {
+            structuredConsume = true;
         } else if (std::strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
             logPath = argv[++i];
         }
     }
     const int modes = static_cast<int>(create) + static_cast<int>(probe) +
         static_cast<int>(request) + static_cast<int>(approve) + static_cast<int>(consume) +
-        static_cast<int>(ttlExpiry);
+        static_cast<int>(ttlExpiry) + static_cast<int>(structuredRequest) +
+        static_cast<int>(structuredApprove) + static_cast<int>(structuredConsume);
     if (modes != 1) {
         std::fprintf(stderr, "usage: shuyuan_status --create-root-task | --cross-owner-probe | "
             "--request-cross-owner-approvals | --approve-cross-owner | "
-            "--consume-cross-owner-approvals | --ttl-expiry-probe [--log path]\n");
+            "--consume-cross-owner-approvals | --ttl-expiry-probe | "
+            "--structured-approver-request | --structured-approver-approve | "
+            "--structured-approver-consume [--log path]\n");
         return 82;
     }
 
@@ -593,7 +819,9 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
     }
     const char *modeName = create ? "create-root-task" : (probe ? "cross-owner-probe" :
         (request ? "request-approvals" : (approve ? "approve" :
-        (consume ? "consume-approvals" : "ttl-expiry-probe"))));
+        (consume ? "consume-approvals" : (ttlExpiry ? "ttl-expiry-probe" :
+        (structuredRequest ? "structured-approver-request" :
+        (structuredApprove ? "structured-approver-approve" : "structured-approver-consume")))))));
     CrossLog("[shuyuan-cross-owner] uid=%d mode=%s", static_cast<int>(getuid()), modeName);
 
     int rc = 82;
@@ -607,8 +835,14 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
         rc = RunApproveApprovals();
     } else if (consume) {
         rc = RunConsumeApprovals();
-    } else {
+    } else if (ttlExpiry) {
         rc = RunTtlExpiryProbe();
+    } else if (structuredRequest) {
+        rc = RunStructuredApproverRequest();
+    } else if (structuredApprove) {
+        rc = RunStructuredApproverApprove();
+    } else {
+        rc = RunStructuredApproverConsume();
     }
     std::fclose(g_crossLog);
     return rc;
