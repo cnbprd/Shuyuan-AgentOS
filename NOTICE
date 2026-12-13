@@ -30,8 +30,10 @@ safwk/samgr、security_selinux、build 及 LoongArch 移植仓库的公开资料
 第三方组件（独立许可）
 ---------------------
 - WhaleGirl3DEngine：专有软件，**不适用本项目的 Apache-2.0**。Shuyuan-AgentOS
-  仅在项目级书面许可下，使用其公共头与编译产物/SDK 来创建、渲染、动画和分发
-  本项目自有的虚拟人物/虚拟形象；本仓库不包含引擎实现源码。
+  仅在项目级书面许可（v3，2026-12-13）下，使用其公共头与编译产物/SDK 来创建、
+  渲染、动画和分发本项目自有的虚拟人物/虚拟形象；为 OpenHarmony/龙芯适配而修改
+  引擎源码的工作只发生在**私有 Adapter Repository**，由具名项目贡献者进行，社区
+  贡献者以 issue/复现/行为需求参与。本仓库不包含引擎实现源码、patch 集或 diff。
   许可全文见 `THIRD_PARTY_WHALEGIRL3DENGINE.md`；引擎许可证原文见
   `THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`；第三方组件声明见
   `THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`。
