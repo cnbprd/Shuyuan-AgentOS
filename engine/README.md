@@ -56,7 +56,14 @@ QEMU 证据（2026-12-13）：
 
 这证明“OHOS 目标上能 `dlopen` 同一份 C ABI、版本/ABI 一致、`scene_desc` 增删查可用”。它仍**不证明**首帧渲染：本产物没有 GL 上下文和 `App`/`RenderDevice`。
 
-HAP 侧：v0.68.0 已在私有适配仓重打（`entry-default-unsigned.hap`，17,241,461 B，未签名），`libmain.so` 由同一 `38bd3e0` 源码构建；因当前无连接设备/模拟器，首帧仍未验证。详见 `ADAPTER.md` 与私有仓 `docs/build-2026-12-13-hap-v0.68.0.md`。
+HAP 侧：v0.68.0（`entry-default-unsigned.hap`，17,241,461 B，未签名）已于 2026-12-13 在 DevEco `WhalePhone` 模拟器（HarmonyOS 7.0.1，API 26，x86_64）安装并跑出首帧：
+
+- 设备侧 RenderService 创建 `wg3d_surface`，日志记录 `GL_VERSION=OpenGL ES 3.2`、`GL_RENDERER=Mali-G77`；
+- 场景加载 22 个对象 / 22 个节点 / 3 个资产，`whale_girl-v5.wgm` 为 55,126 三角面、65 关节；
+- frame 120：`draw_calls=47`、`triangles=224392`、`instances=17`、`gl_error=0`，持续输出 `H6 blink` 与 `H5 model frame swapped`；
+- 截图与原始日志：[`evidence/2026-12-13-hap-first-frame.txt`](evidence/2026-12-13-hap-first-frame.txt)、[`evidence/hap-v0.68.0-first-frame-2026-12-13.jpeg`](evidence/hap-v0.68.0-first-frame-2026-12-13.jpeg)。
+
+边界：这是 HarmonyOS 模拟器上的 HAP 首帧，不是 AgentOS `qemu-x86_64-linux` 产品镜像；未验证真机安装、HAP 签名或 AgentOS 镜像内的 RenderService 集成。模拟器初次启动时屏幕锁定，需注入电源键唤醒后 `aa start`，这是测试夹具步骤，不是应用权限。
 
 ## 跑链接冒烟
 

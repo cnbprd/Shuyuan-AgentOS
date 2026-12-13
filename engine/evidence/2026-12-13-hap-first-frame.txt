@@ -1,0 +1,60 @@
+# HAP v0.68.0 first frame — 2026-12-13
+
+Target: DevEco `WhalePhone` emulator instance, HarmonyOS 7.0.1 (API 26.0.1),
+x86_64, 1280×2832 physical display. This is the HarmonyOS emulator, not the
+AgentOS `qemu-x86_64-linux` product image.
+
+HAP under test:
+
+- `entry-default-unsigned.hap`, 17,241,461 B
+- SHA-256 `0c7c89fba8806c13c432306f5d5c7b11002ac41b44a919b1363c388a2e049b89`
+- build source `38bd3e09db4ca8ea7dccd4456d781a16c0d07107`
+- `libmain.so` 593,776 B, SHA-256 `570bc083aa25b3df66ad9cb13e63e30d69b2225199e650cca41543df3824b309`
+- `libSDL3.so` 2,131,840 B, SHA-256 `acfb5a2d4a0f322f8af85f65b56c336f0028eb95273e1fa9f8f65179e9b5c493`
+- unsigned; accepted by the emulator's `hdc install -r` path
+
+Boot / install / launch sequence:
+
+1. `Emulator.exe -start WhalePhone -instancePath … -imageRoot … -noWindow -bootMode coldboot`
+2. `hdc list targets` → `127.0.0.1:5555`
+3. `hdc install -r entry-default-unsigned.hap` → `install bundle successfully`
+4. Screen was initially locked/off. `uinput -K -d 18 -u 18` raised the power key;
+   `PowerManagerService` changed from `INACTIVE` to `AWAKE`.
+5. `aa start -a EntryAbility -b com.cnbprd.whalegirl3dengine` →
+   `start ability successfully`
+
+Runtime facts (from `hilog`, `A03d01/wg3d`):
+
+- XComponent surface `wg3d_surface` created through RenderService.
+- `H5 App window pixels=1280x2598 framing_milli=1000 driver=openharmony`
+- `H5 GL_VERSION=OpenGL ES 3.2 (4.6.0 NVIDIA 582.78)`
+- `H5 GL_RENDERER=Mali-G77` (emulator GPU identity)
+- `H5 scene objects=22 nodes=22 resources load=3 live=3 refs_first=4 models=6 independent=5`
+- `whale_girl-v5.wgm`: 55,126 triangles, 65 joints, 10 materials, 4 springs
+- `H5 drawplan primitives=20 batches=11 merged=6 max_batch=4`
+- frame 30: `H5 non-background pixels=284172/3325440`
+- frame 120: `H5 frames=120 … viewport=1280x2598 gl_error=0 draw_calls=47 triangles=224392 instances=17`
+- continuing `H6 blink` and `H5 model frame swapped` lines show the app is still
+  presenting after the sampled frame.
+
+Screenshot:
+
+- `hap-v0.68.0-first-frame-2026-12-13.jpeg`, 119,672 B
+- SHA-256 `F4B5661F6D4956DA22E3E2C3F7296001B9AB14461E85337CE361AA89F15EB637`
+- captured via `snapshot_display -f /data/local/tmp/snap.jpeg` and `hdc file recv`
+
+Raw filtered log:
+
+- `hap-v0.68.0-first-frame-hilog.txt`, 205 lines
+- SHA-256 of the saved UTF-8 log: `9A8C3FA8ECE3DBC9110841F707495B1C9370DB61783D892790EC85ABA68213DE`
+
+Boundary:
+
+- This proves the v0.68.0 HAP builds, installs, creates an OpenHarmony
+  RenderService surface, gets a GLES 3.2 context, loads the cooked scene, and
+  presents at least 120 frames with `gl_error=0` on the HarmonyOS x86_64 emulator.
+- It does not prove installation on a physical HarmonyOS device, a signed HAP,
+  or integration into the AgentOS QEMU product image. The AgentOS QEMU image
+  still has no RenderService/EGL/GLES stack.
+- The emulator screen was initially locked; the power key was injected through
+  `uinput`. This is a harness step, not an application permission.
