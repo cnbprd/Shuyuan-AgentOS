@@ -428,4 +428,5 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 正向：百工 `file.read` 主链路仍 `[shuyuan-baigong] result=PASS`，任务 `T-1797180713215125-157-1`，approval `apr_92c1b51ade7dd9ad`，私有文件 34 B。
 - 负向：system(1000) 对 root 的 T1 调 `AuthorizeToolCall(file.read,T1)`，`ret=0 verdict=1 reason=task owner mismatch`；断言 `structured_cross_owner_denied=ok`。
 - 同轮 `cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`、`shuyuan_guard_test exit code : 0`；日志 `qemu_owner2.log`，证据目录 [`evidence/2026-12-14-structured-task-owner/`](evidence/2026-12-14-structured-task-owner/)。
+- 提交 `0451c03`、`04dc9c6`；CI `compliance` #172 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502235`）、`host-tests` #16 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502344`，security + closure）。
 - 边界：root 自批、审批人分离、审批持久化/UI、审计 WORM、`subject` 强身份、3A6000 真机仍未证明。详见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) §5.1 与 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-012。
