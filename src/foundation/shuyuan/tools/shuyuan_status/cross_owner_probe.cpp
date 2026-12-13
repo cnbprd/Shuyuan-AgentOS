@@ -182,7 +182,13 @@ int RunCreateRootTask()
 /** system：对 root 的任务做跨属主派发/收口，二者都必须被拒。 */
 int RunCrossOwnerProbe()
 {
-    std::FILE *file = std::fopen(ROOT_TASK_FILE, "r");
+    std::FILE *file = nullptr;
+    for (int i = 0; i < 30 && file == nullptr; ++i) {
+        file = std::fopen(ROOT_TASK_FILE, "r");
+        if (file == nullptr) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    }
     if (file == nullptr) {
         CrossLog("[shuyuan-cross-owner] cannot read %s", ROOT_TASK_FILE);
         return 76;
@@ -204,7 +210,8 @@ int RunCrossOwnerProbe()
 
     auto heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
     auto lingzhong = WaitSa<ILingzhongService>(LINGZHONG_SA_ID, "lingzhong");
-    if (heming == nullptr || lingzhong == nullptr) {
+    auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    if (heming == nullptr || lingzhong == nullptr || jingzhi == nullptr) {
         return 78;
     }
 
@@ -219,6 +226,23 @@ int RunCrossOwnerProbe()
     CrossLog("[shuyuan-cross-owner] cross finish task=%s ret=%d state=%s", taskId.c_str(),
         finishRet, finalState.c_str());
     CrossCheck("cross_owner_finish_denied", finishRet == SHUYUAN_ERR_PERMISSION_DENIED, 80);
+
+    // 结构化能力授权也必须有属主边界：system 持 root 的 T1 申请 file.read，
+    // 即使动作策略本身是公开读，也必须因 task owner mismatch 被拒。
+    const std::string argsDigest = "sha256:" + std::string(64, '0');
+    int32_t structuredVerdict = VERDICT_DENY;
+    std::string issuedApproval;
+    std::string effectDigest;
+    std::string structuredReason;
+    const int32_t structuredRet = jingzhi->AuthorizeToolCall(
+        "uid:" + std::to_string(static_cast<int>(getuid())), taskId, "file.read",
+        "/data/shuyuan/baigong/public.txt", argsDigest, 0, "", structuredVerdict,
+        issuedApproval, effectDigest, structuredReason);
+    CrossLog("[shuyuan-cross-owner] structured owner task=%s ret=%d verdict=%d reason=%s",
+        taskId.c_str(), structuredRet, structuredVerdict, structuredReason.c_str());
+    CrossCheck("structured_cross_owner_denied",
+        structuredRet == SHUYUAN_OK && structuredVerdict == VERDICT_DENY &&
+        issuedApproval.empty(), 82);
 
     CrossLog("[shuyuan-cross-owner] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
     return g_crossFailed == 0 ? 0 : 81;

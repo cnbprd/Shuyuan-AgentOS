@@ -5,6 +5,9 @@
 #include "jingzhi_service.h"
 #include "hilog/log.h"
 #include "ipc_skeleton.h"
+#include "iservice_registry.h"
+#include "iremote_object.h"
+#include "lingtai_service_proxy.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -57,6 +60,11 @@ JingzhiService::JingzhiService(int32_t saId, bool runOnCreate)
 void JingzhiService::OnStart()
 {
     HiLog::Info(LABEL, "JingzhiService::OnStart enter.");
+    // 结构化授权必须校验任务属主。灵台此时可能尚未就绪，查询失败会在
+    // AuthorizeToolCall 内按 fail-closed 处理，不阻塞敬止自身注册。
+    securityBridge_.SetTaskOwnerLookup([this](const std::string& taskId, int32_t& ownerUid) {
+        return LookupTaskOwner(taskId, ownerUid);
+    });
     bool ret = Publish(this);
     if (!ret) {
         HiLog::Error(LABEL, "JingzhiService Publish to samgr failed.");
@@ -76,6 +84,7 @@ void JingzhiService::OnStop()
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = false;
     }
+    securityBridge_.SetTaskOwnerLookup(nullptr);
     securityBridge_.Reset();
 }
 
@@ -166,6 +175,32 @@ bool JingzhiService::GateLegacyCaller(const std::string& normalized, int32_t cal
         // 阶段一粗边界：非特权身份连审批申请都不受理，避免用申请接口探测策略。
         verdict = VERDICT_DENY;
         reason = "untrusted caller uid=" + std::to_string(callerUid);
+        return false;
+    }
+    return true;
+}
+
+bool JingzhiService::LookupTaskOwner(const std::string& taskId, int32_t& ownerUid)
+{
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        HiLog::Warn(LABEL, "Task owner lookup failed: samgr unavailable.");
+        return false;
+    }
+    auto remote = samgr->GetSystemAbility(LINGTAI_SA_ID);
+    if (remote == nullptr) {
+        HiLog::Warn(LABEL, "Task owner lookup failed: lingtai SA not reachable.");
+        return false;
+    }
+    auto proxy = iface_cast<ILingtaiService>(remote);
+    if (proxy == nullptr) {
+        HiLog::Warn(LABEL, "Task owner lookup failed: lingtai proxy cast failed.");
+        return false;
+    }
+    const int32_t ret = proxy->GetTaskOwner(taskId, ownerUid);
+    if (ret != SHUYUAN_OK) {
+        HiLog::Warn(LABEL, "Task owner lookup task=%{public}s ret=%{public}d.",
+            taskId.c_str(), ret);
         return false;
     }
     return true;

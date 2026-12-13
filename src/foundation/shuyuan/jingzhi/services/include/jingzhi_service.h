@@ -52,6 +52,12 @@ private:
     bool GateLegacyCaller(const std::string& normalized, int32_t callerUid,
         int32_t& verdict, std::string& reason);
 
+    /**
+     * 结构化授权的任务属主查询：调用灵台 GetTaskOwner。
+     * 返回 false 表示灵台不可达/任务不存在；调用方必须 fail-closed。
+     */
+    bool LookupTaskOwner(const std::string& taskId, int32_t& ownerUid);
+
     std::mutex mutex_;
     Security::LegacyPreAuthorizeBridge securityBridge_;
     bool ready_ = false;

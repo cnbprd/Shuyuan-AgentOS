@@ -269,6 +269,15 @@ void TestLegacyBridge()
 void TestStructuredAuthorization()
 {
     LegacyPreAuthorizeBridge bridge;
+    // 服务层用灵台查询注入；主机用例用固定属主表模拟。
+    // T-structured-missing 模拟任务不存在，其余任务属主均为 1000。
+    bridge.SetTaskOwnerLookup([](const std::string& taskId, int32_t& ownerUid) {
+        if (taskId == "T-structured-missing") {
+            return false;
+        }
+        ownerUid = 1000;
+        return true;
+    });
     Verdict verdict = Verdict::DENY;
     std::string issued;
     std::string digest;
@@ -283,6 +292,17 @@ void TestStructuredAuthorization()
         "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "", verdict, issued, digest,
         reason) && verdict == Verdict::ALLOW && issued.empty(),
         "structured_public_read_allow", reason);
+
+    // 任务不存在：即使动作本身是公开读，也必须 fail-closed。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-missing", "file.read",
+        "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "", verdict, issued, digest,
+        reason) && verdict == Verdict::DENY, "structured_task_owner_missing_denied", reason);
+
+    // 特权 UID 也不是万能：system(0) 不能替 root(1000) 的任务申请能力。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-7", "file.read",
+        "/data/shuyuan/baigong/public.txt", publicArgs, 0, 0, "", verdict, issued, digest,
+        reason) && verdict == Verdict::DENY,
+        "structured_task_owner_mismatch_denied", reason);
 
     // 私有文件：需要审批，凭证与精确效果摘要一起返回。
     Expect(bridge.AuthorizeToolCall("baigong", "T-structured-2", "file.read",

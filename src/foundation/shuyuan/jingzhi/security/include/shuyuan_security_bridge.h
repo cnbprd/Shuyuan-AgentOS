@@ -16,6 +16,7 @@
 #include "shuyuan_security.h"
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -39,6 +40,13 @@ public:
     };
 
     LegacyPreAuthorizeBridge() = default;
+
+    /**
+     * 任务属主查询回调。服务层必须注入（查灵台 9901）；返回 false 表示查询失败，
+     * 安全核心按 fail-closed 处理。主机单元测试用 lambda 注入。
+     */
+    using TaskOwnerLookup = std::function<bool(const std::string& taskId, int32_t& ownerUid)>;
+    void SetTaskOwnerLookup(TaskOwnerLookup lookup);
 
     /**
      * 处理旧 PreAuthorize 请求。
@@ -118,6 +126,7 @@ private:
     ApprovalStore approvalStore_;
     AuditChain auditChain_;
     std::unordered_map<std::string, PendingApproval> pendingApprovals_;
+    TaskOwnerLookup taskOwnerLookup_;
     uint64_t requestSeq_ = 0;
 };
 

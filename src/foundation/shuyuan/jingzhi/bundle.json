@@ -22,8 +22,10 @@
         "deps": {
             "components": [
                 "safwk",
+                "samgr",
                 "ipc",
-                "hilog"
+                "hilog",
+                "lingtai"
             ],
             "third_party": []
         },

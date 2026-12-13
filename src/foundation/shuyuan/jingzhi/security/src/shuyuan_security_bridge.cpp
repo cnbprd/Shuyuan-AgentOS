@@ -224,6 +224,12 @@ void LegacyPreAuthorizeBridge::AppendAudit(const ToolCallRequest& request,
     auditChain_.Append(std::move(record), hash);
 }
 
+void LegacyPreAuthorizeBridge::SetTaskOwnerLookup(TaskOwnerLookup lookup)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    taskOwnerLookup_ = std::move(lookup);
+}
+
 bool LegacyPreAuthorizeBridge::PreAuthorize(const std::string& subject,
     const std::string& action, int32_t callerUid, Verdict& verdict, std::string& reason)
 {
@@ -392,9 +398,46 @@ bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
         return false;
     }
 
+    // 属主查询要调灵台 IPC，不能长时间握着桥的全局锁，否则一次灵台卡顿
+    // 会把所有审批串行阻塞。先取回调副本、在锁外查询，再回锁做策略与审计。
+    TaskOwnerLookup ownerLookup;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ownerLookup = taskOwnerLookup_;
+    }
+    bool ownerLookupOk = true;
+    int32_t ownerUid = -1;
+    if (ownerLookup) {
+        ownerLookupOk = ownerLookup(taskId, ownerUid);
+    }
+
     std::lock_guard<std::mutex> lock(mutex_);
     ToolCallRequest request = MakeToolCallRequest(subject, taskId, action, resource,
         argsDigest, dataLabel, callerUid);
+
+    // 结构化能力授权必须先确认任务归属。否则 system(1000) 可以替 root 的
+    // 任务申请/消费能力凭证，执行器再按 taskId 记审计就会把责任记错。
+    // 服务层注入灵台查询；查询失败、任务不存在、属主不同一律 fail-closed。
+    if (ownerLookup) {
+        PolicyDecision ownerDecision;
+        ownerDecision.verdict = Verdict::DENY;
+        if (!ownerLookupOk) {
+            ownerDecision.policyId = "policy.task.owner_unavailable";
+            ownerDecision.reason = "task owner unavailable";
+            AppendAudit(request, ownerDecision);
+            verdict = Verdict::DENY;
+            reason = ownerDecision.reason;
+            return true;
+        }
+        if (ownerUid != callerUid) {
+            ownerDecision.policyId = "policy.task.owner_mismatch";
+            ownerDecision.reason = "task owner mismatch";
+            AppendAudit(request, ownerDecision);
+            verdict = Verdict::DENY;
+            reason = ownerDecision.reason;
+            return true;
+        }
+    }
 
     PolicyDecision decision = policy_.Evaluate(request);
     if (decision.verdict == Verdict::DENY) {

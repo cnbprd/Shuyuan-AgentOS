@@ -16,13 +16,17 @@ ohos_shared_library("jingzhi_service") {
         "services/include",
         "security/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include",
         "//commonlibrary/c_utils/base/include",
     ]
 
     deps = [
         "//foundation/systemabilitymgr/safwk/interfaces/innerkits/safwk:system_ability_fwk",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
         "//foundation/communication/ipc/interfaces/innerkits/ipc_core:ipc_core",
         "//base/hiviewdfx/hilog/interfaces/native/innerkits:libhilog",
+        "//foundation/shuyuan/lingtai:lingtai_interfaces",
         "//commonlibrary/c_utils/base:utils",
         ":jingzhi_security_core",
     ]
