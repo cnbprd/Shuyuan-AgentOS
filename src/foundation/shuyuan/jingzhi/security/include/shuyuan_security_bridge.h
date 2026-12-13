@@ -68,6 +68,17 @@ public:
     bool PreAuthorizeWithApproval(const std::string& subject, const std::string& action,
         const std::string& approvalId, int32_t callerUid, Verdict& verdict, std::string& reason);
 
+    /**
+     * 结构化工具调用授权：把 taskId / action / resource / argsDigest / dataLabel
+     * 一起绑定到审批效果摘要。空 approvalId 时评估策略并按需签发凭证；
+     * 非空时消费已确认凭证。策略本身 DENY 的动作不能被凭证升级。
+     */
+    bool AuthorizeToolCall(const std::string& subject, const std::string& taskId,
+        const std::string& action, const std::string& resource, const std::string& argsDigest,
+        int32_t dataLabel, int32_t callerUid, const std::string& approvalId,
+        Verdict& verdict, std::string& issuedApprovalId, std::string& effectDigest,
+        std::string& reason);
+
     /** 旧 Audit 文本入口：包装成结构化审计记录后进入哈希链。 */
     bool Audit(const std::string& record);
 
@@ -82,6 +93,13 @@ private:
         int32_t callerUid);
     ToolCallRequest PrepareRequest(const std::string& subject, const std::string& normalized,
         int32_t callerUid);
+    ToolCallRequest MakeToolCallRequest(const std::string& subject, const std::string& taskId,
+        const std::string& action, const std::string& resource, const std::string& argsDigest,
+        int32_t dataLabel, int32_t callerUid);
+    bool IssueApprovalLocked(const ToolCallRequest& request, PolicyDecision& decision,
+        std::string& approvalId, std::string& effectDigest);
+    bool ConsumeApprovalForRequest(const ToolCallRequest& request, const std::string& approvalId,
+        Verdict& verdict, std::string& reason);
     void AppendAudit(const ToolCallRequest& request, const PolicyDecision& decision);
     void PruneExpiredApprovalsLocked(int64_t now);
 

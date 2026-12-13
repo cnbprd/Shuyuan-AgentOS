@@ -311,6 +311,49 @@ int32_t JingzhiService::PreAuthorizeWithApproval(const std::string& subject,
     return SHUYUAN_OK;
 }
 
+int32_t JingzhiService::AuthorizeToolCall(const std::string& subject, const std::string& taskId,
+    const std::string& action, const std::string& resource, const std::string& argsDigest,
+    int32_t dataLabel, const std::string& approvalId, int32_t& verdict,
+    std::string& issuedApprovalId, std::string& effectDigest, std::string& reason)
+{
+    verdict = VERDICT_DENY;
+    issuedApprovalId.clear();
+    effectDigest.clear();
+
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
+    if (!IsPrivilegedUid(callerUid)) {
+        reason = "untrusted caller uid=" + std::to_string(callerUid);
+        HiLog::Warn(LABEL, "AuthorizeToolCall rejected subject=%{public}s caller uid=%{public}d "
+            "pid=%{public}d.", subject.c_str(), callerUid, callerPid);
+        return SHUYUAN_OK;
+    }
+
+    Security::Verdict securityVerdict = Security::Verdict::DENY;
+    std::string securityReason;
+    if (!securityBridge_.AuthorizeToolCall(subject, taskId, action, resource, argsDigest,
+        dataLabel, callerUid, approvalId, securityVerdict, issuedApprovalId, effectDigest,
+        securityReason)) {
+        reason = securityReason.empty() ? "invalid structured tool call" : securityReason;
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+
+    if (securityVerdict == Security::Verdict::ALLOW) {
+        verdict = VERDICT_ALLOW;
+    } else if (securityVerdict == Security::Verdict::NEEDS_APPROVAL) {
+        verdict = VERDICT_PENDING;
+    } else {
+        verdict = VERDICT_DENY;
+    }
+    reason = securityReason;
+
+    HiLog::Info(LABEL, "AuthorizeToolCall subject=%{public}s task=%{public}s action=%{public}s "
+        "label=%{public}d verdict=%{public}d approvalId=%{public}s caller uid=%{public}d "
+        "pid=%{public}d.", subject.c_str(), taskId.c_str(), action.c_str(), dataLabel, verdict,
+        approvalId.c_str(), callerUid, callerPid);
+    return SHUYUAN_OK;
+}
+
 int32_t JingzhiService::Audit(const std::string& record)
 {
     if (record.empty()) {

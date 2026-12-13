@@ -84,6 +84,29 @@ int32_t JingzhiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             }
             return SHUYUAN_OK;
         }
+        case AUTHORIZE_TOOL_CALL: {
+            std::string subject = data.ReadString();
+            std::string taskId = data.ReadString();
+            std::string action = data.ReadString();
+            std::string resource = data.ReadString();
+            std::string argsDigest = data.ReadString();
+            int32_t dataLabel = data.ReadInt32();
+            std::string approvalId = data.ReadString();
+            int32_t verdict = VERDICT_DENY;
+            std::string issuedApprovalId;
+            std::string effectDigest;
+            std::string reason;
+            int32_t err = AuthorizeToolCall(subject, taskId, action, resource, argsDigest,
+                dataLabel, approvalId, verdict, issuedApprovalId, effectDigest, reason);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt32(verdict);
+                reply.WriteString(issuedApprovalId);
+                reply.WriteString(effectDigest);
+                reply.WriteString(reason);
+            }
+            return SHUYUAN_OK;
+        }
         default:
             return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
     }

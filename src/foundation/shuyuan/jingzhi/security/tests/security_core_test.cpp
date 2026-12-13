@@ -266,6 +266,97 @@ void TestLegacyBridge()
     Expect(bridge.VerifyAudit(reason), "bridge_reset_audit_valid");
 }
 
+void TestStructuredAuthorization()
+{
+    LegacyPreAuthorizeBridge bridge;
+    Verdict verdict = Verdict::DENY;
+    std::string issued;
+    std::string digest;
+    std::string reason;
+
+    const std::string publicArgs = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/public.txt");
+    const std::string privateArgs = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/private.txt");
+    const std::string shellArgs = "sha256:" + Sha256Hex("cmd:rm -rf /data/shuyuan");
+
+    // 公开文件：策略直接放行，不发凭证。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-1", "file.read",
+        "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "", verdict, issued, digest,
+        reason) && verdict == Verdict::ALLOW && issued.empty(),
+        "structured_public_read_allow", reason);
+
+    // 私有文件：需要审批，凭证与精确效果摘要一起返回。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-2", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 1000, "", verdict, issued, digest,
+        reason) && verdict == Verdict::NEEDS_APPROVAL && !issued.empty() && digest.size() == 64,
+        "structured_private_read_pending", reason);
+    const std::string privateApproval = issued;
+    const std::string privateDigest = digest;
+
+    // 未确认不能执行。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-2", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 1000, privateApproval, verdict,
+        issued, digest, reason) && verdict == Verdict::NEEDS_APPROVAL,
+        "structured_unconfirmed_pending", reason);
+
+    // root 确认后消费。
+    Expect(bridge.Approve(privateApproval, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::OK, "structured_approval_confirm", reason);
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-2", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 1000, privateApproval, verdict,
+        issued, digest, reason) && verdict == Verdict::ALLOW,
+        "structured_approval_consume_allow", reason);
+
+    // 一次性：重放拒绝。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-2", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 1000, privateApproval, verdict,
+        issued, digest, reason) && verdict == Verdict::DENY,
+        "structured_approval_replay_denied", reason);
+
+    // 换路径：同一凭证不认。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-3", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 1000, "", verdict, issued, digest,
+        reason) && verdict == Verdict::NEEDS_APPROVAL, "structured_second_request", reason);
+    const std::string secondApproval = issued;
+    bridge.Approve(secondApproval, 0, reason);
+    // 同 subject/任务/路径/参数，换一个调用方 UID 也不能复用凭证：
+    // callerUid 已进入 provenance，从而进入效果摘要。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-3", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 0, secondApproval, verdict,
+        issued, digest, reason) && verdict == Verdict::DENY,
+        "structured_caller_mismatch_denied", reason);
+    const std::string changedArgs = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/other.txt");
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-3", "file.read",
+        "/data/shuyuan/baigong/private.txt", changedArgs, 2, 1000, secondApproval, verdict,
+        issued, digest, reason) && verdict == Verdict::DENY,
+        "structured_args_mismatch_denied", reason);
+
+    // shell.exec 是硬拒绝，凭证不能升级。
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-4", "shell.exec",
+        "rm -rf /data/shuyuan", shellArgs, 0, 1000, "", verdict, issued, digest, reason) &&
+        verdict == Verdict::DENY && issued.empty(), "structured_shell_deny", reason);
+
+    // 伪装：请求头仍写 file.read，但 argsDigest 绑定的是 shell 参数；
+    // 实际执行时用真实文件参数重算，效果摘要必须不匹配。
+    const std::string disguisedArgs = "sha256:" + Sha256Hex("shell.exec:rm -rf /data/shuyuan");
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-5", "file.read",
+        "/data/shuyuan/baigong/private.txt", disguisedArgs, 2, 1000, "", verdict, issued, digest,
+        reason) && verdict == Verdict::NEEDS_APPROVAL, "structured_disguise_pending", reason);
+    const std::string disguiseApproval = issued;
+    bridge.Approve(disguiseApproval, 0, reason);
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-5", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 2, 1000, disguiseApproval, verdict,
+        issued, digest, reason) && verdict == Verdict::DENY,
+        "structured_disguise_digest_denied", reason);
+
+    // 数据标签越界必须拒绝。
+    Expect(!bridge.AuthorizeToolCall("baigong", "T-structured-6", "file.read",
+        "/data/shuyuan/baigong/private.txt", privateArgs, 4, 1000, "", verdict, issued, digest,
+        reason), "structured_bad_label_rejected", reason);
+
+    Expect(bridge.VerifyAudit(reason), "structured_audit_chain_valid", reason);
+    (void)privateDigest;
+}
+
 void TestApprovalFlow()
 {
     LegacyPreAuthorizeBridge bridge;
@@ -360,6 +451,7 @@ int main()
     TestEffectDigest();
     TestAuditChain();
     TestLegacyBridge();
+    TestStructuredAuthorization();
     TestApprovalFlow();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",

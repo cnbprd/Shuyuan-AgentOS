@@ -1,0 +1,426 @@
+/*
+ * Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/**
+ * 百工（Baigong）· 首个受治理能力执行器
+ *
+ * 这一版只实现一个能力：`file.read`。它不是“读文件工具”，而是把一次真实
+ * 文件读取放进枢元的治理链：
+ *   灵台立案 -> 知止结构化授权 -> 和鸣派发 -> 百工执行 -> 令终收口。
+ *
+ * 关键边界：
+ *   - 知止的 AuthorizeToolCall 把 taskId/action/resource/argsDigest/dataLabel
+ *     一起绑定进审批效果摘要；路径、标签或参数摘要任一变化，凭证失效。
+ *   - 百工执行前按真实参数重算 argsDigest；审批凭证不能把 shell.exec 升级。
+ *   - 文件读取限制在 /data/shuyuan/baigong/ 下，O_NOFOLLOW、普通文件、<=64 KiB。
+ *   - 回执包含路径、字节数、内容 SHA-256，交给令终写入 resultSummary。
+ *
+ * `--probe` 是镜像内自检：root 建任务、派发、审批、执行、收口，并跑四组
+ * 负向（无审批、重放、错配、shell.exec 伪装 file.read）。它证明的是治理链
+ * 与执行器闭环；跨 UID 的审批人分离由既有 CR-010 探针覆盖，不能把本探针
+ * 的 root 自批写成“多用户审批已完成”。
+ */
+
+#include "i_lingtai_service.h"
+#include "i_jingzhi_service.h"
+#include "i_heming_service.h"
+#include "i_lingzhong_service.h"
+// Proxy 头必须显式包含：BrokerDelegator<Proxy> 的静态注册发生在这些头文件里。
+#include "lingtai_service_proxy.h"
+#include "jingzhi_service_proxy.h"
+#include "heming_service_proxy.h"
+#include "lingzhong_service_proxy.h"
+#include "iservice_registry.h"
+#include "iremote_object.h"
+#include "shuyuan_common.h"
+#include "shuyuan_security.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace OHOS;
+using namespace OHOS::Shuyuan;
+
+namespace {
+
+constexpr const char *kBaigongDir = "/data/shuyuan/baigong";
+constexpr const char *kPublicPath = "/data/shuyuan/baigong/public.txt";
+constexpr const char *kPrivatePath = "/data/shuyuan/baigong/private.txt";
+constexpr const char *kResultLog = "/data/shuyuan/baigong/result.log";
+constexpr size_t kMaxReadBytes = 64 * 1024;
+constexpr int kConnectSeconds = 90;
+
+FILE *g_log = nullptr;
+int g_failed = 0;
+
+void Log(const char *fmt, ...)
+{
+    va_list args;
+    va_start(args, fmt);
+    if (g_log != nullptr) {
+        std::vfprintf(g_log, fmt, args);
+        std::fprintf(g_log, "\n");
+        std::fflush(g_log);
+    }
+    va_end(args);
+    va_start(args, fmt);
+    std::vfprintf(stdout, fmt, args);
+    va_end(args);
+    std::fprintf(stdout, "\n");
+    std::fflush(stdout);
+}
+
+void Check(const char *name, bool ok, const std::string &detail = "")
+{
+    Log("[shuyuan-baigong] %s=%s%s%s", name, ok ? "ok" : "FAIL",
+        detail.empty() ? "" : " ", detail.c_str());
+    if (!ok) {
+        ++g_failed;
+    }
+}
+
+template<typename T>
+sptr<T> WaitSa(int32_t saId, const char *label)
+{
+    for (int i = 0; i < kConnectSeconds; ++i) {
+        auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+        if (samgr != nullptr) {
+            auto remote = samgr->GetSystemAbility(saId);
+            if (remote != nullptr) {
+                auto proxy = iface_cast<T>(remote);
+                if (proxy != nullptr) {
+                    return proxy;
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    Log("[shuyuan-baigong] %s %d not reachable", label, saId);
+    return nullptr;
+}
+
+struct LayerSet {
+    sptr<ILingtaiService> lingtai;
+    sptr<IJingzhiService> jingzhi;
+    sptr<IHemingService> heming;
+    sptr<ILingzhongService> lingzhong;
+};
+
+LayerSet g_layers;
+
+bool WaitAllLayers()
+{
+    g_layers.lingtai = WaitSa<ILingtaiService>(LINGTAI_SA_ID, "lingtai");
+    g_layers.jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    g_layers.heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
+    g_layers.lingzhong = WaitSa<ILingzhongService>(LINGZHONG_SA_ID, "lingzhong");
+    if (g_layers.lingtai == nullptr || g_layers.jingzhi == nullptr ||
+        g_layers.heming == nullptr || g_layers.lingzhong == nullptr) {
+        return false;
+    }
+    bool ready = false;
+    return g_layers.lingtai->IsReady(ready) == SHUYUAN_OK && ready &&
+        g_layers.jingzhi->IsReady(ready) == SHUYUAN_OK && ready &&
+        g_layers.heming->IsReady(ready) == SHUYUAN_OK && ready &&
+        g_layers.lingzhong->IsReady(ready) == SHUYUAN_OK && ready;
+}
+
+std::string ArgsDigest(const std::string &path, int32_t label)
+{
+    return "sha256:" + Security::Sha256Hex(
+        "path=" + path + "|mode=read|label=" + std::to_string(label));
+}
+
+bool EnsureFixtures()
+{
+    if (mkdir("/data/shuyuan", 0755) != 0 && errno != EEXIST) {
+        return false;
+    }
+    if (mkdir(kBaigongDir, 0755) != 0 && errno != EEXIST) {
+        return false;
+    }
+    const std::string publicContent = "shuyuan public fixture\n";
+    const std::string privateContent = "shuyuan private fixture: 7f9c2a1d\n";
+    for (const auto &pair : {std::make_pair(kPublicPath, publicContent),
+        std::make_pair(kPrivatePath, privateContent)}) {
+        FILE *fp = std::fopen(pair.first, "w");
+        if (fp == nullptr) {
+            return false;
+        }
+        std::fwrite(pair.second.data(), 1, pair.second.size(), fp);
+        std::fclose(fp);
+        chmod(pair.first, 0644);
+    }
+    return true;
+}
+
+bool ReadFile(const std::string &path, std::string &content, std::string &digest)
+{
+    content.clear();
+    digest.clear();
+    if (path.rfind("/data/shuyuan/baigong/", 0) != 0 || path.find("..") != std::string::npos) {
+        return false;
+    }
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        static_cast<size_t>(st.st_size) > kMaxReadBytes) {
+        close(fd);
+        return false;
+    }
+    content.resize(static_cast<size_t>(st.st_size));
+    size_t done = 0;
+    while (done < content.size()) {
+        ssize_t n = read(fd, content.data() + done, content.size() - done);
+        if (n <= 0) {
+            close(fd);
+            return false;
+        }
+        done += static_cast<size_t>(n);
+    }
+    close(fd);
+    digest = "sha256:" + Security::Sha256Hex(content);
+    return true;
+}
+
+int32_t Authorize(const std::string &taskId, const std::string &action,
+    const std::string &path, const std::string &argsDigest, int32_t label,
+    const std::string &approvalId, int32_t &verdict, std::string &issued,
+    std::string &effect, std::string &reason)
+{
+    return g_layers.jingzhi->AuthorizeToolCall("baigong", taskId, action, path,
+        argsDigest, label, approvalId, verdict, issued, effect, reason);
+}
+
+bool PrepareTask(std::string &taskId, std::string &collabId)
+{
+    taskId.clear();
+    collabId.clear();
+    if (g_layers.lingtai->SubmitIntent("baigong file.read governed capability",
+        "baigong-probe", taskId) != SHUYUAN_OK || taskId.empty()) {
+        return false;
+    }
+    if (g_layers.lingzhong->AttachTask(taskId) != SHUYUAN_OK) {
+        return false;
+    }
+    // 属主本人派发：和鸣的跨属主审批边界不在这里，本步只证明“派发链存在”。
+    if (g_layers.heming->DispatchPlan(taskId, "baigong.file.read", collabId) != SHUYUAN_OK ||
+        collabId.empty()) {
+        return false;
+    }
+    return true;
+}
+
+int RunProbe()
+{
+    (void)mkdir("/data/shuyuan", 0755);
+    (void)mkdir(kBaigongDir, 0755);
+    g_log = std::fopen(kResultLog, "w");
+    Log("[shuyuan-baigong] uid=%d probe start", static_cast<int>(getuid()));
+    if (getuid() != 0) {
+        Log("[shuyuan-baigong] root_required=FAIL uid must be 0 for this self-probe");
+        return 1;
+    }
+    if (!EnsureFixtures()) {
+        Log("[shuyuan-baigong] fixture_setup=FAIL");
+        return 1;
+    }
+    if (!WaitAllLayers()) {
+        Check("baigong_sa_ready", false, "five layers not ready");
+        Log("[shuyuan-baigong] result=FAIL");
+        return 1;
+    }
+    Check("baigong_sa_ready", true);
+
+    std::string taskId;
+    std::string collabId;
+    if (!PrepareTask(taskId, collabId)) {
+        Check("baigong_task_chain", false, "create/attach/dispatch failed");
+        Log("[shuyuan-baigong] result=FAIL");
+        return 1;
+    }
+    Check("baigong_task_chain", true, "task=" + taskId + " collab=" + collabId);
+
+    int32_t verdict = VERDICT_DENY;
+    std::string issued;
+    std::string effect;
+    std::string reason;
+
+    // 1) 公开文件直接放行，且不签发凭证。
+    const std::string publicArgs = ArgsDigest(kPublicPath, 0);
+    if (Authorize(taskId, "file.read", kPublicPath, publicArgs, 0, "", verdict, issued,
+        effect, reason) != SHUYUAN_OK || verdict != VERDICT_ALLOW || !issued.empty()) {
+        Check("baigong_public_read_allow", false, reason);
+    } else {
+        std::string content;
+        std::string digest;
+        Check("baigong_public_read_allow", ReadFile(kPublicPath, content, digest),
+            "digest=" + digest);
+    }
+
+    // 2) 私有文件：进入审批，拿到绑定精确效果的凭证。
+    const std::string privateArgs = ArgsDigest(kPrivatePath, 2);
+    issued.clear();
+    effect.clear();
+    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, "", verdict, issued,
+        effect, reason) != SHUYUAN_OK || verdict != VERDICT_PENDING || issued.empty()) {
+        Check("baigong_private_request_pending", false, reason);
+        Log("[shuyuan-baigong] result=FAIL");
+        return 1;
+    }
+    const std::string approvalId = issued;
+    Check("baigong_private_request_pending", true, "approval=" + approvalId);
+
+    // 3) 未确认不能执行。
+    int32_t unconfirmed = VERDICT_DENY;
+    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, approvalId, unconfirmed,
+        issued, effect, reason) != SHUYUAN_OK || unconfirmed != VERDICT_PENDING) {
+        Check("baigong_unconfirmed_pending", false, reason);
+    } else {
+        Check("baigong_unconfirmed_pending", true);
+    }
+
+    // 4) root 确认；本探针是单进程自检，审批人分离见 CR-010。
+    const int32_t approveRet = g_layers.jingzhi->Approve(approvalId, reason);
+    Check("baigong_approve_ok", approveRet == SHUYUAN_OK, "ret=" + std::to_string(approveRet));
+
+    // 5) 持凭证执行：策略放行后读取真实文件并生成回执。
+    int32_t executeVerdict = VERDICT_DENY;
+    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, approvalId, executeVerdict,
+        issued, effect, reason) != SHUYUAN_OK || executeVerdict != VERDICT_ALLOW) {
+        Check("baigong_execute_allow", false, reason);
+        Log("[shuyuan-baigong] result=FAIL");
+        return 1;
+    }
+    std::string content;
+    std::string digest;
+    if (!ReadFile(kPrivatePath, content, digest)) {
+        Check("baigong_execute_allow", false, "read failed");
+        Log("[shuyuan-baigong] result=FAIL");
+        return 1;
+    }
+    const std::string receipt = "baigong:file.read task=" + taskId + " path=" + kPrivatePath +
+        " bytes=" + std::to_string(content.size()) + " " + digest + " approval=" + approvalId;
+    Check("baigong_execute_allow", true, "bytes=" + std::to_string(content.size()) +
+        " " + digest);
+    Check("baigong_receipt_digest", digest.rfind("sha256:", 0) == 0 && digest.size() == 71);
+
+    // 6) 令终收口，结果摘要写回执。
+    std::string finalState;
+    const int32_t finishRet = g_layers.lingzhong->FinishTask(taskId, receipt, finalState);
+    Check("baigong_finish_done", finishRet == SHUYUAN_OK && finalState == "done",
+        "ret=" + std::to_string(finishRet) + " state=" + finalState);
+
+    // 7) 负向：同一 task 再申请私有读，空凭证仍只能是 PENDING，不能直接放行。
+    int32_t noApproval = VERDICT_DENY;
+    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, "", noApproval, issued,
+        effect, reason) != SHUYUAN_OK || noApproval != VERDICT_PENDING) {
+        Check("baigong_no_approval_pending", false, reason);
+    } else {
+        Check("baigong_no_approval_pending", true);
+    }
+
+    // 8) 负向：已消费凭证重放。
+    int32_t replay = VERDICT_DENY;
+    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, approvalId, replay,
+        issued, effect, reason) != SHUYUAN_OK || replay != VERDICT_DENY) {
+        Check("baigong_replay_denied", false, reason);
+    } else {
+        Check("baigong_replay_denied", true);
+    }
+
+    // 9) 负向：shell.exec 是策略硬拒绝，审批不能升级。
+    int32_t shell = VERDICT_DENY;
+    if (Authorize(taskId, "shell.exec", "rm -rf /data/shuyuan", "sha256:" +
+        Security::Sha256Hex("cmd=rm -rf /data/shuyuan"), 0, "", shell, issued, effect,
+        reason) != SHUYUAN_OK || shell != VERDICT_DENY) {
+        Check("baigong_shell_denied", false, reason);
+    } else {
+        Check("baigong_shell_denied", true);
+    }
+
+    // 10) 负向：错配。为 A 路径申请并批准，执行时换成 B 路径摘要。
+    const std::string pathB = "/data/shuyuan/baigong/other.txt";
+    const std::string argsB = ArgsDigest(pathB, 2);
+    issued.clear();
+    effect.clear();
+    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, "", verdict, issued,
+        effect, reason) != SHUYUAN_OK || verdict != VERDICT_PENDING || issued.empty()) {
+        Check("baigong_mismatch_denied", false, "second approval request failed");
+    } else {
+        const std::string mismatchApproval = issued;
+        g_layers.jingzhi->Approve(mismatchApproval, reason);
+        int32_t mismatch = VERDICT_DENY;
+        if (Authorize(taskId, "file.read", kPrivatePath, argsB, 2, mismatchApproval, mismatch,
+            issued, effect, reason) != SHUYUAN_OK || mismatch != VERDICT_DENY) {
+            Check("baigong_mismatch_denied", false, reason);
+        } else {
+            Check("baigong_mismatch_denied", true);
+        }
+    }
+
+    // 11) 负向：伪装。请求头写 file.read，argsDigest 却绑定 shell 参数；
+    // 执行时按真实 file.read 参数重算，效果摘要必须不匹配。
+    const std::string disguisedArgs = "sha256:" + Security::Sha256Hex(
+        "shell.exec:rm -rf /data/shuyuan");
+    issued.clear();
+    effect.clear();
+    if (Authorize(taskId, "file.read", kPrivatePath, disguisedArgs, 2, "", verdict, issued,
+        effect, reason) != SHUYUAN_OK || verdict != VERDICT_PENDING || issued.empty()) {
+        Check("baigong_disguise_denied", false, "disguise approval request failed");
+    } else {
+        const std::string disguiseApproval = issued;
+        g_layers.jingzhi->Approve(disguiseApproval, reason);
+        int32_t disguise = VERDICT_DENY;
+        if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, disguiseApproval,
+            disguise, issued, effect, reason) != SHUYUAN_OK || disguise != VERDICT_DENY) {
+            Check("baigong_disguise_denied", false, reason);
+        } else {
+            Check("baigong_disguise_denied", true);
+        }
+    }
+
+    // 12) 审计入口：把本次探针摘要写入知止审计链（结构化授权本身已逐条入链）。
+    const int32_t auditRet = g_layers.jingzhi->Audit("baigong probe task=" + taskId +
+        " result=" + std::string(g_failed == 0 ? "PASS" : "FAIL"));
+    Check("baigong_audit", auditRet == SHUYUAN_OK, "ret=" + std::to_string(auditRet));
+
+    Log("[shuyuan-baigong] task=%s collab=%s uid=%d failed=%d", taskId.c_str(),
+        collabId.c_str(), static_cast<int>(getuid()), g_failed);
+    Log("[shuyuan-baigong] result=%s", g_failed == 0 ? "PASS" : "FAIL");
+    if (g_log != nullptr) {
+        std::fclose(g_log);
+        g_log = nullptr;
+    }
+    sync();
+    return g_failed == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    // init 服务以无参数方式拉起，默认执行自检；手动调试可显式传 --probe。
+    if (argc == 1 || (argc > 1 && std::strcmp(argv[1], "--probe") == 0)) {
+        return RunProbe();
+    }
+    std::printf("usage: %s [--probe]\n", argv[0]);
+    return 2;
+}

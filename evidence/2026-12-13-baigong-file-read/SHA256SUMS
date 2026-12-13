@@ -1,0 +1,5 @@
+a98f009b32820502bd87cdff181b563e67d694a47a8cce795940103a0c1edf80  evidence/2026-12-13-baigong-file-read/baigong-result-fix.log
+93e10280ce28fc8c1cba40b4769f48f56df5cf20ba030b80c30120a51ab46c15  evidence/2026-12-13-baigong-file-read/qemu-baigong-fix.log
+2a9282a0dd0c47bbc1603a5f7e9b6bac742a04b7d5b56257db4abd7e7b4fdad9  evidence/2026-12-13-baigong-file-read/baigong-result-prefix.log
+dce46e4f21ef980c61679ab17d2c80f5f6e1d5d1f8dab7de05179c7dc856ace2  evidence/2026-12-13-baigong-file-read/qemu-baigong-prefix.log
+e40e4d227d577f57e9c894ac1f198b5ad2c0aa7cd7df0d7403a00d298afa7b2c  evidence/2026-12-13-baigong-file-read/qemu-base-check.log

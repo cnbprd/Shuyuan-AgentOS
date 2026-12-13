@@ -163,6 +163,7 @@
 | [`38-真机路线与优先级.md`](38-真机路线与优先级.md) | P0–P3 真机执行路线：P0 串口/NVMe/五层 SA（DRM 不是门槛）、P1 SELinux permissive→enforcing、P2 `hidumper` 边界与灵枢/纳言/仲谋设计、P3 分布式算力池前置与最小演示；含首刷门禁、证据归档与停止条件 |
 | [`39-灵枢人格与状态机.md`](39-灵枢人格与状态机.md) | 灵枢“表演层”：六状态（DORMANT/LISTENING/WORKING/ALERT/NOTICE/CLOSING/FAULT）、台词分层、可复制 Persona Prompt 与修正 Few-Shot；裁决 `维岳=存储`、`九皋=网络`、止字印/斩、双眼红、Persona 注入仲谋等冲突；未改 ASR/TTS/模型 |
 | [`40-灵枢3D资产与VRM管线.md`](40-灵枢3D资产与VRM管线.md) | 灵枢三视图/立绘/警戒提示词修正、正交 turnaround 限制、Blender→VRM 管线、Humanoid/Blendshape/SpringBone 拆分、3–5 万面预算与 AI 图生 3D 边界；未建模/未绑定/未上机 |
+| [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) | 百工 `file.read`：知止结构化授权（`AUTHORIZE_TOOL_CALL=7`）、一次性审批/效果摘要绑定、和鸣派发、令终收口、四组负向、QEMU `result=PASS`；含 CR-011 虚表错位回归与边界 |
 
 ## 4.1 源码骨架
 

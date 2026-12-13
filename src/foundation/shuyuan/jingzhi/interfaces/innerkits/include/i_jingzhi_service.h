@@ -35,6 +35,8 @@ public:
         REQUEST_APPROVAL = 4,
         APPROVE = 5,
         PRE_AUTHORIZE_WITH_APPROVAL = 6,
+        // 结构化工具调用授权。追加在尾部，避免打乱既有虚表槽位。
+        AUTHORIZE_TOOL_CALL = 7,
     };
 
     /**
@@ -79,6 +81,23 @@ public:
     virtual int32_t PreAuthorizeWithApproval(const std::string& subject,
         const std::string& action, const std::string& approvalId, int32_t& verdict,
         std::string& reason) = 0;
+
+    // 结构化工具调用授权（百工等执行器使用）。必须放在接口声明的最后，
+    // 不能插在 IsReady 之后：C++ 虚表按基类声明顺序生成，插队会把旧的
+    // RequestApproval / Approve / PreAuthorizeWithApproval 槽位整体后移。
+    /**
+     * 与旧的字符串动作不同，这里把 taskId、action、resource、argsDigest 和
+     * 数据标签一起送入安全核心，审批效果摘要绑定这些字段。调用方先传空
+     * approvalId：ALLOW 直接执行；NEEDS_APPROVAL 会返回 issuedApprovalId；
+     * 审批人确认后，再带 approvalId 调用一次，消费凭证并执行。
+     *
+     * @param dataLabel 0=public, 1=internal, 2=private, 3=secret
+     * @param issuedApprovalId 输出：本次新签发的凭证；ALLOW/DENY 时为空
+     */
+    virtual int32_t AuthorizeToolCall(const std::string& subject, const std::string& taskId,
+        const std::string& action, const std::string& resource, const std::string& argsDigest,
+        int32_t dataLabel, const std::string& approvalId, int32_t& verdict,
+        std::string& issuedApprovalId, std::string& effectDigest, std::string& reason) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.IJingzhiService");
 };

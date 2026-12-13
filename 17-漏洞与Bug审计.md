@@ -442,6 +442,10 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 > **2026-12-12 和鸣 plan 归属**：`HemingService::DispatchPlan` 不再只做“特权 UID 放行”。它先向灵台 `GetTaskOwner` 查 `planId` 对应任务：灵台不可达/任务不存在返回 `SHUYUAN_ERR_NOT_FOUND`（-2）或 `SHUYUAN_ERR_IPC`（-1），非属主且非特权返回 `-4`；特权身份可代编排层下发，但同样不能对不存在的任务凭空建协作实例。`demo_client` 把真实任务 ID 写入 `/data/shuyuan_demo_task.txt`，`shuyuan_status --guard` 以 uid 2000 读取该 ID，新增四项检查：非属主派发被拒、缺失任务被拒、属主本人可派发、协作状态为 `dispatched`。QEMU `system_X` / `userdata_X4` 实证四项全部 PASS（`dispatch_ret=-4`、`dispatch_missing_ret=-2`、`own_dispatch_ret=0`、`own_collab_ret=0 status=dispatched`），demo/closure/typed 三条链路仍 exit 0。该轮 guard 两项旧授权检查 FAIL，后续查明是 `system_X` 镜像里的 `libjingzhi_service.z.so` 仍是 11-29 旧包，不含 12-01 已落地的服务端动词白名单；换 `system_Y` + 12-12 重建的敬止库后，guard 12 项全 PASS、`guard_rc=0`，`allow:rm-rf` 返回 `verb not in server allowlist`，非特权 `allow:query:demo` 返回 `untrusted caller uid=2000`。这是部署副本旧、不是策略缺失。证据 `/root/oh/qemu_X4.log`、`/root/oh/qemu_Y2.log`、`userdata_Y.img` 的 `/local/tmp/shuyuan_guard.log`。
 
+> **2026-12-13 知止结构化授权接口虚表错位（CR-011，已修复）**：`AuthorizeToolCall` 首版被声明在 `IsReady` 之后、`RequestApproval` 之前，C++ 虚表按基类声明顺序生成，导致旧 `shuyuan_status` 的 `RequestApproval`/`Approve` 槽位整体后移；设备上表现为 `shuyuan_status` 在 `libutils.z.so` 两次 segfault，百工自身仍 PASS。修复为把 `AuthorizeToolCall` 移到 `IJingzhiService` 最后一个虚方法之后，只在尾部追加；重建接口库后保留旧 `shuyuan_status` 二进制复跑，segfault 消失、`shuyuan_guard_test exit 0`。这与历史 `shuyuan_demo_test exit 139` 同类，说明“接口尾部追加”必须写进验收：旧客户端 + 新库必须至少跑一条设备用例。证据 `qemu-baigong-prefix.log` / `qemu-baigong-fix.log`。
+>
+> **2026-12-13 首个受治理能力闭环（A，百工 file.read）**：知止新增 `AUTHORIZE_TOOL_CALL=7` 结构化授权 IPC，把 `taskId/action/resource/argsDigest/dataLabel/provenance` 绑进效果摘要；百工执行器只读 `/data/shuyuan/baigong/`、`O_NOFOLLOW`、普通文件、<=64 KiB，回执带内容 SHA-256。主机安全核心 `70/70 PASS`（含 `structured_caller_mismatch_denied`）；QEMU `system_baigong3.img` + 干净 userdata 上主链路 `result=PASS`，四组负向（重放、`shell.exec`、错配、伪装）全 `ok`。边界：root 单进程自批，不证明跨 UID 审批人分离；审批凭证仅内存；`AuthorizeToolCall` 未查灵台任务属主；审计仍内存链。详见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md)。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

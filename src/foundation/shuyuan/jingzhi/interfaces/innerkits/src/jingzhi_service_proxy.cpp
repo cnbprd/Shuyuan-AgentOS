@@ -150,5 +150,39 @@ int32_t JingzhiServiceProxy::IsReady(bool& ready)
     return err;
 }
 
+int32_t JingzhiServiceProxy::AuthorizeToolCall(const std::string& subject,
+    const std::string& taskId, const std::string& action, const std::string& resource,
+    const std::string& argsDigest, int32_t dataLabel, const std::string& approvalId,
+    int32_t& verdict, std::string& issuedApprovalId, std::string& effectDigest,
+    std::string& reason)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(subject);
+    data.WriteString(taskId);
+    data.WriteString(action);
+    data.WriteString(resource);
+    data.WriteString(argsDigest);
+    data.WriteInt32(dataLabel);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(AUTHORIZE_TOOL_CALL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        verdict = reply.ReadInt32();
+        issuedApprovalId = reply.ReadString();
+        effectDigest = reply.ReadString();
+        reason = reply.ReadString();
+    }
+    return err;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

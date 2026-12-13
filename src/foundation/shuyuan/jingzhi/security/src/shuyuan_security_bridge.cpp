@@ -31,6 +31,22 @@ std::string NormalizeAction(const std::string& action)
     return normalized;
 }
 
+bool IsSha256Digest(const std::string& digest)
+{
+    constexpr size_t kPrefixLen = 7; // "sha256:"
+    constexpr size_t kHexLen = 64;
+    if (digest.size() != kPrefixLen + kHexLen || digest.rfind("sha256:", 0) != 0) {
+        return false;
+    }
+    for (size_t i = kPrefixLen; i < digest.size(); ++i) {
+        const char c = digest[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string MapLegacyVerb(const std::string& normalized)
 {
     std::string verb = normalized;
@@ -95,6 +111,98 @@ ToolCallRequest LegacyPreAuthorizeBridge::PrepareRequest(const std::string& subj
     ToolCallRequest request = MakeRequest(subject, normalized, callerUid);
     request.action = MapLegacyVerb(normalized);
     return request;
+}
+
+ToolCallRequest LegacyPreAuthorizeBridge::MakeToolCallRequest(const std::string& subject,
+    const std::string& taskId, const std::string& action, const std::string& resource,
+    const std::string& argsDigest, int32_t dataLabel, int32_t callerUid)
+{
+    ToolCallRequest request = MakeRequest(subject, NormalizeAction(action), callerUid);
+    request.requestId = "tool-" + std::to_string(++requestSeq_);
+    request.principal.capabilityId = "baigong.structured";
+    request.taskId = taskId;
+    request.resource = resource;
+    request.argsDigest = argsDigest;
+    request.purpose = "structured tool call";
+    // callerUid 必须进入效果摘要：subject 是调用方自报名称，不能单独作为
+    // 审批归属。否则同参数、同 subject 的另一个特权调用方可以复用凭证。
+    request.provenance = {"baigong", "uid:" + std::to_string(callerUid)};
+    request.dataLabels = {static_cast<DataLabel>(dataLabel)};
+    request.riskHint = "capability";
+    return request;
+}
+
+bool LegacyPreAuthorizeBridge::IssueApprovalLocked(const ToolCallRequest& request,
+    PolicyDecision& decision, std::string& approvalId, std::string& effectDigest)
+{
+    approvalId.clear();
+    effectDigest.clear();
+    if (decision.verdict != Verdict::NEEDS_APPROVAL || !decision.approval.has_value()) {
+        return false;
+    }
+    PruneExpiredApprovalsLocked(static_cast<int64_t>(std::time(nullptr)));
+    if (pendingApprovals_.size() >= kMaxPendingApprovals) {
+        decision.verdict = Verdict::DENY;
+        decision.policyId = "policy.approval.queue_full";
+        decision.reason = "approval queue full";
+        decision.approval.reset();
+        return false;
+    }
+    approvalId = decision.approval->approvalId;
+    effectDigest = decision.approval->exactEffectDigest;
+    PendingApproval pending;
+    pending.approval = *decision.approval;
+    pending.request = request;
+    pendingApprovals_.emplace(approvalId, std::move(pending));
+    return true;
+}
+
+bool LegacyPreAuthorizeBridge::ConsumeApprovalForRequest(const ToolCallRequest& request,
+    const std::string& approvalId, Verdict& verdict, std::string& reason)
+{
+    auto reject = [&](const std::string& policyId, const std::string& why,
+        Verdict out) {
+        PolicyDecision decision;
+        decision.verdict = out;
+        decision.policyId = policyId;
+        decision.reason = why;
+        AppendAudit(request, decision);
+        verdict = out;
+        reason = why;
+        return true;
+    };
+
+    if (approvalId.empty()) {
+        return reject("policy.approval.missing", "missing approval id", Verdict::NEEDS_APPROVAL);
+    }
+    auto it = pendingApprovals_.find(approvalId);
+    if (it == pendingApprovals_.end()) {
+        return reject("policy.approval.unknown", "unknown approval id", Verdict::DENY);
+    }
+    if (!it->second.approved) {
+        return reject("policy.approval.unconfirmed", "approval not confirmed",
+            Verdict::NEEDS_APPROVAL);
+    }
+    if (it->second.approval.exactEffectDigest != ComputeEffectDigest(request)) {
+        return reject("policy.approval.effect_mismatch",
+            "approval does not match exact effect", Verdict::DENY);
+    }
+    std::string consumeReason;
+    if (!approvalStore_.Consume(it->second.approval, request, consumeReason)) {
+        return reject("policy.approval.consume_failed", consumeReason, Verdict::DENY);
+    }
+    const int32_t approverUid = it->second.approverUid;
+    pendingApprovals_.erase(it);
+
+    PolicyDecision allowed;
+    allowed.verdict = Verdict::ALLOW;
+    allowed.policyId = "policy.approval.consumed";
+    allowed.reason = "approval consumed, approver uid=" + std::to_string(approverUid);
+    allowed.approval = Approval{};
+    AppendAudit(request, allowed);
+    verdict = Verdict::ALLOW;
+    reason = allowed.reason;
+    return true;
 }
 
 void LegacyPreAuthorizeBridge::AppendAudit(const ToolCallRequest& request,
@@ -175,22 +283,8 @@ bool LegacyPreAuthorizeBridge::RequestApproval(const std::string& subject,
         decision = policy_.Evaluate(request);
     }
 
-    if (decision.verdict == Verdict::NEEDS_APPROVAL && decision.approval.has_value()) {
-        PruneExpiredApprovalsLocked(static_cast<int64_t>(std::time(nullptr)));
-        if (pendingApprovals_.size() >= kMaxPendingApprovals) {
-            // 队列满时 fail-closed：不静默丢弃旧审批，也不发新凭证。
-            decision.verdict = Verdict::DENY;
-            decision.policyId = "policy.approval.queue_full";
-            decision.reason = "approval queue full";
-            decision.approval.reset();
-        } else {
-            approvalId = decision.approval->approvalId;
-            effectDigest = decision.approval->exactEffectDigest;
-            PendingApproval pending;
-            pending.approval = *decision.approval;
-            pending.request = request;
-            pendingApprovals_.emplace(approvalId, std::move(pending));
-        }
+    if (decision.verdict == Verdict::NEEDS_APPROVAL) {
+        IssueApprovalLocked(request, decision, approvalId, effectDigest);
     }
 
     AppendAudit(request, decision);
@@ -280,37 +374,50 @@ bool LegacyPreAuthorizeBridge::PreAuthorizeWithApproval(const std::string& subje
         reason = decision.reason;
         return true;
     }
-    if (approvalId.empty()) {
-        return reject("policy.approval.missing", "missing approval id", Verdict::NEEDS_APPROVAL);
-    }
-    auto it = pendingApprovals_.find(approvalId);
-    if (it == pendingApprovals_.end()) {
-        return reject("policy.approval.unknown", "unknown approval id", Verdict::DENY);
-    }
-    if (!it->second.approved) {
-        return reject("policy.approval.unconfirmed", "approval not confirmed",
-            Verdict::NEEDS_APPROVAL);
-    }
-    if (it->second.approval.exactEffectDigest != ComputeEffectDigest(request)) {
-        return reject("policy.approval.effect_mismatch",
-            "approval does not match exact effect", Verdict::DENY);
-    }
-    std::string consumeReason;
-    if (!approvalStore_.Consume(it->second.approval, request, consumeReason)) {
-        return reject("policy.approval.consume_failed", consumeReason, Verdict::DENY);
-    }
-    const int32_t approverUid = it->second.approverUid;
-    pendingApprovals_.erase(it);
+    return ConsumeApprovalForRequest(request, approvalId, verdict, reason);
+}
 
-    PolicyDecision allowed;
-    allowed.verdict = Verdict::ALLOW;
-    allowed.policyId = "policy.approval.consumed";
-    allowed.reason = "approval consumed, approver uid=" + std::to_string(approverUid);
-    allowed.approval = Approval{};
-    AppendAudit(request, allowed);
-    verdict = Verdict::ALLOW;
-    reason = allowed.reason;
-    return true;
+bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
+    const std::string& taskId, const std::string& action, const std::string& resource,
+    const std::string& argsDigest, int32_t dataLabel, int32_t callerUid,
+    const std::string& approvalId, Verdict& verdict, std::string& issuedApprovalId,
+    std::string& effectDigest, std::string& reason)
+{
+    issuedApprovalId.clear();
+    effectDigest.clear();
+    verdict = Verdict::DENY;
+    if (subject.empty() || taskId.empty() || action.empty() || resource.empty() ||
+        !IsSha256Digest(argsDigest) || dataLabel < 0 || dataLabel > 3) {
+        reason = "invalid structured tool call";
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    ToolCallRequest request = MakeToolCallRequest(subject, taskId, action, resource,
+        argsDigest, dataLabel, callerUid);
+
+    PolicyDecision decision = policy_.Evaluate(request);
+    if (decision.verdict == Verdict::DENY) {
+        AppendAudit(request, decision);
+        verdict = Verdict::DENY;
+        reason = decision.reason;
+        return true;
+    }
+    if (decision.verdict == Verdict::ALLOW) {
+        AppendAudit(request, decision);
+        verdict = Verdict::ALLOW;
+        reason = decision.reason;
+        return true;
+    }
+
+    if (approvalId.empty()) {
+        IssueApprovalLocked(request, decision, issuedApprovalId, effectDigest);
+        AppendAudit(request, decision);
+        verdict = decision.verdict;
+        reason = decision.reason;
+        return true;
+    }
+    return ConsumeApprovalForRequest(request, approvalId, verdict, reason);
 }
 
 void LegacyPreAuthorizeBridge::PruneExpiredApprovalsLocked(int64_t now)

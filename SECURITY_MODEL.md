@@ -7,7 +7,7 @@
 
 > **结论先行：当前不是“系统级不可绕过”，而是“系统内 SA IPC 的属主/边界校验 + 可测的 fail-closed”。**
 >
-> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 已 fail-closed 到 PENDING，审批 IPC（申请/确认/消费）已在代码中打通，**和鸣派发与令终收口已接入带凭证放行（V2，CR-005 已在 QEMU 验证）**；令终的 `AttachTask` / `SetTaskDeadline` / `TransitionTask` 已在 CR11 接到统一网关（特权跨属主无凭证 `-4`，持凭证放行，QEMU 十项 CR-010 断言全 `ok`）；资源借入/释放对特权跨属主改为 fail-closed，但尚无带凭证变体。**仍未落地**：灵台状态机宏观拦截、审批 UI、审批存储持久化、独立审批人 UID、降级伪造（`shell.exec` 伪装 `file.read`）用例；TTL 300 秒过期已在 clean10 设备侧验证。另外，灵台未登记的“纯本地任务”对特权身份放行，是当前写动作网关的明确边界。任何“已经安全”“不可绕过”“多租户隔离”“审批已在所有执行路径强制执行”的表述，都超出本文件授权范围。
+> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 已 fail-closed 到 PENDING，审批 IPC（申请/确认/消费）已在代码中打通，**和鸣派发与令终收口已接入带凭证放行（V2，CR-005 已在 QEMU 验证）**；令终的 `AttachTask` / `SetTaskDeadline` / `TransitionTask` 已在 CR11 接到统一网关（特权跨属主无凭证 `-4`，持凭证放行，QEMU 十项 CR-010 断言全 `ok`）；资源借入/释放对特权跨属主改为 fail-closed，但尚无带凭证变体。**仍未落地**：灵台状态机宏观拦截、审批 UI、审批存储持久化、独立审批人 UID；TTL 300 秒过期已在 clean10 设备侧验证；降级伪造（`shell.exec` 伪装 `file.read`）已在百工设备探针跑通（`baigong_disguise_denied=ok`）。百工 `file.read` 闭环已在 QEMU 跑通（`result=PASS`），但仍是 root 单进程自批。另外，灵台未登记的“纯本地任务”对特权身份放行，是当前写动作网关的明确边界。任何“已经安全”“不可绕过”“多租户隔离”“审批已在所有执行路径强制执行”的表述，都超出本文件授权范围。
 
 ---
 
@@ -63,11 +63,14 @@
 | **INV-7** | `root` / `system` 是受信管理面，不是租户边界；不得用“特权 UID 放行”冒充多租户隔离 | `IsPrivilegedUid()` 显式放行；文档标注 | guard 证明非特权被拒；未做 root 跨租户测试 | **已接受风险**；产品对外不得宣称租户隔离 |
 | **INV-8** | 特权代他人执行必须持凭证：凭证绑定 `subject=uid:<caller>` 与精确动作（`dispatch:<planId>` / `finish:<taskId>` / `attach:<taskId>` / `deadline:<taskId>` / `transition:<taskId>`），一次性、非属主才需要 | `LingzhongService::EnforceWriteOwnership(taskId, verb, approvalId)` 统一网关；和鸣 `DispatchPlanWithApproval`、令终 `FinishTaskWithApproval` / `AttachTaskWithApproval` / `SetTaskDeadlineWithApproval` / `TransitionTaskWithApproval` → 敬止 `PreAuthorizeWithApproval`；`Approval.singleUse`；`ComputeEffectDigest` 覆盖 action 串 | CR10：派发/收口六项；CR11：`attach` 无凭证 `-4`、拿 attach 凭证改 T2 截止时间 `-4`、`attach` 持凭证 `0`、重放 `-4`、`deadline` 持凭证 `0`、重放 `-4`；`transition` 空凭证 `-4`、拿 transition 凭证打 T1 `-4`、持凭证 `0`（`PLANNING`）、重放 `-4`；十项全 `ok`；V2 六项仍 `ok` | **五个任务写动作成立**：属主本人不需要凭证；资源借入/释放只有 fail-closed，没有 `*WithApproval` 变体；灵台未登记（NOT_FOUND）的纯本地任务对特权身份放行；灵台状态机宏观拦截未接；TTL 过期已在 clean10 设备验证（`-4`），降级伪造设备侧未跑；`taskId` 仍是 `legacy-task-<uid>` 占位，任务绑定靠 action 串 |
 
+| **INV-9** | 结构化工具调用必须绑定 `taskId + action + resource + argsDigest + dataLabel + provenance`；`provenance` 必须含 IPC caller UID；策略 `DENY` 不得被审批升级；凭证一次性、TTL 300 秒 | `JingzhiService::AuthorizeToolCall`（caller uid 来自 IPC）；`LegacyPreAuthorizeBridge::MakeToolCallRequest`（`uid:<caller>` 进 provenance）；`ComputeEffectDigest`；`ApprovalStore::Consume`；百工读取前按实际参数重算摘要 | host `70/70`（公开读、私有 PENDING、未确认、批准消费、重放、调用方 UID 错配、摘要错配、`shell.exec`、伪装、非法 label）；QEMU 百工 `result=PASS`，`baigong_replay_denied` / `baigong_shell_denied` / `baigong_mismatch_denied` / `baigong_disguise_denied` 全 `ok` | **接口与百工执行器成立**；`AuthorizeToolCall` 未查灵台任务属主，`subject` 是调用方名称而非强身份；审批人仍是 root 自批；凭证仅内存；只覆盖 `file.read`，不是全局策略证明 |
+
 ### 3.1 不变量与代码的对应
 
 - `CheckTaskOwnership()`：先取调用方 UID；特权 UID 直接放行；否则向灵台查 `ownerUid`，查询失败原样返回，属主不匹配返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。
 - `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState`：空 taskId → `-3`；属主校验失败 → 原错误码；通过后才读账本。
 - `EnforceWriteOwnership()`（CR-010）：`attach` / `deadline` / `transition` / `resource` 四个写动词的统一入口。先 `CheckTaskOwnership`；非特权直接放行；特权则再查灵台属主：属主本人放行，属主不同且 `approvalId` 为空 → `-4`，有凭证则按 `subject=uid:<caller>`、`action=<verb>:<taskId>` 调 `PreAuthorizeWithApproval`，非 `ALLOW` → `-4`。旧接口不携带 `approvalId`，因此特权跨属主在旧接口上一律 fail-closed；灵台返回 `NOT_FOUND` 的纯本地任务（只有特权能创建）直接放行，已登记任务仍严格校验。
+- `JingzhiService::AuthorizeToolCall`：空 `approvalId` 只评估策略；`NEEDS_APPROVAL` 签发 `apr_*`，非空时消费凭证；`taskId/action/resource/argsDigest/dataLabel/callerUid` 全部进效果摘要。`shell.exec` / `process.exec` 在策略层 `DENY`，审批不能升级；非特权调用方直接 `VERDICT_DENY`。接口方法必须追加在 `IJingzhiService` 最后一个虚方法之后，不能插在 `IsReady` 与 `RequestApproval` 之间，否则旧客户端虚表错位（CR-011）。
 - `PolicyEngine::Evaluate`：`task.dispatch` / `task.finish` 不再返回 ALLOW，改为 `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 把它映射为 `VERDICT_PENDING`，没有审批令牌就不执行。
 - `HemingService::DispatchPlan`：空 planId → `-3`；`steps` 超过 `HEMING_MAX_PLAN_STEPS_BYTES = 64 KiB` → `-3`；然后查灵台属主，任务不存在 → `-2`，非属主且非特权 → `-4`。
 - `TaskLedger::RestoreWalFile`：归档缺失/校验失败/空归档/复制/`link`/`rename`/父目录 `fsync` 失败均返回错误；失败时尽量保留旧主 WAL；调用方必须先停服务/关闭账本。
@@ -130,6 +133,8 @@
 | CR-005 | `AUTHZ-WIRE` | **部分闭环（QEMU，两处执行点已接）** | 新增尾部追加的 `DispatchPlanWithApproval` / `FinishTaskWithApproval`（iproxy/stub/service 全链路），服务侧在“特权且非属主”时以 `subject=uid:<caller>`、`action=dispatch:<planId>` / `finish:<taskId>` 调敬止 `PreAuthorizeWithApproval`，非 `ALLOW` 即 `-4`；属主本人仍走旧路径。CR10 实测：system 申请两张凭证 → root `Approve` → system 派发 `ret=0 collab=C-3003`、收口 `ret=0 state=done`；同凭证打别的任务 `-4`（digest 不匹配）、两处重放均 `-4`；无凭证跨属主仍 `-4`。CR11 已把 `attach` / `deadline` / `transition` 接到同一网关（见 CR-010）；资源借入/释放只有 fail-closed。**未接的执行点**：灵台状态机宏观拦截未做；审批人仍只有 root；审批存储仍内存；TTL 300s 过期已在 clean10 设备侧验证（`ret=-4`）；降级伪造未跑 |
 | CR-010 | `AUTHZ-EXEC-PRIV` | **已关闭（QEMU，统一网关 + 凭证）** | 新增私有 `EnforceWriteOwnership(taskId, verb, approvalId)`，`AttachTask` / `SetTaskDeadline` / `TransitionTask` / `AcquireResource` / `ReleaseResource` 全部先过它；`ILingzhongService` 尾部追加 `ATTACH_TASK_WITH_APPROVAL=13` / `SET_TASK_DEADLINE_WITH_APPROVAL=14` / `TRANSITION_TASK_WITH_APPROVAL=15`，旧接口主体抽成 `*Internal` 供审批通过后复用。敬止白名单与 `MapLegacyVerb` 扩到 `attach` / `deadline` / `transition` / `resource`，`PolicyEngine` 对六类 `task.*` 统一 `NEEDS_APPROVAL`（host 56/56 仍 PASS）。CR11 实测（`system_CR11.img` + 由 `userdata.img` 新复制的 `userdata_CR11_clean7.img`）：旧 `AttachTask` 对 T3 无凭证 `-4`；拿 attach 凭证改 T2 截止时间 `-4`；`AttachTaskWithApproval(T3)` `0` 且重放 `-4`；`SetTaskDeadlineWithApproval(T1)` `0` 且重放 `-4`；`TransitionTaskWithApproval(T3)` 持凭证 `0`（`PLANNING`）且重放 `-4`，旧闭环客户端 `TransitionTask` 空凭证 `-4`、拿 transition 凭证打 T1 `-4`（clean8 补齐）；V2 六项仍全 `ok`，`result=PASS`；demo/closure/typed/guard/approver/cross_owner 六条均 `exit 0`，guard 25/25。边界：资源动作没有 `*WithApproval` 变体，特权跨属主仍直接 `-4`；灵台未登记的纯本地任务对特权放行（无跨属主受害者）；TTL 300s 过期已在 clean10 设备侧验证（等 320s 后消费 `-4`）；降级伪造未跑 |
 | CR-006 | `AUTHZ-EXEC-PRIV` | **已验证（QEMU，fail-closed）** | `CheckTaskOwnership` 对 `IsPrivilegedUid` 直接返回 OK，等于 root/system 可代任何任务派发、收口且不留审批。已在和鸣 `DispatchPlan` 与令终 `FinishTask` 收窄为“特权跨属主一律 `-4`”；CR09 实测 system 对 root 任务派发/收口均 `-4`，root 收口自己的任务仍 `0`/`done` |
+| CR-011 | `ABI-VTABLE` | **已关闭（QEMU 回归）** | `AuthorizeToolCall` 首版插在 `IsReady` 后，旧 `shuyuan_status` 虚表槽位错位并在 `libutils.z.so` segfault；移到 `IJingzhiService` 末尾后，保留旧二进制的 QEMU 运行不再 segfault，`shuyuan_guard_test exit 0`。证据 `qemu-baigong-prefix.log` / `qemu-baigong-fix.log` |
+| CAP-001 | `CAPABILITY-FILE-READ` | **部分闭环（QEMU）** | 百工 `file.read` 主链路 `result=PASS`；仅 `/data/shuyuan/baigong/`、`O_NOFOLLOW`、普通文件、<=64 KiB；回执含内容 SHA-256；四组负向全 `ok`；host 70/70（含调用方 UID 错配）。边界：root 自批、审批仅内存、`AuthorizeToolCall` 未查任务属主、无 typed receipt、无写/删/网络 |
 | SEC-005 | `AUTHZ-READ` | **未关闭** | `LingtaiService::GetTaskOwner` / `GetTaskStatus` 公开；按系统内元数据接受，未做属主校验 |
 | SEC-006 | `AUDIT-DURABLE` | **未关闭** | 审计在内存；无 WORM/外部锚定；重启丢失 |
 | SEC-007 | `EXPOSURE-LAN` | **未实现** | 无 access token、无网关、无租户隔离；LAN 池未上线 |
@@ -216,6 +221,16 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 - 新增 IPC 字符串参数：必须定义上限并测试超限；
 - 新增持久化路径：必须有半写/失败注入或明确标注未验证。
 
+### 7.5 百工 file.read 受治理闭环（2026-12-13）
+
+`system_baigong3.img` 由 `system_CR15_wg3d.img` 复制，替换知止服务/接口库（`libjingzhi_service.z.so` 123,928 B、`libjingzhi_interfaces.z.so` 25,168 B），注入 `shuyuan_baigong`（51,744 B）与 cfg；userdata 从 `userdata_CR15_clean0.img` 新复制。
+
+设备结果：`[shuyuan-baigong] result=PASS`；任务 `T-1797179011818660-151-1`、collab `C-3001`、approval `apr_1a0d7c4b0e0a5c1e`；私有文件 34 B、内容 SHA-256 `26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7`。`baigong_public_read_allow` / `private_request_pending` / `unconfirmed_pending` / `approve_ok` / `execute_allow` / `receipt_digest` / `finish_done` / `no_approval_pending` / `replay_denied` / `shell_denied` / `mismatch_denied` / `disguise_denied` / `audit` 全 `ok`。主机安全核心 `70/70 PASS`（含 `structured_caller_mismatch_denied`）。
+
+ABI 回归：首版把 `AuthorizeToolCall` 插在 `IsReady` 后，旧 `shuyuan_status` 虚表错位并 segfault；移到 `IJingzhiService` 末尾后，保留旧 `shuyuan_status` 二进制的运行不再 segfault，`shuyuan_guard_test exit 0`。证据 `evidence/2026-12-13-baigong-file-read/qemu-baigong-prefix.log` 与 `qemu-baigong-fix.log`。
+
+边界：root 单进程自批，不证明跨 UID 审批人分离；凭证仅内存；`AuthorizeToolCall` 未查灵台任务属主；审计未 WORM；百工只实现 `file.read`，回执是字符串而非 typed receipt；未做真实掉电/内核崩溃、3A6000 真机。完整说明见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md)。
+
 ---
 
 ## 8. 非目标与未决问题
@@ -234,7 +249,7 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 2. `/data/local/tmp` WAL 回退是否保留；
 3. `task.*` 已 fail-closed 到 `NEEDS_APPROVAL`，签发/确认/一次性消费 IPC 已在代码中闭环，审批人工具已在 QEMU 上跑通 root 自批；CR10 已跑通跨 UID 三段式（system 申请 → root 审批 → system 持凭证）。仍待定：审批 UI、审批存储持久化、独立 approver UID（示例 1050）、审批超时/撤销策略；
 4. CR-004 的 QEMU 4 轮并发是否足够，是否补真机/多轮压力；
-5. CR-005 的执行层接线已落地到五个任务写动作（和鸣 `DispatchPlanWithApproval`、令终 `FinishTaskWithApproval` / `AttachTaskWithApproval` / `SetTaskDeadlineWithApproval` / `TransitionTaskWithApproval`，均尾部追加虚方法）；资源借入/释放只有统一网关的 fail-closed，尚无 `*WithApproval` 变体。仍待定：灵台 `SubmitIntent` / `PENDING→EXECUTING` 的宏观拦截、降级伪造（`shell.exec` 伪装 `file.read`）的设备侧用例；
+5. CR-005 的执行层接线已落地到五个任务写动作（和鸣 `DispatchPlanWithApproval`、令终 `FinishTaskWithApproval` / `AttachTaskWithApproval` / `SetTaskDeadlineWithApproval` / `TransitionTaskWithApproval`，均尾部追加虚方法）；资源借入/释放只有统一网关的 fail-closed，尚无 `*WithApproval` 变体。仍待定：灵台 `SubmitIntent` / `PENDING→EXECUTING` 的宏观拦截；降级伪造（`shell.exec` 伪装 `file.read`）已在百工设备探针跑通（`baigong_disguise_denied=ok`），但只覆盖 `file.read` 执行器，不是全局策略证明；
 6. LAN 池的网关、租户标识、WAL 目录隔离方案；
 7. 3A6000 真机 SELinux enforcing 与性能预算。
 

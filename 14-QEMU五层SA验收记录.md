@@ -410,3 +410,14 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - QEMU 镜像仍是“复制既有 `system_P/S` 镜像 + `debugfs` 替换库/二进制”的手工路径，不是完整 `system.img` 构建产物；完整构建仍被 `faultloggerd` 的 Rust `rustc_demangle` 版本不兼容挡住。
 - typed 客户端仍手动推进 `PLANNING -> EXECUTING -> VERIFYING -> SUCCEEDED`，没有接知止审批、百工执行回执、和鸣结果校验。
 - 3A6000 真机未运行；LoongArch64 结论只覆盖编译链接。
+
+## 19. 首个受治理能力闭环：百工 file.read（2026-12-13）
+
+- 产品/架构：`qemu-x86_64-linux-min`，q35 QEMU；`system_baigong3.img` 由 `system_CR15_wg3d.img` 复制，替换知止服务/接口库，注入 `shuyuan_baigong` 与 init cfg；userdata 从 `userdata_CR15_clean0.img` 新复制。
+- 主链路：灵台建任务/挂接 → 知止 `AuthorizeToolCall` → 和鸣属主派发 → 百工受限 `file.read` → 令终 `FinishTask` → 知止审计；最终 `result=PASS`，任务 `T-1797179011818660-151-1`，approval `apr_1a0d7c4b0e0a5c1e`，私有文件 34 B、内容 SHA-256 `26a0da88...`。
+- 负向全部在设备上出现：无审批 `PENDING`、未确认 `PENDING`、重放 `DENY`、`shell.exec` `DENY`、路径/摘要错配 `DENY`、`file.read` 头 + shell 摘要伪装 `DENY`。
+- 主机安全核心 `total=69 failed=0`；`shuyuan_guard_test` 在保留旧 `shuyuan_status` 二进制的镜像上 `exit code : 0`，不再 segfault。
+- ABI 回归：首版把 `AuthorizeToolCall` 插在 `IsReady` 后，旧 `shuyuan_status` 虚表槽位错位并在 `libutils.z.so` segfault；移到 `IJingzhiService` 末尾并重建后消除。证据 `qemu-baigong-prefix.log` vs `qemu-baigong-fix.log`。
+- 基线对照：`qemu-base-check.log`（未替换知止库）仍有 `shuyuan_closure_typed_test exit 32`；`qemu-baigong-fix.log` 同样有，说明该退出码不是本轮引入，而是旧 userdata 状态污染。百工本身 `uid=0 failed=0`、`result=PASS`。
+- 完整说明、命令、哈希与边界见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md)；证据目录 [`evidence/2026-12-13-baigong-file-read/`](evidence/2026-12-13-baigong-file-read/)。
+- 未证明：跨 UID 审批人分离、审批持久化/UI、审计 WORM、完整百工目录、真实掉电/崩溃、3A6000 真机。不得把本轮写成“AgentOS 真机完成”。

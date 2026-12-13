@@ -1,0 +1,49 @@
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+import("//build/ohos.gni")
+
+# 百工：首个受治理能力执行器。只实现 file.read，用于打通
+# 灵台立案 -> 知止审批 -> 和鸣派发 -> 百工执行 -> 令终收口。
+ohos_executable("shuyuan_baigong") {
+    sources = [
+        "main.cpp",
+    ]
+
+    include_dirs = [
+        "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
+        "//foundation/shuyuan/jingzhi/interfaces/innerkits/include",
+        "//foundation/shuyuan/jingzhi/security/include",
+        "//foundation/shuyuan/heming/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
+        "//foundation/shuyuan/interfaces/innerkits/include",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include",
+        "//commonlibrary/c_utils/base/include",
+    ]
+
+    deps = [
+        "//foundation/shuyuan/lingtai:lingtai_interfaces",
+        "//foundation/shuyuan/jingzhi:jingzhi_interfaces",
+        "//foundation/shuyuan/jingzhi:jingzhi_security_core",
+        "//foundation/shuyuan/heming:heming_interfaces",
+        "//foundation/shuyuan/lingzhong:lingzhong_interfaces",
+        "//foundation/systemabilitymgr/safwk/interfaces/innerkits/safwk:system_ability_fwk",
+        "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
+        "//foundation/communication/ipc/interfaces/innerkits/ipc_core:ipc_core",
+        "//commonlibrary/c_utils/base:utils",
+    ]
+
+    # 百工是 shuyuan_status part 下的自检工具，不单独注册产品 component。
+    # 这样产品只需启用已有的 shuyuan_status，避免新增 part 的 GN 注册成本。
+    part_name = "shuyuan_status"
+    install_enable = true
+}
+
+# 镜像内自检服务：root 身份、boot 阶段拉起一次；二进制内部自行等待五层就绪。
+ohos_prebuilt_etc("shuyuan_baigong_cfg") {
+    source = "etc/init/shuyuan_baigong.cfg"
+    relative_install_dir = "init"
+    part_name = "shuyuan_status"
+    install_images = [
+        "system",
+    ]
+}

@@ -36,7 +36,9 @@
         },
         "build": {
             "sub_component": [
-                "//foundation/shuyuan/tools/shuyuan_status:shuyuan_status"
+                "//foundation/shuyuan/tools/shuyuan_status:shuyuan_status",
+                "//foundation/shuyuan/tools/shuyuan_baigong:shuyuan_baigong",
+                "//foundation/shuyuan/tools/shuyuan_baigong:shuyuan_baigong_cfg"
             ],
             "inner_kits": [],
             "test": []

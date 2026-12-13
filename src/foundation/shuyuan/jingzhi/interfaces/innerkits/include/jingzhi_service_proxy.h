@@ -26,6 +26,10 @@ public:
         const std::string& approvalId, int32_t& verdict, std::string& reason) override;
     int32_t Audit(const std::string& record) override;
     int32_t IsReady(bool& ready) override;
+    int32_t AuthorizeToolCall(const std::string& subject, const std::string& taskId,
+        const std::string& action, const std::string& resource, const std::string& argsDigest,
+        int32_t dataLabel, const std::string& approvalId, int32_t& verdict,
+        std::string& issuedApprovalId, std::string& effectDigest, std::string& reason) override;
 
 private:
     static inline BrokerDelegator<JingzhiServiceProxy> delegator_;

@@ -34,6 +34,13 @@ ohos_executable("shuyuan_status") {
         "//commonlibrary/c_utils/base:utils",
     ]
 
+    # 百工是状态工具同一 part 下的自检执行器：随产品镜像一起构建，
+    # 但不单独注册 SA，也不依赖额外的产品 component 条目。
+    data_deps = [
+        "//foundation/shuyuan/tools/shuyuan_baigong:shuyuan_baigong",
+        "//foundation/shuyuan/tools/shuyuan_baigong:shuyuan_baigong_cfg",
+    ]
+
     part_name = "shuyuan_status"
     install_enable = true
 }
