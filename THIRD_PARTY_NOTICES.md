@@ -64,6 +64,7 @@
 | 来源 | <https://github.com/cnbprd/WhaleGirl3DEngine>（私有仓库） |
 | 许可证 | **专有许可，不是 Apache-2.0**；原文见 [`THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt`](THIRD_PARTY_WHALEGIRL3DENGINE-LICENSE.txt) |
 | 本项目授权 | 项目级书面许可，全文见 [`THIRD_PARTY_WHALEGIRL3DENGINE.md`](THIRD_PARTY_WHALEGIRL3DENGINE.md) |
+| 原文校验 | 引擎仓 `LICENSE-GRANT-Shuyuan-AgentOS.md` @ `38bd3e0` 的 SHA-256 为 `33090b9a2a53da958dfeb299bfd3828686e21500442dbb79532a1fa4c86b4813`；本仓同名副本为逐字副本，哈希一致 |
 | 授权用途 | 仅用于 Shuyuan-AgentOS 创建、渲染、动画和分发其自有的虚拟人物/虚拟形象 |
 | 第三方组件声明 | [`THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt) |
 | 允许范围 | 公开仓只分发公共头 `include/wg3d/` 与编译产物/SDK；v3 允许在私有适配仓修改源码并构建修改产物，见 [`ADAPTER.md`](ADAPTER.md) |
