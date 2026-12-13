@@ -22,10 +22,12 @@
 #include "i_lingtai_service.h"
 #include "i_heming_service.h"
 #include "i_lingzhong_service.h"
+#include "i_jingzhi_service.h"
 // Proxy 头必须显式包含：BrokerDelegator<Proxy> 的静态注册发生在这些头文件里。
 #include "lingtai_service_proxy.h"
 #include "heming_service_proxy.h"
 #include "lingzhong_service_proxy.h"
+#include "jingzhi_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "shuyuan_common.h"
@@ -38,6 +40,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -46,6 +49,9 @@ namespace {
 
 constexpr const char *CROSS_OWNER_LOG = "/data/local/tmp/shuyuan_cross_owner.log";
 constexpr const char *ROOT_TASK_FILE = "/data/local/tmp/shuyuan_root_task.txt";
+// /data 根属主是 system(1000)：申请单由 system 写、root 读；放行标记反过来。
+constexpr const char *APPROVAL_IDS_FILE = "/data/shuyuan_approval_ids.txt";
+constexpr const char *APPROVAL_OK_FILE = "/data/shuyuan_approval_ok.txt";
 constexpr int kProbeConnectSeconds = 60;
 
 FILE *g_crossLog = nullptr;
@@ -96,8 +102,7 @@ sptr<T> WaitSa(int32_t saId, const char *label)
 
 /** root：建两个任务，自己收口 T2，把 T1 留给 system 做越权尝试。 */
 int RunCreateRootTask()
-{
-    auto lingtai = WaitSa<ILingtaiService>(LINGTAI_SA_ID, "lingtai");
+{    auto lingtai = WaitSa<ILingtaiService>(LINGTAI_SA_ID, "lingtai");
     auto lingzhong = WaitSa<ILingzhongService>(LINGZHONG_SA_ID, "lingzhong");
     if (lingtai == nullptr || lingzhong == nullptr) {
         return 70;
@@ -114,13 +119,6 @@ int RunCreateRootTask()
         CrossLog("[shuyuan-cross-owner] attach cross task failed");
         return 72;
     }
-    std::FILE *file = std::fopen(ROOT_TASK_FILE, "w");
-    if (file == nullptr) {
-        CrossLog("[shuyuan-cross-owner] cannot write %s", ROOT_TASK_FILE);
-        return 72;
-    }
-    std::fprintf(file, "%s\n", crossTask.c_str());
-    std::fclose(file);
     CrossLog("[shuyuan-cross-owner] cross task=%s", crossTask.c_str());
 
     // 属主本人路径必须保持可用：root 收口自己创建的任务（令终要求先挂接）。
@@ -139,6 +137,17 @@ int RunCreateRootTask()
     CrossLog("[shuyuan-cross-owner] owner finish task=%s ret=%d state=%s", ownTask.c_str(),
         ownRet, finalState.c_str());
     CrossCheck("owner_finish_ok", ownRet == SHUYUAN_OK, 74);
+
+    // 两行：T1（留给 system 越权/审批放行）、T2（已由 root 收口，用于 digest 不匹配负向）。
+    std::FILE *file = std::fopen(ROOT_TASK_FILE, "w");
+    if (file == nullptr) {
+        CrossLog("[shuyuan-cross-owner] cannot write %s", ROOT_TASK_FILE);
+        return 74;
+    }
+    std::fprintf(file, "%s\n%s\n", crossTask.c_str(), ownTask.c_str());
+    std::fclose(file);
+    CrossLog("[shuyuan-cross-owner] wrote root tasks T1=%s T2=%s", crossTask.c_str(),
+        ownTask.c_str());
 
     CrossLog("[shuyuan-cross-owner] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
     return g_crossFailed == 0 ? 0 : 75;
@@ -189,30 +198,221 @@ int RunCrossOwnerProbe()
     return g_crossFailed == 0 ? 0 : 81;
 }
 
+/** 读文件成行（去 CR/LF）；文件不存在返回空。 */
+std::vector<std::string> ReadLines(const char *path)
+{
+    std::vector<std::string> lines;
+    std::FILE *file = std::fopen(path, "r");
+    if (file == nullptr) {
+        return lines;
+    }
+    char buffer[512] = {0};
+    while (std::fgets(buffer, sizeof(buffer), file) != nullptr) {
+        std::string line(buffer);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+            line.pop_back();
+        }
+        lines.push_back(line);
+    }
+    std::fclose(file);
+    return lines;
+}
+
+/** 轮询等文件出现且至少 haveLines 行；跨进程协作用文件 + sleep，不引入信号。 */
+bool WaitLines(const char *path, size_t haveLines, int seconds, std::vector<std::string>& out)
+{
+    for (int i = 0; i < seconds; ++i) {
+        out = ReadLines(path);
+        if (out.size() >= haveLines) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    out = ReadLines(path);
+    return out.size() >= haveLines;
+}
+
+/**
+ * system：读 root 留下的 T1/T2，按 subject=`uid:<自己>` 申请两张凭证
+ * （`dispatch:T1`、`finish:T1`），把申请单写到 /data 根等 root 审批。
+ */
+int RunRequestApprovals()
+{
+    std::vector<std::string> tasks;
+    if (!WaitLines(ROOT_TASK_FILE, 2, 30, tasks)) {
+        CrossLog("[shuyuan-v2] no root tasks in %s", ROOT_TASK_FILE);
+        return 84;
+    }
+    const std::string t1 = tasks[0];
+    const std::string t2 = tasks[1];
+    auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    if (jingzhi == nullptr) {
+        return 85;
+    }
+    const std::string subject = "uid:" + std::to_string(static_cast<int>(getuid()));
+    const std::vector<std::string> actions = { "dispatch:" + t1, "finish:" + t1 };
+    std::vector<std::string> ids;
+    for (const auto& action : actions) {
+        int32_t verdict = VERDICT_DENY;
+        std::string approvalId;
+        std::string digest;
+        std::string reason;
+        const int32_t ret = jingzhi->RequestApproval(subject, action, verdict, approvalId,
+            digest, reason);
+        CrossLog("[shuyuan-v2] request action=%s ret=%d verdict=%d id=%s", action.c_str(), ret,
+            verdict, approvalId.c_str());
+        if (ret != SHUYUAN_OK || verdict != VERDICT_PENDING || approvalId.empty()) {
+            return 85;
+        }
+        ids.push_back(approvalId);
+    }
+    std::FILE *file = std::fopen(APPROVAL_IDS_FILE, "w");
+    if (file == nullptr) {
+        CrossLog("[shuyuan-v2] cannot write %s", APPROVAL_IDS_FILE);
+        return 85;
+    }
+    std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n", t1.c_str(), t2.c_str(), subject.c_str(),
+        ids[0].c_str(), ids[1].c_str());
+    std::fclose(file);
+    CrossLog("[shuyuan-v2] T1=%s T2=%s subject=%s id_dispatch=%s id_finish=%s", t1.c_str(),
+        t2.c_str(), subject.c_str(), ids[0].c_str(), ids[1].c_str());
+    return 0;
+}
+
+/** root：读申请单并批准两张凭证，写放行标记。 */
+int RunApproveApprovals()
+{
+    std::vector<std::string> lines;
+    if (!WaitLines(APPROVAL_IDS_FILE, 5, 40, lines)) {
+        CrossLog("[shuyuan-v2] approval request file %s not ready", APPROVAL_IDS_FILE);
+        return 86;
+    }
+    auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
+    if (jingzhi == nullptr) {
+        return 87;
+    }
+    for (size_t i = 3; i < 5; ++i) {
+        std::string reason;
+        const int32_t ret = jingzhi->Approve(lines[i], reason);
+        CrossLog("[shuyuan-v2] approve id=%s ret=%d reason=%s", lines[i].c_str(), ret,
+            reason.c_str());
+        CrossCheck("approve_request", ret == SHUYUAN_OK, 87);
+    }
+    std::FILE *file = std::fopen(APPROVAL_OK_FILE, "w");
+    if (file == nullptr) {
+        CrossLog("[shuyuan-v2] cannot write %s", APPROVAL_OK_FILE);
+        return 88;
+    }
+    std::fprintf(file, "ok\n");
+    std::fclose(file);
+    return 0;
+}
+
+/**
+ * system：持凭证跑 V2 正向与负向。
+ *   1. 拿 T1 的 dispatch 凭证去打 T2 → digest 不匹配，`-4`；
+ *   2. 打 T1 → `0`（真实放行）；
+ *   3. 同一凭证重放 → `-4`（singleUse）；
+ *   4. T1 的 finish 凭证收口 → `0`、state=done；
+ *   5. finish 凭证重放 → `-4`。
+ */
+int RunConsumeApprovals()
+{
+    std::vector<std::string> lines;
+    if (!WaitLines(APPROVAL_IDS_FILE, 5, 60, lines)) {
+        CrossLog("[shuyuan-v2] approval ids missing");
+        return 89;
+    }
+    std::vector<std::string> okLines;
+    if (!WaitLines(APPROVAL_OK_FILE, 1, 60, okLines)) {
+        CrossLog("[shuyuan-v2] approval ok marker missing");
+        return 89;
+    }
+    const std::string t1 = lines[0];
+    const std::string t2 = lines[1];
+    const std::string idDispatch = lines[3];
+    const std::string idFinish = lines[4];
+
+    auto heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
+    auto lingzhong = WaitSa<ILingzhongService>(LINGZHONG_SA_ID, "lingzhong");
+    if (heming == nullptr || lingzhong == nullptr) {
+        return 90;
+    }
+
+    std::string collabId;
+    const int32_t mismatchRet = heming->DispatchPlanWithApproval(t2, "cr005-v2", idDispatch,
+        collabId);
+    CrossLog("[shuyuan-v2] mismatch dispatch T2=%s ret=%d", t2.c_str(), mismatchRet);
+    CrossCheck("v2_digest_mismatch_denied", mismatchRet == SHUYUAN_ERR_PERMISSION_DENIED, 91);
+
+    collabId.clear();
+    const int32_t dispatchRet = heming->DispatchPlanWithApproval(t1, "cr005-v2", idDispatch,
+        collabId);
+    CrossLog("[shuyuan-v2] approved dispatch T1=%s ret=%d collab=%s", t1.c_str(), dispatchRet,
+        collabId.c_str());
+    CrossCheck("v2_dispatch_ok", dispatchRet == SHUYUAN_OK, 92);
+
+    collabId.clear();
+    const int32_t replayDispatchRet = heming->DispatchPlanWithApproval(t1, "cr005-v2", idDispatch,
+        collabId);
+    CrossLog("[shuyuan-v2] replay dispatch ret=%d", replayDispatchRet);
+    CrossCheck("v2_dispatch_replay_denied", replayDispatchRet == SHUYUAN_ERR_PERMISSION_DENIED, 93);
+
+    std::string finalState;
+    const int32_t finishRet = lingzhong->FinishTaskWithApproval(t1, "cr005-v2", idFinish,
+        finalState);
+    CrossLog("[shuyuan-v2] approved finish T1=%s ret=%d state=%s", t1.c_str(), finishRet,
+        finalState.c_str());
+    CrossCheck("v2_finish_ok", finishRet == SHUYUAN_OK && finalState == "done", 94);
+
+    std::string replayState;
+    const int32_t replayFinishRet = lingzhong->FinishTaskWithApproval(t1, "cr005-v2", idFinish,
+        replayState);
+    CrossLog("[shuyuan-v2] replay finish ret=%d", replayFinishRet);
+    CrossCheck("v2_finish_replay_denied", replayFinishRet == SHUYUAN_ERR_PERMISSION_DENIED, 95);
+
+    CrossLog("[shuyuan-v2] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
+    return g_crossFailed == 0 ? 0 : 96;
+}
+
 } // namespace
 
 /**
  * `--create-root-task`：root 建任务，留给 system 越权。
  * `--cross-owner-probe`：system 对 root 任务做越权派发/收口，期望 `-4`。
+ * `--request-cross-owner-approvals` / `--approve-cross-owner` / `--consume-cross-owner-approvals`：
+ * CR-005 V2 放行通道的跨 UID 三段式（system 申请 → root 审批 → system 持凭证放行）。
  */
 int RunShuyuanCrossOwnerCli(int argc, char **argv)
 {
     std::string logPath = CROSS_OWNER_LOG;
     bool create = false;
     bool probe = false;
+    bool request = false;
+    bool approve = false;
+    bool consume = false;
     // 与 --approval-probe 同理：调用方传 argv+1，模式标志在 argv[0]，必须从 0 扫。
     for (int i = 0; i < argc; ++i) {
         if (std::strcmp(argv[i], "--create-root-task") == 0) {
             create = true;
         } else if (std::strcmp(argv[i], "--cross-owner-probe") == 0) {
             probe = true;
+        } else if (std::strcmp(argv[i], "--request-cross-owner-approvals") == 0) {
+            request = true;
+        } else if (std::strcmp(argv[i], "--approve-cross-owner") == 0) {
+            approve = true;
+        } else if (std::strcmp(argv[i], "--consume-cross-owner-approvals") == 0) {
+            consume = true;
         } else if (std::strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
             logPath = argv[++i];
         }
     }
-    if (create == probe) {
-        std::fprintf(stderr,
-            "usage: shuyuan_status --create-root-task | --cross-owner-probe [--log path]\n");
+    const int modes = static_cast<int>(create) + static_cast<int>(probe) +
+        static_cast<int>(request) + static_cast<int>(approve) + static_cast<int>(consume);
+    if (modes != 1) {
+        std::fprintf(stderr, "usage: shuyuan_status --create-root-task | --cross-owner-probe | "
+            "--request-cross-owner-approvals | --approve-cross-owner | "
+            "--consume-cross-owner-approvals [--log path]\n");
         return 82;
     }
 
@@ -221,10 +421,22 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
         std::fprintf(stderr, "[shuyuan-cross-owner] cannot open log %s\n", logPath.c_str());
         return 83;
     }
-    CrossLog("[shuyuan-cross-owner] uid=%d mode=%s", static_cast<int>(getuid()),
-        create ? "create-root-task" : "cross-owner-probe");
+    const char *modeName = create ? "create-root-task" : (probe ? "cross-owner-probe" :
+        (request ? "request-approvals" : (approve ? "approve" : "consume-approvals")));
+    CrossLog("[shuyuan-cross-owner] uid=%d mode=%s", static_cast<int>(getuid()), modeName);
 
-    int rc = create ? RunCreateRootTask() : RunCrossOwnerProbe();
+    int rc = 82;
+    if (create) {
+        rc = RunCreateRootTask();
+    } else if (probe) {
+        rc = RunCrossOwnerProbe();
+    } else if (request) {
+        rc = RunRequestApprovals();
+    } else if (approve) {
+        rc = RunApproveApprovals();
+    } else {
+        rc = RunConsumeApprovals();
+    }
     std::fclose(g_crossLog);
     return rc;
 }

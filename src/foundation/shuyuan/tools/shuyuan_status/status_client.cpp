@@ -160,7 +160,10 @@ int main(int argc, char **argv)
         return RunShuyuanApprovalCli(argc - 1, argv + 1);
     }
     if (argc > 1 && (std::strcmp(argv[1], "--create-root-task") == 0 ||
-        std::strcmp(argv[1], "--cross-owner-probe") == 0)) {
+        std::strcmp(argv[1], "--cross-owner-probe") == 0 ||
+        std::strcmp(argv[1], "--request-cross-owner-approvals") == 0 ||
+        std::strcmp(argv[1], "--approve-cross-owner") == 0 ||
+        std::strcmp(argv[1], "--consume-cross-owner-approvals") == 0)) {
         return RunShuyuanCrossOwnerCli(argc - 1, argv + 1);
     }
     const int timeoutSec = ReadTimeout();

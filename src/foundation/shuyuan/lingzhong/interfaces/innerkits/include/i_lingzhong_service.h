@@ -33,6 +33,7 @@ public:
         ACQUIRE_RESOURCE = 9,
         RELEASE_RESOURCE = 10,
         GET_RESOURCE_UNITS = 11,
+        FINISH_TASK_WITH_APPROVAL = 12,
     };
 
     /** 挂接一个任务实例，纳入闭环管理。 */
@@ -55,6 +56,16 @@ public:
 
     /** 查询本层是否就绪（IPC 可响应）。进程启动 ≠ 服务就绪。 */
     virtual int32_t IsReady(bool& ready) = 0;
+
+    /**
+     * 带审批凭证的收口（CR-005 放行通道）。
+     * 只对“特权身份跨属主”生效：属主本人仍走 FinishTask；非特权跨属主仍直接拒绝。
+     * 服务侧以 subject=`uid:<callerUid>`、action=`finish:<taskId>` 向敬止(9905)
+     * 调用 PreAuthorizeWithApproval，凭证必须由同一主体/动作申请并经 root 确认。
+     * 追加在接口末尾：不打乱既有虚表槽位。
+     */
+    virtual int32_t FinishTaskWithApproval(const std::string& taskId, const std::string& result,
+        const std::string& approvalId, std::string& finalState) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.ILingzhongService");
 };

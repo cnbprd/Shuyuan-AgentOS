@@ -34,6 +34,18 @@ int32_t LingzhongServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data
             }
             return SHUYUAN_OK;
         }
+        case FINISH_TASK_WITH_APPROVAL: {
+            std::string taskId = data.ReadString();
+            std::string result = data.ReadString();
+            std::string approvalId = data.ReadString();
+            std::string finalState;
+            int32_t err = FinishTaskWithApproval(taskId, result, approvalId, finalState);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteString(finalState);
+            }
+            return SHUYUAN_OK;
+        }
         case GET_FINAL_STATE: {
             std::string taskId = data.ReadString();
             std::string state;

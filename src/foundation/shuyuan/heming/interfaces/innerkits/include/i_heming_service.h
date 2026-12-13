@@ -30,6 +30,7 @@ public:
         DISPATCH_PLAN = 1,
         GET_COLLAB_STATUS = 2,
         IS_READY = 3,
+        DISPATCH_PLAN_WITH_APPROVAL = 4,
     };
 
     /**
@@ -53,6 +54,18 @@ public:
 
     /** 查询本层是否就绪（IPC 可响应）。进程启动 ≠ 服务就绪。 */
     virtual int32_t IsReady(bool& ready) = 0;
+
+    /**
+     * 带审批凭证的派发（CR-005 放行通道）。
+     * 只对“特权身份跨属主”生效：属主本人仍走 DispatchPlan；非特权跨属主仍直接拒绝。
+     * 服务侧以 subject=`uid:<callerUid>`、action=`dispatch:<planId>` 向敬止(9905)
+     * 调用 PreAuthorizeWithApproval，凭证必须由同一主体/动作申请并经 root 确认。
+     * 追加在接口末尾：不打乱既有虚表槽位。
+     * @return SHUYUAN_OK 成功；其余同 DispatchPlan，另加凭证不通过返回
+     *         SHUYUAN_ERR_PERMISSION_DENIED。
+     */
+    virtual int32_t DispatchPlanWithApproval(const std::string& planId, const std::string& steps,
+        const std::string& approvalId, std::string& collabId) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.IHemingService");
 };

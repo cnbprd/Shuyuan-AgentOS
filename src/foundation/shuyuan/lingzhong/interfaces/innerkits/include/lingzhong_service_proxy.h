@@ -23,6 +23,9 @@ public:
     int32_t GetTaskResult(const std::string& taskId, std::string& result) override;
     int32_t IsReady(bool& ready) override;
 
+    int32_t FinishTaskWithApproval(const std::string& taskId, const std::string& result,
+        const std::string& approvalId, std::string& finalState) override;
+
 private:
     static inline BrokerDelegator<LingzhongServiceProxy> delegator_;
 };

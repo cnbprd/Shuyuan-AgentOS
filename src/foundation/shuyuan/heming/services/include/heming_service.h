@@ -30,6 +30,8 @@ public:
 
     int32_t DispatchPlan(const std::string& planId, const std::string& steps,
         std::string& collabId) override;
+    int32_t DispatchPlanWithApproval(const std::string& planId, const std::string& steps,
+        const std::string& approvalId, std::string& collabId) override;
     int32_t GetCollabStatus(const std::string& collabId, std::string& status) override;
     int32_t IsReady(bool& ready) override;
 

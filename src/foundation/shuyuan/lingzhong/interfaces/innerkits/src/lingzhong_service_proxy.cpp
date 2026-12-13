@@ -117,5 +117,29 @@ int32_t LingzhongServiceProxy::IsReady(bool& ready)
     return err;
 }
 
+int32_t LingzhongServiceProxy::FinishTaskWithApproval(const std::string& taskId,
+    const std::string& result, const std::string& approvalId, std::string& finalState)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteString(result);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(FINISH_TASK_WITH_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        finalState = reply.ReadString();
+    }
+    return err;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

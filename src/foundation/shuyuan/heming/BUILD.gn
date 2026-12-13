@@ -16,6 +16,7 @@ ohos_shared_library("heming_service") {
         "services/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
         "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
+        "//foundation/shuyuan/jingzhi/interfaces/innerkits/include",
         "//commonlibrary/c_utils/base/include",
     ]
 
@@ -26,6 +27,7 @@ ohos_shared_library("heming_service") {
         "//commonlibrary/c_utils/base:utils",
         "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
         "//foundation/shuyuan/lingtai:lingtai_interfaces",
+        "//foundation/shuyuan/jingzhi:jingzhi_interfaces",
     ]
 
     part_name = "heming"

@@ -50,8 +50,12 @@ public:
         int64_t units, std::string& receipt) override;
     int32_t GetResourceUnits(const std::string& taskId, int64_t& units) override;
     int32_t IsReady(bool& ready) override;
+    int32_t FinishTaskWithApproval(const std::string& taskId, const std::string& result,
+        const std::string& approvalId, std::string& finalState) override;
 
 private:
+    int32_t FinishTaskInternal(const std::string& taskId, const std::string& result,
+        std::string& finalState);
     int32_t NotifyLingtaiStatus(const std::string& taskId, const std::string& state);
     static std::string LegacyStateName(Closure::TaskState state);
     void StartTtlScanner();

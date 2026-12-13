@@ -4,6 +4,8 @@
  */
 #include "lingzhong_service.h"
 #include "lingtai_service_proxy.h"
+#include "i_jingzhi_service.h"
+#include "jingzhi_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "hilog/log.h"
@@ -332,7 +334,14 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
     if (check != SHUYUAN_OK) {
         return check;
     }
+    return FinishTaskInternal(taskId, result, finalState);
+}
 
+// 已完成属主/审批校验后的实际收口动作。FinishTask 与 FinishTaskWithApproval 共用，
+// 避免 V2 再走一遍“特权跨属主”守卫把自己拒掉。
+int32_t LingzhongService::FinishTaskInternal(const std::string& taskId,
+    const std::string& result, std::string& finalState)
+{
     // 旧接口兼容：沿合法路径补到 SUCCEEDED，并写入 resultSummary。
     // 中间状态会逐条记入 TaskLedger，不是一步跳态。
     Closure::TaskRecord record;
@@ -373,6 +382,62 @@ int32_t LingzhongService::FinishTask(const std::string& taskId, const std::strin
     HiLog::Info(LABEL, "Task %{public}s finished, result length=%{public}zu, version=%{public}s.",
         taskId.c_str(), result.size(), std::to_string(record.version).c_str());
     return SHUYUAN_OK;
+}
+
+int32_t LingzhongService::FinishTaskWithApproval(const std::string& taskId,
+    const std::string& result, const std::string& approvalId, std::string& finalState)
+{
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    int32_t ownerUid = -1;
+    const int32_t ownerRet = QueryTaskOwner(taskId, ownerUid);
+    if (ownerRet != SHUYUAN_OK) {
+        return ownerRet;
+    }
+    // 属主本人不需要审批：与旧接口同一语义。
+    if (callerUid == ownerUid) {
+        return FinishTask(taskId, result, finalState);
+    }
+    if (!IsPrivilegedUid(callerUid) || approvalId.empty()) {
+        HiLog::Error(LABEL,
+            "FinishTaskWithApproval denied: task=%{public}s caller=%{public}d owner=%{public}d "
+            "approval=%{public}s.",
+            taskId.c_str(), callerUid, ownerUid, approvalId.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto remote = samgr->GetSystemAbility(JINGZHI_SA_ID);
+    if (remote == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto jingzhi = iface_cast<IJingzhiService>(remote);
+    if (jingzhi == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    const std::string subject = "uid:" + std::to_string(callerUid);
+    const std::string action = "finish:" + taskId;
+    int32_t verdict = VERDICT_DENY;
+    std::string reason;
+    const int32_t gated = jingzhi->PreAuthorizeWithApproval(subject, action, approvalId,
+        verdict, reason);
+    if (gated != SHUYUAN_OK || verdict != VERDICT_ALLOW) {
+        HiLog::Error(LABEL,
+            "FinishTaskWithApproval denied: task=%{public}s gated=%{public}d verdict=%{public}d "
+            "reason=%{public}s.",
+            taskId.c_str(), gated, verdict, reason.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    HiLog::Info(LABEL,
+        "FinishTaskWithApproval approved: task=%{public}s approval=%{public}s caller=%{public}d "
+        "owner=%{public}d.",
+        taskId.c_str(), approvalId.c_str(), callerUid, ownerUid);
+    return FinishTaskInternal(taskId, result, finalState);
 }
 
 int32_t LingzhongService::GetTaskResult(const std::string& taskId, std::string& result)

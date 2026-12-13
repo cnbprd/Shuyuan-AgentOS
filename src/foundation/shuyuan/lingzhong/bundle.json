@@ -1,53 +1,54 @@
 {
-    "name": "@ohos/lingzhong",
-    "description": "Shuyuan AgentOS - Lingzhong closure system ability (SA 9904): task lifecycle closure and final state",
-    "version": "5.1.0",
-    "license": "Apache-2.0",
-    "publishAs": "code-segment",
-    "segment": {
-        "destPath": "foundation/shuyuan/lingzhong"
+  "name": "@ohos/lingzhong",
+  "description": "Shuyuan AgentOS - Lingzhong closure system ability (SA 9904): task lifecycle closure and final state",
+  "version": "5.1.0",
+  "license": "Apache-2.0",
+  "publishAs": "code-segment",
+  "segment": {
+    "destPath": "foundation/shuyuan/lingzhong"
+  },
+  "dirs": {},
+  "scripts": {},
+  "component": {
+    "name": "lingzhong",
+    "subsystem": "shuyuan",
+    "syscap": [],
+    "features": [],
+    "adapted_system_type": [
+      "standard"
+    ],
+    "rom": "160KB",
+    "ram": "1MB",
+    "deps": {
+      "components": [
+        "safwk",
+        "ipc",
+        "hilog",
+        "lingtai",
+        "jingzhi"
+      ],
+      "third_party": []
     },
-    "dirs": {},
-    "scripts": {},
-    "component": {
-        "name": "lingzhong",
-        "subsystem": "shuyuan",
-        "syscap": [],
-        "features": [],
-        "adapted_system_type": [
-            "standard"
-        ],
-        "rom": "160KB",
-        "ram": "1MB",
-        "deps": {
-            "components": [
-                "safwk",
-                "ipc",
-                "hilog",
-                "lingtai"
-            ],
-            "third_party": []
-        },
-        "build": {
-            "sub_component": [
-                "//foundation/shuyuan/lingzhong:lingzhong_service",
-                "//foundation/shuyuan/lingzhong/services/etc:etc",
-                "//foundation/shuyuan/lingzhong/sa_profile:lingzhong_sa_profile"
-            ],
-            "inner_kits": [
-                {
-                    "header": {
-                        "header_base": "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
-                        "header_files": [
-                            "i_lingzhong_service.h",
-                            "lingzhong_closure_proxy.h",
-                            "lingzhong_service_proxy.h"
-                        ]
-                    },
-                    "name": "//foundation/shuyuan/lingzhong:lingzhong_interfaces"
-                }
-            ],
-            "test": []
+    "build": {
+      "sub_component": [
+        "//foundation/shuyuan/lingzhong:lingzhong_service",
+        "//foundation/shuyuan/lingzhong/services/etc:etc",
+        "//foundation/shuyuan/lingzhong/sa_profile:lingzhong_sa_profile"
+      ],
+      "inner_kits": [
+        {
+          "header": {
+            "header_base": "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
+            "header_files": [
+              "i_lingzhong_service.h",
+              "lingzhong_closure_proxy.h",
+              "lingzhong_service_proxy.h"
+            ]
+          },
+          "name": "//foundation/shuyuan/lingzhong:lingzhong_interfaces"
         }
+      ],
+      "test": []
     }
+  }
 }

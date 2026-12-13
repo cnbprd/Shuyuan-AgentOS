@@ -58,6 +58,30 @@ int32_t HemingServiceProxy::GetCollabStatus(const std::string& collabId, std::st
     return err;
 }
 
+int32_t HemingServiceProxy::DispatchPlanWithApproval(const std::string& planId,
+    const std::string& steps, const std::string& approvalId, std::string& collabId)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(planId);
+    data.WriteString(steps);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(DISPATCH_PLAN_WITH_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        collabId = reply.ReadString();
+    }
+    return err;
+}
+
 int32_t HemingServiceProxy::IsReady(bool& ready)
 {
     MessageParcel data;

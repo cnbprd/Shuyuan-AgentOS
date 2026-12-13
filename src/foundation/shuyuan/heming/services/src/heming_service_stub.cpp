@@ -47,6 +47,18 @@ int32_t HemingServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             }
             return SHUYUAN_OK;
         }
+        case DISPATCH_PLAN_WITH_APPROVAL: {
+            std::string planId = data.ReadString();
+            std::string steps = data.ReadString();
+            std::string approvalId = data.ReadString();
+            std::string collabId;
+            int32_t err = DispatchPlanWithApproval(planId, steps, approvalId, collabId);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteString(collabId);
+            }
+            return SHUYUAN_OK;
+        }
         default:
             return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
     }

@@ -17,6 +17,7 @@ ohos_shared_library("lingzhong_service") {
         "closure/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
         "//foundation/shuyuan/lingtai/interfaces/innerkits/include",
+        "//foundation/shuyuan/jingzhi/interfaces/innerkits/include",
     ]
 
     deps = [
@@ -26,6 +27,7 @@ ohos_shared_library("lingzhong_service") {
         "//commonlibrary/c_utils/base:utils",
         "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy:samgr_proxy",
         "//foundation/shuyuan/lingtai:lingtai_interfaces",
+        "//foundation/shuyuan/jingzhi:jingzhi_interfaces",
         ":lingzhong_closure_core",
     ]
 
@@ -89,3 +91,4 @@ ohos_static_library("lingzhong_closure_core") {
 
     part_name = "lingzhong"
 }
+

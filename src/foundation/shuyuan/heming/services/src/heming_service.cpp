@@ -4,6 +4,8 @@
  */
 #include "heming_service.h"
 #include "lingtai_service_proxy.h"
+#include "i_jingzhi_service.h"
+#include "jingzhi_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "hilog/log.h"
@@ -114,6 +116,73 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
         "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d owner=%{public}d steps_bytes=%{public}s.",
         planId.c_str(), collabId.c_str(), callerUid, ownerUid,
         std::to_string(stepsBytes).c_str());
+    return SHUYUAN_OK;
+}
+
+int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
+    const std::string& steps, const std::string& approvalId, std::string& collabId)
+{
+    if (planId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const size_t stepsBytes = steps.size();
+    if (stepsBytes > HEMING_MAX_PLAN_STEPS_BYTES) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    int32_t ownerUid = -1;
+    const int32_t ownerRet = QueryTaskOwner(planId, ownerUid);
+    if (ownerRet != SHUYUAN_OK) {
+        return ownerRet;
+    }
+    // 属主本人不需要审批：与旧接口保持同一语义。
+    if (callerUid == ownerUid) {
+        return DispatchPlan(planId, steps, collabId);
+    }
+    // 只有特权身份可以“代别人派发”，且必须持凭证；非特权仍直接拒绝。
+    if (!IsPrivilegedUid(callerUid) || approvalId.empty()) {
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval denied: plan=%{public}s caller=%{public}d owner=%{public}d "
+            "approval=%{public}s.",
+            planId.c_str(), callerUid, ownerUid, approvalId.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+
+    // 向敬止消费凭证。主体/动作必须与申请时完全一致，任务绑定靠 action 串里的 taskId。
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto remote = samgr->GetSystemAbility(JINGZHI_SA_ID);
+    if (remote == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto jingzhi = iface_cast<IJingzhiService>(remote);
+    if (jingzhi == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    const std::string subject = "uid:" + std::to_string(callerUid);
+    const std::string action = "dispatch:" + planId;
+    int32_t verdict = VERDICT_DENY;
+    std::string reason;
+    const int32_t gated = jingzhi->PreAuthorizeWithApproval(subject, action, approvalId,
+        verdict, reason);
+    if (gated != SHUYUAN_OK || verdict != VERDICT_ALLOW) {
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval denied: plan=%{public}s gated=%{public}d verdict=%{public}d "
+            "reason=%{public}s.",
+            planId.c_str(), gated, verdict, reason.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    collabSeq_++;
+    collabId = "C-" + std::to_string(3000 + collabSeq_);
+    collabStatus_[collabId] = "dispatched";
+    HiLog::Info(LABEL,
+        "Plan %{public}s dispatched with approval %{public}s as collab %{public}s, caller uid=%{public}d "
+        "owner=%{public}d.",
+        planId.c_str(), approvalId.c_str(), collabId.c_str(), callerUid, ownerUid);
     return SHUYUAN_OK;
 }
 
