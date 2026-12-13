@@ -27,6 +27,7 @@
 #include "lingtai_service_proxy.h"
 #include "heming_service_proxy.h"
 #include "lingzhong_service_proxy.h"
+#include "lingzhong_closure_proxy.h"
 #include "jingzhi_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
@@ -261,9 +262,9 @@ int RunRequestApprovals()
         return 85;
     }
     const std::string subject = "uid:" + std::to_string(static_cast<int>(getuid()));
-    // dispatch/finish 是 CR-005；attach/deadline 是 CR-010 的统一网关入口。
+    // dispatch/finish 是 CR-005；attach/deadline/transition 是 CR-010 的统一网关入口。
     const std::vector<std::string> actions = { "dispatch:" + t1, "finish:" + t1,
-        "attach:" + t3, "deadline:" + t1 };
+        "attach:" + t3, "deadline:" + t1, "transition:" + t3 };
     std::vector<std::string> ids;
     for (const auto& action : actions) {
         int32_t verdict = VERDICT_DENY;
@@ -284,11 +285,13 @@ int RunRequestApprovals()
         CrossLog("[shuyuan-v2] cannot write %s", APPROVAL_IDS_FILE);
         return 85;
     }
-    std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n", t1.c_str(), t2.c_str(), t3.c_str(),
-        subject.c_str(), ids[0].c_str(), ids[1].c_str(), ids[2].c_str(), ids[3].c_str());
+    std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n", t1.c_str(), t2.c_str(), t3.c_str(),
+        subject.c_str(), ids[0].c_str(), ids[1].c_str(), ids[2].c_str(), ids[3].c_str(),
+        ids[4].c_str());
     std::fclose(file);
-    CrossLog("[shuyuan-v2] T1=%s T2=%s T3=%s ids=%s,%s,%s,%s", t1.c_str(), t2.c_str(),
-        t3.c_str(), ids[0].c_str(), ids[1].c_str(), ids[2].c_str(), ids[3].c_str());
+    CrossLog("[shuyuan-v2] T1=%s T2=%s T3=%s ids=%s,%s,%s,%s,%s", t1.c_str(), t2.c_str(),
+        t3.c_str(), ids[0].c_str(), ids[1].c_str(), ids[2].c_str(), ids[3].c_str(),
+        ids[4].c_str());
     return 0;
 }
 
@@ -296,7 +299,7 @@ int RunRequestApprovals()
 int RunApproveApprovals()
 {
     std::vector<std::string> lines;
-    if (!WaitLines(APPROVAL_IDS_FILE, 8, 40, lines)) {
+    if (!WaitLines(APPROVAL_IDS_FILE, 9, 40, lines)) {
         CrossLog("[shuyuan-v2] approval request file %s not ready", APPROVAL_IDS_FILE);
         return 86;
     }
@@ -332,7 +335,7 @@ int RunApproveApprovals()
 int RunConsumeApprovals()
 {
     std::vector<std::string> lines;
-    if (!WaitLines(APPROVAL_IDS_FILE, 8, 60, lines)) {
+    if (!WaitLines(APPROVAL_IDS_FILE, 9, 60, lines)) {
         CrossLog("[shuyuan-v2] approval ids missing");
         return 89;
     }
@@ -348,10 +351,21 @@ int RunConsumeApprovals()
     const std::string idFinish = lines[5];
     const std::string idAttach = lines[6];
     const std::string idDeadline = lines[7];
+    const std::string idTransition = lines[8];
 
     auto heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
     auto lingzhong = WaitSa<ILingzhongService>(LINGZHONG_SA_ID, "lingzhong");
     if (heming == nullptr || lingzhong == nullptr) {
+        return 90;
+    }
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return 90;
+    }
+    sptr<IRemoteObject> lingzhongRemote = samgr->GetSystemAbility(LINGZHONG_SA_ID);
+    LingzhongClosureProxy closure(lingzhongRemote);
+    if (!closure.IsValid()) {
+        CrossLog("[shuyuan-v2] lingzhong closure proxy invalid");
         return 90;
     }
 
@@ -385,6 +399,36 @@ int RunConsumeApprovals()
     CrossLog("[shuyuan-v2] cr010 replay deadline ret=%d", deadlineReplay);
     CrossCheck("cr010_deadline_replay_denied",
         deadlineReplay == SHUYUAN_ERR_PERMISSION_DENIED, 101);
+
+    // T3 已被 attach 到 ADMITTED（version=2）；下一跳 ADMITTED→PLANNING(2) 走 transition 网关。
+    std::string transitionState;
+    const int32_t transitionNoToken = closure.TransitionTask(t3, 2, 2,
+        "", "", "", 0, 0, transitionState);
+    CrossLog("[shuyuan-v2] cr010 transition no-token ret=%d", transitionNoToken);
+    CrossCheck("cr010_transition_no_token_denied",
+        transitionNoToken == SHUYUAN_ERR_PERMISSION_DENIED, 97);
+
+    transitionState.clear();
+    const int32_t transitionMismatch = lingzhong->TransitionTaskWithApproval(t1, 2, 2,
+        "", "", "", 0, 0, idTransition, transitionState);
+    CrossLog("[shuyuan-v2] cr010 transition-token on T1 ret=%d", transitionMismatch);
+    CrossCheck("cr010_transition_mismatch_denied",
+        transitionMismatch == SHUYUAN_ERR_PERMISSION_DENIED, 98);
+
+    transitionState.clear();
+    const int32_t transitionRet = lingzhong->TransitionTaskWithApproval(t3, 2, 2,
+        "", "", "", 0, 0, idTransition, transitionState);
+    CrossLog("[shuyuan-v2] cr010 approved transition T3=%s ret=%d state=%s", t3.c_str(),
+        transitionRet, transitionState.c_str());
+    CrossCheck("cr010_transition_ok",
+        transitionRet == SHUYUAN_OK && transitionState == "PLANNING", 99);
+
+    transitionState.clear();
+    const int32_t transitionReplay = lingzhong->TransitionTaskWithApproval(t3, 2, 2,
+        "", "", "", 0, 0, idTransition, transitionState);
+    CrossLog("[shuyuan-v2] cr010 replay transition ret=%d", transitionReplay);
+    CrossCheck("cr010_transition_replay_denied",
+        transitionReplay == SHUYUAN_ERR_PERMISSION_DENIED, 100);
 
     std::string collabId;
     const int32_t mismatchRet = heming->DispatchPlanWithApproval(t2, "cr005-v2", idDispatch,
