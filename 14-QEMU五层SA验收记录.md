@@ -434,10 +434,11 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 
 ## 21. 结构化授权审批人分离（2026-12-14）
 
-- 产品/架构：`system_baigong8.img` 从 `system_baigong7.img` 复制，替换 `shuyuan_status`（94,256 B，SHA-256 `28fa1ca2...`）和 `shuyuan_baigong`（51,744 B，SHA-256 `49e767e1...`，仅注释修正后重建）；`libjingzhi_service.z.so` 仍为 5.1 的 fail-closed 版（133,648 B，SHA-256 `edf3e630...`）；userdata 从 `userdata_CR15_clean0.img` 新复制为 `userdata_baigong_owner7.img`（运行前 `ad226f73...`，运行后含日志 `07b25be2...`）。
-- 正向：system(1000) 建自己所属任务 `T-1797183365155810-156-7`，申请私有 `file.read` 得到 `PENDING` + `apr_1cc1777d45c5f850`；system 自批返回 `-4`；root 独立 `Approve` 返回 `0`；system 消费返回 `verdict=ALLOW reason=approval consumed, approver uid=0`，读取 `private.txt` 34 B、SHA-256 `26a0da88...`；重放返回 `DENY reason=unknown approval id`。
+- 产品/架构：`system_baigong8.img` 从 `system_baigong7.img` 复制，替换 `shuyuan_status`（94,256 B，SHA-256 `28fa1ca2...`）和 `shuyuan_baigong`（51,744 B，SHA-256 `49e767e1...`，仅注释修正后重建）；`libjingzhi_service.z.so` 仍为 5.1 的 fail-closed 版（133,648 B，SHA-256 `edf3e630...`）；userdata 由 `scripts/qemu-clean-userdata.sh` 从 `userdata_CR15_clean0.img` 生成 `userdata_baigong_owner10.img`（删除旧 WAL/marker；运行前 `c75bbc5f...`，运行后含日志 `0357b223...`）。
+- 正向：system(1000) 建自己所属任务 `T-1797187728770524-158-7`，申请私有 `file.read` 得到 `PENDING` + `apr_c0c444a363a6d7e9`；system 自批返回 `-4`；root 独立 `Approve` 返回 `0`；system 消费返回 `verdict=ALLOW reason=approval consumed, approver uid=0`，读取 `private.txt` 34 B、SHA-256 `26a0da88...`；重放返回 `DENY reason=unknown approval id`。
 - 负向：root 用自己 UID 消费 system 的已批准凭证，返回 `verdict=DENY reason=task owner mismatch`；root 不能替 system 执行，证明“审批人不等于执行人”。
+- 百工同一轮复跑：`shuyuan_baigong exit code : 0`、`result=PASS`、`baigong_shell_denied=ok`、`baigong_disguise_denied=ok`；干净 userdata 下 `shuyuan_closure_typed_test exit code : 0`（不再因旧 WAL 报 exit 32）。
 - 断言：`structured_request_pending=ok`、`structured_system_self_approve_denied=ok`、`structured_root_approve_ok=ok`、`structured_root_cannot_consume_other_task=ok`、`structured_cross_uid_approval_allow=ok`、`structured_cross_uid_read_ok=ok`、`structured_cross_uid_replay_denied=ok`；`owner-root rc=0`、`owner-system rc=0`、guard exit 0；跨属主负向 `structured_cross_owner_denied=ok`。
-- 证据 [`evidence/2026-12-14-structured-approver-separation/`](evidence/2026-12-14-structured-approver-separation/)（`qemu-owner7.log`、三段式日志、`SHA256SUMS`）。百工主链路本轮未重跑（`main.cpp` 仅注释改动），`result=PASS` 沿用 §20 的 owner4 证据。
+- 证据 [`evidence/2026-12-14-structured-approver-separation/`](evidence/2026-12-14-structured-approver-separation/)（`qemu-owner10.log`、`baigong-result.log`、三段式日志、`SHA256SUMS`）。
 - CI：`compliance` #174（run `49142317363`）success；`host-tests` 未因本提交触发（workflow 路径不含 `jingzhi/security/**`），本地 `73/73`。
 - 边界：只证明 system 申请 / root 批准 / system 消费；未证明多级审批、双人规则、审批 UI、持久化/外部锚定，root 仍是唯一审批 UID。
