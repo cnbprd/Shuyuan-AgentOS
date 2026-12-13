@@ -424,9 +424,10 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 
 ## 20. 结构化授权任务属主绑定（2026-12-14）
 
-- 产品/架构：`system_baigong4.img` 从 `system_baigong3.img` 复制，替换带 `TaskOwnerLookup` 的 `libjingzhi_service.z.so`（133,448 B，SHA-256 `28f2d0eb...`）、新的 `shuyuan_status`（74,384 B，SHA-256 `fd674c1b...`）；userdata 从 `userdata_CR15_clean0.img` 新复制为 `userdata_baigong_owner2.img`。
-- 正向：百工 `file.read` 主链路仍 `[shuyuan-baigong] result=PASS`，任务 `T-1797180713215125-157-1`，approval `apr_92c1b51ade7dd9ad`，私有文件 34 B。
+- 产品/架构：`system_baigong5.img` 从 `system_baigong4.img` 复制，替换带 `TaskOwnerLookup` + fail-closed 默认的 `libjingzhi_service.z.so`（133,648 B，SHA-256 `edf3e630...`）、修正日志路径的 `shuyuan_owner_system.sh`；userdata 从 `userdata_CR15_clean0.img` 新复制为 `userdata_baigong_owner4.img`。
+- 正向：百工 `file.read` 主链路仍 `[shuyuan-baigong] result=PASS`，任务 `T-1797181595664726-157-2`，approval `apr_e529e8e757db29eb`，私有文件 34 B。
 - 负向：system(1000) 对 root 的 T1 调 `AuthorizeToolCall(file.read,T1)`，`ret=0 verdict=1 reason=task owner mismatch`；断言 `structured_cross_owner_denied=ok`。
-- 同轮 `cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`、`shuyuan_guard_test exit code : 0`；日志 `qemu_owner2.log`，证据目录 [`evidence/2026-12-14-structured-task-owner/`](evidence/2026-12-14-structured-task-owner/)。
-- 提交 `0451c03`、`04dc9c6`；CI `compliance` #172 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502235`）、`host-tests` #16 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502344`，security + closure）。
+- 同轮 `cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`、`owner-root rc=0`、`owner-system rc=0`、`shuyuan_guard_test exit code : 0`；日志 `qemu-owner4.log`，证据目录 [`evidence/2026-12-14-structured-task-owner/`](evidence/2026-12-14-structured-task-owner/)。
+- 主机 `73/73`：在 owner missing/mismatch 之外新增 `structured_task_owner_unconfigured_denied`，证明未注入 `TaskOwnerLookup` 时不会静默跳过。
+- 提交 `0451c03`、`04dc9c6`、`74ab2d2`；CI `compliance` #172 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502235`）、`host-tests` #16 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502344`，security + closure）。73/73 与 fail-closed 默认的后续提交 `8dcd3a8`。
 - 边界：root 自批、审批人分离、审批持久化/UI、审计 WORM、`subject` 强身份、3A6000 真机仍未证明。详见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) §5.1 与 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-012。
