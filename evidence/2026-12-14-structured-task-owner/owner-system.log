@@ -1,0 +1,3 @@
+[owner-system] start uid=1000
+[shuyuan-cross-owner] cannot open log /data/local/tmp/shuyuan_cross_owner.log
+[owner-system] rc=83

@@ -416,8 +416,16 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 产品/架构：`qemu-x86_64-linux-min`，q35 QEMU；`system_baigong3.img` 由 `system_CR15_wg3d.img` 复制，替换知止服务/接口库，注入 `shuyuan_baigong` 与 init cfg；userdata 从 `userdata_CR15_clean0.img` 新复制。
 - 主链路：灵台建任务/挂接 → 知止 `AuthorizeToolCall` → 和鸣属主派发 → 百工受限 `file.read` → 令终 `FinishTask` → 知止审计；最终 `result=PASS`，任务 `T-1797179011818660-151-1`，approval `apr_1a0d7c4b0e0a5c1e`，私有文件 34 B、内容 SHA-256 `26a0da88...`。
 - 负向全部在设备上出现：无审批 `PENDING`、未确认 `PENDING`、重放 `DENY`、`shell.exec` `DENY`、路径/摘要错配 `DENY`、`file.read` 头 + shell 摘要伪装 `DENY`。
-- 主机安全核心 `total=69 failed=0`；`shuyuan_guard_test` 在保留旧 `shuyuan_status` 二进制的镜像上 `exit code : 0`，不再 segfault。
+- 主机安全核心 `total=70 failed=0`；`shuyuan_guard_test` 在保留旧 `shuyuan_status` 二进制的镜像上 `exit code : 0`，不再 segfault。
 - ABI 回归：首版把 `AuthorizeToolCall` 插在 `IsReady` 后，旧 `shuyuan_status` 虚表槽位错位并在 `libutils.z.so` segfault；移到 `IJingzhiService` 末尾并重建后消除。证据 `qemu-baigong-prefix.log` vs `qemu-baigong-fix.log`。
 - 基线对照：`qemu-base-check.log`（未替换知止库）仍有 `shuyuan_closure_typed_test exit 32`；`qemu-baigong-fix.log` 同样有，说明该退出码不是本轮引入，而是旧 userdata 状态污染。百工本身 `uid=0 failed=0`、`result=PASS`。
 - 完整说明、命令、哈希与边界见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md)；证据目录 [`evidence/2026-12-13-baigong-file-read/`](evidence/2026-12-13-baigong-file-read/)。
 - 未证明：跨 UID 审批人分离、审批持久化/UI、审计 WORM、完整百工目录、真实掉电/崩溃、3A6000 真机。不得把本轮写成“AgentOS 真机完成”。
+
+## 20. 结构化授权任务属主绑定（2026-12-14）
+
+- 产品/架构：`system_baigong4.img` 从 `system_baigong3.img` 复制，替换带 `TaskOwnerLookup` 的 `libjingzhi_service.z.so`（133,448 B，SHA-256 `28f2d0eb...`）、新的 `shuyuan_status`（74,384 B，SHA-256 `fd674c1b...`）；userdata 从 `userdata_CR15_clean0.img` 新复制为 `userdata_baigong_owner2.img`。
+- 正向：百工 `file.read` 主链路仍 `[shuyuan-baigong] result=PASS`，任务 `T-1797180713215125-157-1`，approval `apr_92c1b51ade7dd9ad`，私有文件 34 B。
+- 负向：system(1000) 对 root 的 T1 调 `AuthorizeToolCall(file.read,T1)`，`ret=0 verdict=1 reason=task owner mismatch`；断言 `structured_cross_owner_denied=ok`。
+- 同轮 `cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`、`shuyuan_guard_test exit code : 0`；日志 `qemu_owner2.log`，证据目录 [`evidence/2026-12-14-structured-task-owner/`](evidence/2026-12-14-structured-task-owner/)。
+- 边界：root 自批、审批人分离、审批持久化/UI、审计 WORM、`subject` 强身份、3A6000 真机仍未证明。详见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) §5.1 与 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-012。
