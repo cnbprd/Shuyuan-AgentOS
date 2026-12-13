@@ -417,26 +417,32 @@ bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
 
     // 结构化能力授权必须先确认任务归属。否则 system(1000) 可以替 root 的
     // 任务申请/消费能力凭证，执行器再按 taskId 记审计就会把责任记错。
-    // 服务层注入灵台查询；查询失败、任务不存在、属主不同一律 fail-closed。
-    if (ownerLookup) {
-        PolicyDecision ownerDecision;
-        ownerDecision.verdict = Verdict::DENY;
-        if (!ownerLookupOk) {
-            ownerDecision.policyId = "policy.task.owner_unavailable";
-            ownerDecision.reason = "task owner unavailable";
-            AppendAudit(request, ownerDecision);
-            verdict = Verdict::DENY;
-            reason = ownerDecision.reason;
-            return true;
-        }
-        if (ownerUid != callerUid) {
-            ownerDecision.policyId = "policy.task.owner_mismatch";
-            ownerDecision.reason = "task owner mismatch";
-            AppendAudit(request, ownerDecision);
-            verdict = Verdict::DENY;
-            reason = ownerDecision.reason;
-            return true;
-        }
+    // 服务层注入灵台查询；未注入、查询失败、任务不存在、属主不同一律 fail-closed。
+    PolicyDecision ownerDecision;
+    ownerDecision.verdict = Verdict::DENY;
+    if (!ownerLookup) {
+        ownerDecision.policyId = "policy.task.owner_unavailable";
+        ownerDecision.reason = "task owner lookup not configured";
+        AppendAudit(request, ownerDecision);
+        verdict = Verdict::DENY;
+        reason = ownerDecision.reason;
+        return true;
+    }
+    if (!ownerLookupOk) {
+        ownerDecision.policyId = "policy.task.owner_unavailable";
+        ownerDecision.reason = "task owner unavailable";
+        AppendAudit(request, ownerDecision);
+        verdict = Verdict::DENY;
+        reason = ownerDecision.reason;
+        return true;
+    }
+    if (ownerUid != callerUid) {
+        ownerDecision.policyId = "policy.task.owner_mismatch";
+        ownerDecision.reason = "task owner mismatch";
+        AppendAudit(request, ownerDecision);
+        verdict = Verdict::DENY;
+        reason = ownerDecision.reason;
+        return true;
     }
 
     PolicyDecision decision = policy_.Evaluate(request);

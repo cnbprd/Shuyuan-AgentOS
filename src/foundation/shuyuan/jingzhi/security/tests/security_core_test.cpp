@@ -287,6 +287,18 @@ void TestStructuredAuthorization()
     const std::string privateArgs = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/private.txt");
     const std::string shellArgs = "sha256:" + Sha256Hex("cmd:rm -rf /data/shuyuan");
 
+    // 未注入属主查询时必须 fail-closed，不能因为“还没接线”就跳过校验。
+    LegacyPreAuthorizeBridge unconfigured;
+    Verdict unconfiguredVerdict = Verdict::DENY;
+    std::string unconfiguredIssued;
+    std::string unconfiguredDigest;
+    std::string unconfiguredReason;
+    Expect(unconfigured.AuthorizeToolCall("baigong", "T-unconfigured", "file.read",
+        "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "", unconfiguredVerdict,
+        unconfiguredIssued, unconfiguredDigest, unconfiguredReason) &&
+        unconfiguredVerdict == Verdict::DENY,
+        "structured_task_owner_unconfigured_denied", unconfiguredReason);
+
     // 公开文件：策略直接放行，不发凭证。
     Expect(bridge.AuthorizeToolCall("baigong", "T-structured-1", "file.read",
         "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "", verdict, issued, digest,
