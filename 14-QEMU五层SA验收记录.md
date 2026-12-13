@@ -440,5 +440,5 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 百工同一轮复跑：`shuyuan_baigong exit code : 0`、`result=PASS`、`baigong_shell_denied=ok`、`baigong_disguise_denied=ok`；干净 userdata 下 `shuyuan_closure_typed_test exit code : 0`（不再因旧 WAL 报 exit 32）。
 - 断言：`structured_request_pending=ok`、`structured_system_self_approve_denied=ok`、`structured_root_approve_ok=ok`、`structured_root_cannot_consume_other_task=ok`、`structured_cross_uid_approval_allow=ok`、`structured_cross_uid_read_ok=ok`、`structured_cross_uid_replay_denied=ok`；`owner-root rc=0`、`owner-system rc=0`、guard exit 0；跨属主负向 `structured_cross_owner_denied=ok`。
 - 证据 [`evidence/2026-12-14-structured-approver-separation/`](evidence/2026-12-14-structured-approver-separation/)（`qemu-owner10.log`、`baigong-result.log`、三段式日志、`SHA256SUMS`）。
-- CI：`compliance` #174（run `49142317363`）success；`host-tests` 未因本提交触发（workflow 路径不含 `jingzhi/security/**`），本地 `73/73`。
+- CI：`compliance` #175（run `49149636679`）success；`host-tests` 未因本提交触发（workflow 路径不含 `jingzhi/security/**`），本地 `73/73`。
 - 边界：只证明 system 申请 / root 批准 / system 消费；未证明多级审批、双人规则、审批 UI、持久化/外部锚定，root 仍是唯一审批 UID。
