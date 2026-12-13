@@ -36,6 +36,8 @@
 
 // 定义在 guard_test.cpp：非特权身份下的授权/归属拒绝验证（`shuyuan_status --guard`）。
 int RunShuyuanGuardChecks(int argc, char **argv);
+// 定义在 approval_probe.cpp：root 审批 CLI（`--approval-probe` / `--approve <id>`）。
+int RunShuyuanApprovalCli(int argc, char **argv);
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -149,6 +151,10 @@ int main(int argc, char **argv)
         const int rc = RunShuyuanGuardChecks(argc - 1, argv + 1);
         AppendRunLog("guard", rc, 0, 0);
         return rc;
+    }
+    if (argc > 1 && (std::strcmp(argv[1], "--approval-probe") == 0 ||
+        std::strcmp(argv[1], "--approve") == 0)) {
+        return RunShuyuanApprovalCli(argc - 1, argv + 1);
     }
     const int timeoutSec = ReadTimeout();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
