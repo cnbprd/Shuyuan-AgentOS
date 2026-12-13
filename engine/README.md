@@ -1,10 +1,11 @@
-# Engine SDK drop（x86_64，headless C ABI）
+# Engine SDK drop（x86_64 Linux + OpenHarmony x86_64，headless C ABI）
 
 本目录是 WhaleGirl3DEngine 公共 SDK 在 Shuyuan-AgentOS 公开仓的落点，按
 `THIRD_PARTY_WHALEGIRL3DENGINE.md` v3 §3/§4.6 的边界承载：
 
 - `include/wg3d/`：引擎公共头（当前只放 `c_api.h` 与 `version.h`）
-- `lib/x86_64/libwg3d.so`：由引擎源码编译的 headless C ABI 产物
+- `lib/x86_64/libwg3d.so`：Linux x86_64 的 headless C ABI 产物
+- `lib/ohos-x86_64/libwg3d_ohos.so`：OpenHarmony x86_64 的同一 C ABI 产物
 - `tests/link_smoke.cpp`：消费侧链接契约冒烟测试
 - 本源代码、build recipe、patch 集与 diff **不在本仓**，只在私有适配仓
 
@@ -31,6 +32,28 @@
 | SHA-256 | `65299b702ced71cd6b5a32c1fec96f06f5ece4b22f5a6c69d0e7652274444e2e` |
 
 构建 recipe 与源码改动记录在私有仓 `cnbprd/shuyuan-engine-adapter`，不在公开仓重复。
+
+## OpenHarmony x86_64 产物
+
+| 项 | 值 |
+| :--- | :--- |
+| 引擎源码提交 | `38bd3e09db4ca8ea7dccd4456d781a16c0d07107`（`main`） |
+| 目标 | `x86_64-linux-ohos`（OHOS clang，musl sysroot） |
+| C++ 运行时 | `libc++_shared.so`（OHOS NDK） |
+| 构建日期 | 2026-12-13 |
+| 产物 | `lib/ohos-x86_64/libwg3d_ohos.so`，213 KB（已 strip） |
+| 依赖 | `libc++_shared.so`、`libc++.so`、`libc.so` |
+| SHA-256 | `a9dbcd98c9e7a8f75e92e13d1af3dfa8d519bfc9602d21e1e2d143eeeb2118a3` |
+
+QEMU 证据（2026-12-13）：
+
+- 镜像：`system_CR15_wg3d.img` + `userdata_CR15_clean0.img`
+- 服务：`shuyuan_wg3d_smoke`，uid 1000，boot 后 25 秒执行
+- 运行时日志：`/data/shuyuan_wg3d_smoke.log`
+- 结果：`SUCCESS`，`wg3d C API: 0.68.0 (6800), C ABI: 1`，`exit=0`
+- 控制台：`/root/oh/qemu_CR15_wg3d.log`
+
+这证明“OHOS 目标上能 `dlopen` 同一份 C ABI、版本/ABI 一致、`scene_desc` 增删查可用”。它仍**不证明**首帧渲染：本产物没有 GL 上下文和 `App`/`RenderDevice`。
 
 ## 跑链接冒烟
 
