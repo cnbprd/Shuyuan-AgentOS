@@ -179,7 +179,7 @@ victim_state_intact=ok   result=PASS
 
 证据：`/root/oh/qemu_CR07_clean.log`、`userdata_CR07_clean.img` 的 `/local/tmp/shuyuan_guard.log`、`/tmp/shuyuan_guard_cr07.log`。前两轮 `system_CR05`（22 项）与 `system_CR06`（22 项）也各有 PASS 记录；本表以 CR07 的 25 项为准。
 
-CR05（22 项）对应提交 `4342d42`、`compliance` #153（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49020584250`）；CR06（22 项）对应 `df173f7`、`compliance` #155（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49022277688`）；CR07（25 项）对应本轮审批 IPC 提交，CI 状态以推送后的 run 为准。`host-tests` 此前未因 `tools/shuyuan_status` 路径触发，最新仍为 #11（`1c18eb6`）；本轮已给 `host-tests.yml` 增加 `security` job。
+CR05（22 项）对应提交 `4342d42`、`compliance` #153（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49020584250`）；CR06（22 项）对应 `df173f7`、`compliance` #155（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49022277688`）；CR07（25 项）对应 `640c17a`，`compliance` #157（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49095335715`）与 `host-tests` #12（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49095335637`，closure + security 两个 job）均 success。
 
 2026-12-13 CR-003 策略层收窄使用 `system_CR06.img` + 由 `userdata.img` 新复制的 `userdata_CR06_clean.img`：`system_CR06` 由 `system_CR05.img` 替换重建的 `libjingzhi_service.z.so`，把 `task.dispatch` / `task.finish` 从 ALLOW 改为 NEEDS_APPROVAL。demo/closure/typed/guard 四条仍均 `exit code 0`，guard 22 项全 `ok`、`guard_rc=0`；知止安全核心 `44/44 PASS`，`bridge_dispatch_pending` / `bridge_finish_pending` 通过。QEMU 进程在 100 秒超时被终止，原因是 `watchdog_service` 重启循环（四条测试在 41 秒前均已退出 0），不是测试失败。证据：`/root/oh/qemu_CR06_clean.log`、`userdata_CR06_clean.img` 的 `/local/tmp/shuyuan_guard.log`、`/tmp/jingzhi_security_cr003.log`。对应提交 `df173f7`；`compliance` #155（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49022277688`）success。
 
