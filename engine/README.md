@@ -56,6 +56,8 @@ QEMU 证据（2026-12-13）：
 
 这证明“OHOS 目标上能 `dlopen` 同一份 C ABI、版本/ABI 一致、`scene_desc` 增删查可用”。它仍**不证明**首帧渲染：本产物没有 GL 上下文和 `App`/`RenderDevice`。
 
+HAP 侧：v0.68.0 已在私有适配仓重打（`entry-default-unsigned.hap`，17,241,461 B，未签名），`libmain.so` 由同一 `38bd3e0` 源码构建；因当前无连接设备/模拟器，首帧仍未验证。详见 `ADAPTER.md` 与私有仓 `docs/build-2026-12-13-hap-v0.68.0.md`。
+
 ## 跑链接冒烟
 
 ```bash

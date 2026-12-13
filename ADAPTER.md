@@ -23,8 +23,8 @@
 
 ## 现状
 
-- 适配仓：已建；公共头（0.68.0）、ohos-x86_64 的 rc.1 产物（**stale**，早于 0.68.0）、x86_64 headless 构建配方已入库；
-- 公开仓：`engine/` 已落 x86_64 headless C ABI 产物与 `link_smoke`，只含公共头、产物和消费侧测试；
+- 适配仓：已建；公共头（0.68.0）、ohos-x86_64 的 v0.68.0 HAP/libmain/libSDL3（2026-12-13 重打，未签名）、x86_64 headless 与 OHOS headless 构建配方已入库；
+- 公开仓：`engine/` 已落 x86_64 / OHOS x86_64 两个 headless C ABI 产物与 `link_smoke`，只含公共头、产物和消费侧测试；
 - 引擎基线：v0.68.0（API 0.68.0，C ABI 1）；
-- 已验证：x86_64 headless 包 `dlopen` + 版本/ABI 校验 + `scene_desc` 增删查通过；OHOS x86_64 交叉编译产物在 QEMU 上同样通过（`system_CR15_wg3d.img` / `userdata_CR15_clean0.img`）；
-- 未验证：OHOS 首帧渲染与 HAP 重打；移动端渲染证据仍为 rc.1，尚未重打 HAP。
+- 已验证：x86_64 headless 包 `dlopen` + 版本/ABI 校验 + `scene_desc` 增删查通过；OHOS x86_64 交叉编译产物在 QEMU 上同样通过（`system_CR15_wg3d.img` / `userdata_CR15_clean0.img`）；v0.68.0 HAP 在 DevEco/hvigor 下构建、打包成功；
+- 未验证：OHOS 首帧渲染。当前无连接设备/模拟器，AgentOS QEMU 镜像也没有 RenderService/EGL/GLES 图形栈；rc.1 的 960 帧证据不能继承给 0.68.0。
