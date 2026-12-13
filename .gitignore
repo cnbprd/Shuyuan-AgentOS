@@ -10,6 +10,9 @@ build/
 *.img
 *.bin
 
+# ---- 引擎公共 SDK 产物（授权允许随项目分发，仅限此路径）----
+!engine/lib/x86_64/libwg3d.so
+
 # ---- 临时与日志 ----
 *.log
 *.tmp
