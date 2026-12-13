@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 namespace OHOS {
 namespace Shuyuan {
@@ -25,6 +26,18 @@ namespace Security {
 
 class LegacyPreAuthorizeBridge {
 public:
+    /**
+     * 审批确认结果。安全核心不依赖 shuyuan_common.h：错误码由服务层映射，
+     * 这样核心库可以在主机上独立编译、独立做红队用例。
+     */
+    enum class ApprovalOutcome {
+        OK = 0,
+        INVALID_PARAM = 1,
+        NOT_FOUND = 2,
+        EXPIRED = 3,
+        ALREADY_APPROVED = 4,
+    };
+
     LegacyPreAuthorizeBridge() = default;
 
     /**
@@ -33,6 +46,27 @@ public:
      */
     bool PreAuthorize(const std::string& subject, const std::string& action,
         int32_t callerUid, Verdict& verdict, std::string& reason);
+
+    /**
+     * 请求一次性审批：把 NEEDS_APPROVAL 裁决转成可消费凭证。
+     * @return false 仅当 action 为空；其余情况返回裁决，approvalId 只在 PENDING 时非空。
+     */
+    bool RequestApproval(const std::string& subject, const std::string& action, int32_t callerUid,
+        Verdict& verdict, std::string& approvalId, std::string& effectDigest,
+        std::string& reason);
+
+    /**
+     * 审批人确认。调用方必须先确认 approverUid 是允许的审批身份
+     * （本桥不判断 UID 策略，避免把服务层策略埋进安全核心）。
+     */
+    ApprovalOutcome Approve(const std::string& approvalId, int32_t approverUid,
+        std::string& reason);
+
+    /**
+     * 带审批执行：校验效果摘要、确认状态、一次性与 TTL，通过后才返回 ALLOW。
+     */
+    bool PreAuthorizeWithApproval(const std::string& subject, const std::string& action,
+        const std::string& approvalId, int32_t callerUid, Verdict& verdict, std::string& reason);
 
     /** 旧 Audit 文本入口：包装成结构化审计记录后进入哈希链。 */
     bool Audit(const std::string& record);
@@ -46,12 +80,26 @@ public:
 private:
     ToolCallRequest MakeRequest(const std::string& subject, const std::string& action,
         int32_t callerUid);
+    ToolCallRequest PrepareRequest(const std::string& subject, const std::string& normalized,
+        int32_t callerUid);
     void AppendAudit(const ToolCallRequest& request, const PolicyDecision& decision);
+    void PruneExpiredApprovalsLocked(int64_t now);
+
+    struct PendingApproval {
+        Approval approval;
+        ToolCallRequest request;
+        bool approved = false;
+        int32_t approverUid = -1;
+    };
+
+    // 待审批表上限：防止调用方刷 approvalId 把内存撑爆。
+    static constexpr size_t kMaxPendingApprovals = 64;
 
     mutable std::mutex mutex_;
     PolicyEngine policy_;
     ApprovalStore approvalStore_;
     AuditChain auditChain_;
+    std::unordered_map<std::string, PendingApproval> pendingApprovals_;
     uint64_t requestSeq_ = 0;
 };
 

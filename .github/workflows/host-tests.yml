@@ -5,11 +5,15 @@ on:
     paths:
       - 'src/foundation/shuyuan/lingzhong/closure/**'
       - 'src/foundation/shuyuan/interfaces/innerkits/include/**'
+      - 'src/foundation/shuyuan/jingzhi/security/**'
+      - 'src/foundation/shuyuan/jingzhi/interfaces/innerkits/include/**'
       - '.github/workflows/host-tests.yml'
   pull_request:
     paths:
       - 'src/foundation/shuyuan/lingzhong/closure/**'
       - 'src/foundation/shuyuan/interfaces/innerkits/include/**'
+      - 'src/foundation/shuyuan/jingzhi/security/**'
+      - 'src/foundation/shuyuan/jingzhi/interfaces/innerkits/include/**'
       - '.github/workflows/host-tests.yml'
   workflow_dispatch:
 
@@ -29,3 +33,15 @@ jobs:
         uses: actions/checkout@v5
       - name: Run closure host tests
         run: bash src/foundation/shuyuan/lingzhong/closure/tests/run_host_tests.sh
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      # P0 安全核心（策略、一次性审批、审计链、旧 IPC 桥）在主机上独立编译。
+      # 注意：这里只覆盖 safety core 与桥，不编译 jingzhi service / stub / proxy；
+      # 服务侧仍靠双架构 ninja + QEMU guard 证据，不能把本作业当成全链路门禁。
+      - name: Run jingzhi security host tests
+        run: bash src/foundation/shuyuan/jingzhi/security/tests/run_host_tests.sh

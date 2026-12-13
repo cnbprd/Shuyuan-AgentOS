@@ -38,6 +38,80 @@ int32_t JingzhiServiceProxy::PreAuthorize(const std::string& subject, const std:
     return err;
 }
 
+int32_t JingzhiServiceProxy::RequestApproval(const std::string& subject,
+    const std::string& action, int32_t& verdict, std::string& approvalId,
+    std::string& effectDigest, std::string& reason)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(subject);
+    data.WriteString(action);
+
+    int32_t error = Remote()->SendRequest(REQUEST_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        verdict = reply.ReadInt32();
+        approvalId = reply.ReadString();
+        effectDigest = reply.ReadString();
+        reason = reply.ReadString();
+    }
+    return err;
+}
+
+int32_t JingzhiServiceProxy::Approve(const std::string& approvalId, std::string& reason)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(APPROVE, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        reason = reply.ReadString();
+    }
+    return err;
+}
+
+int32_t JingzhiServiceProxy::PreAuthorizeWithApproval(const std::string& subject,
+    const std::string& action, const std::string& approvalId, int32_t& verdict,
+    std::string& reason)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(subject);
+    data.WriteString(action);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(PRE_AUTHORIZE_WITH_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        verdict = reply.ReadInt32();
+        reason = reply.ReadString();
+    }
+    return err;
+}
+
 int32_t JingzhiServiceProxy::Audit(const std::string& record)
 {
     MessageParcel data;

@@ -106,6 +106,13 @@ public:
 
     PolicyDecision Evaluate(const ToolCallRequest& request);
 
+    /**
+     * 显式要求审批（旧 IPC 的 pending: 前缀）。与 NeedsApproval 生成同一形状的
+     * 一次性凭证，区别只在策略来源；供审批 IPC 使用，避免把凭证构造逻辑复制一份。
+     */
+    PolicyDecision RequireApproval(const ToolCallRequest& request, const std::string& policyId,
+        const std::string& reason);
+
 private:
     bool ValidateIdentity(const Principal& principal, std::string& reason) const;
     bool HasSensitiveLabel(const std::vector<DataLabel>& labels) const;

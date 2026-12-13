@@ -221,6 +221,37 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     Check("untrusted_uid_rejected", verdict == VERDICT_DENY &&
         reason.find("untrusted") != std::string::npos, 32);
 
+    // 2b. 审批链路对非特权身份 fail-closed：申请不签发、审批人不放行、消费不执行。
+    verdict = VERDICT_ALLOW;
+    std::string approvalId = "sentinel";
+    std::string effectDigest;
+    reason.clear();
+    if (jingzhi->RequestApproval("guard", "dispatch", verdict, approvalId, effectDigest, reason)
+        != SHUYUAN_OK) {
+        std::printf("[shuyuan-guard] RequestApproval ipc failed\n");
+        return 28;
+    }
+    std::printf("[shuyuan-guard] approval_request verdict=%d id=%s reason=%s\n", verdict,
+        approvalId.c_str(), reason.c_str());
+    Check("approval_request_untrusted_denied",
+        verdict == VERDICT_DENY && approvalId.empty(), 54);
+
+    std::string approveReason;
+    const int32_t approveRet = jingzhi->Approve("apr_0000000000000000", approveReason);
+    std::printf("[shuyuan-guard] approve_ret=%d reason=%s\n", approveRet,
+        approveReason.c_str());
+    Check("approval_approve_non_root_denied",
+        approveRet == SHUYUAN_ERR_PERMISSION_DENIED, 55);
+
+    verdict = VERDICT_ALLOW;
+    reason.clear();
+    if (jingzhi->PreAuthorizeWithApproval("guard", "dispatch", "apr_0000000000000000",
+        verdict, reason) != SHUYUAN_OK) {
+        std::printf("[shuyuan-guard] PreAuthorizeWithApproval ipc failed\n");
+        return 28;
+    }
+    Check("approval_consume_untrusted_denied", verdict == VERDICT_DENY, 56);
+
     // 3. 找到 demo 的任务并确认属主不是自己。
     int32_t owner = -1;
     if (!WaitVictimReady(lingtai, targetTask, 120, owner)) {

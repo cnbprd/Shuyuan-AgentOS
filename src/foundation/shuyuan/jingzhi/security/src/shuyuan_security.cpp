@@ -421,6 +421,12 @@ bool PolicyEngine::TaskHasSensitiveData(const std::string& taskId) const
     return it != taskData_.end() && !it->second.empty();
 }
 
+PolicyDecision PolicyEngine::RequireApproval(const ToolCallRequest& request,
+    const std::string& policyId, const std::string& reason)
+{
+    return NeedsApproval(request, policyId, reason);
+}
+
 PolicyDecision PolicyEngine::Evaluate(const ToolCallRequest& request)
 {
     std::string identityReason;

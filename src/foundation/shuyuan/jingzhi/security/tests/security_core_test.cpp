@@ -266,6 +266,88 @@ void TestLegacyBridge()
     Expect(bridge.VerifyAudit(reason), "bridge_reset_audit_valid");
 }
 
+void TestApprovalFlow()
+{
+    LegacyPreAuthorizeBridge bridge;
+    Verdict verdict = Verdict::DENY;
+    std::string approvalId;
+    std::string digest;
+    std::string reason;
+
+    // 1) 控制动作请求审批：PENDING + 凭证 + 精确效果摘要
+    Expect(bridge.RequestApproval("lingtai", "dispatch", 1000, verdict, approvalId, digest, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty() &&
+        digest.size() == 64, "approval_request_pending", reason);
+
+    // 2) 未确认不能执行
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000, verdict, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL, "approval_unconfirmed_pending", reason);
+
+    // 3) 审批人确认（root）
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::OK, "approval_confirm_ok", reason);
+
+    // 4) 重复确认拒绝
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::ALREADY_APPROVED,
+        "approval_double_confirm_rejected", reason);
+
+    // 5) 换了主体，同一张凭证不认（效果摘要不匹配）
+    Expect(bridge.PreAuthorizeWithApproval("other-agent", "dispatch", approvalId, 1000,
+        verdict, reason) && verdict == Verdict::DENY,
+        "approval_subject_mismatch_denied", reason);
+
+    // 6) 已确认、效果一致 -> 放行
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000,
+        verdict, reason) && verdict == Verdict::ALLOW, "approval_consume_allow", reason);
+
+    // 7) 一次性：同一凭证再消费拒绝
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000,
+        verdict, reason) && verdict == Verdict::DENY, "approval_replay_denied", reason);
+
+    // 8) 未知凭证拒绝
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", "apr_deadbeef00000000",
+        1000, verdict, reason) && verdict == Verdict::DENY,
+        "approval_unknown_denied", reason);
+
+    // 9) DENY 动作不发凭证
+    approvalId = "sentinel";
+    Expect(bridge.RequestApproval("lingtai", "shell.exec", 1000, verdict, approvalId, digest,
+        reason) && verdict == Verdict::DENY && approvalId.empty(),
+        "approval_deny_no_token", reason);
+
+    // 10) 只读动作不需要凭证
+    approvalId = "sentinel";
+    Expect(bridge.RequestApproval("lingtai", "query", 1000, verdict, approvalId, digest, reason) &&
+        verdict == Verdict::ALLOW && approvalId.empty(), "approval_allow_no_token", reason);
+
+    // 11) 待审批表有上限：刷申请不能无限吃内存
+    LegacyPreAuthorizeBridge bounded;
+    int32_t issued = 0;
+    bool sawQueueFull = false;
+    std::string lastReason;
+    for (int i = 0; i < 80; ++i) {
+        std::string id;
+        std::string d;
+        std::string r;
+        Verdict v = Verdict::DENY;
+        bounded.RequestApproval("lingtai", "dispatch", 1000, v, id, d, r);
+        if (v == Verdict::NEEDS_APPROVAL && !id.empty()) {
+            ++issued;
+            continue;
+        }
+        if (r.find("queue full") != std::string::npos) {
+            sawQueueFull = true;
+            lastReason = r;
+            break;
+        }
+    }
+    Expect(issued == 64 && sawQueueFull, "approval_queue_bounded", lastReason);
+
+    // 12) 审批全程入审计链，且链仍可校验
+    Expect(bridge.VerifyAudit(reason), "approval_audit_chain_valid", reason);
+}
+
 } // namespace
 
 int main()
@@ -278,6 +360,7 @@ int main()
     TestEffectDigest();
     TestAuditChain();
     TestLegacyBridge();
+    TestApprovalFlow();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

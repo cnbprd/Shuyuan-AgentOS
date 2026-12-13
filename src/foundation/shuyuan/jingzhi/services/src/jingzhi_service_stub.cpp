@@ -30,6 +30,45 @@ int32_t JingzhiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             }
             return SHUYUAN_OK;
         }
+        case REQUEST_APPROVAL: {
+            std::string subject = data.ReadString();
+            std::string action = data.ReadString();
+            int32_t verdict = VERDICT_DENY;
+            std::string approvalId;
+            std::string effectDigest;
+            std::string reason;
+            int32_t err = RequestApproval(subject, action, verdict, approvalId, effectDigest, reason);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt32(verdict);
+                reply.WriteString(approvalId);
+                reply.WriteString(effectDigest);
+                reply.WriteString(reason);
+            }
+            return SHUYUAN_OK;
+        }
+        case APPROVE: {
+            std::string approvalId = data.ReadString();
+            std::string reason;
+            int32_t err = Approve(approvalId, reason);
+            reply.WriteInt32(err);
+            reply.WriteString(reason);
+            return SHUYUAN_OK;
+        }
+        case PRE_AUTHORIZE_WITH_APPROVAL: {
+            std::string subject = data.ReadString();
+            std::string action = data.ReadString();
+            std::string approvalId = data.ReadString();
+            int32_t verdict = VERDICT_DENY;
+            std::string reason;
+            int32_t err = PreAuthorizeWithApproval(subject, action, approvalId, verdict, reason);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt32(verdict);
+                reply.WriteString(reason);
+            }
+            return SHUYUAN_OK;
+        }
         case AUDIT: {
             std::string record = data.ReadString();
             int32_t err = Audit(record);

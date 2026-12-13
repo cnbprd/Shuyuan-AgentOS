@@ -32,6 +32,16 @@ std::string NormalizeAction(const std::string& action)
         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return normalized;
 }
+
+// 服务端动作白名单：只有这些动词可能被放行。调用方写的 `allow:` 只是“请求”，
+// 不是判决——动词不在表内，无论前缀写什么一律拒绝。
+const std::set<std::string>& LegacyAllowedVerbs()
+{
+    static const std::set<std::string> kAllowedVerbs = {
+        "query", "summary", "dispatch", "finish", "audit",
+    };
+    return kAllowedVerbs;
+}
 }
 
 REGISTER_SYSTEM_ABILITY_BY_ID(JingzhiService, JINGZHI_SA_ID, true);
@@ -79,10 +89,6 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
 
     // 服务端动作白名单：只有这些动词可能被放行。调用方写的 `allow:` 只是“请求”，
     // 不是判决——动词不在表内，无论前缀写什么一律拒绝。
-    static const std::set<std::string> kAllowedVerbs = {
-        "query", "summary", "dispatch", "finish", "audit",
-    };
-
     if (subject.empty()) {
         verdict = VERDICT_DENY;
         reason = "empty subject";
@@ -101,7 +107,7 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
         if (sep != std::string::npos) {
             verb = verb.substr(0, sep);
         }
-        if (kAllowedVerbs.count(verb) == 0) {
+        if (LegacyAllowedVerbs().count(verb) == 0) {
             verdict = VERDICT_DENY;
             reason = "verb not in server allowlist: " + verb;
         } else if (!IsPrivilegedUid(callerUid)) {
@@ -134,6 +140,171 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
     HiLog::Info(LABEL, "PreAuthorize subject=%{public}s action=%{public}s verdict=%{public}d "
         "caller uid=%{public}d pid=%{public}d.",
         subject.c_str(), normalized.c_str(), verdict, callerUid, callerPid);
+    return SHUYUAN_OK;
+}
+
+bool JingzhiService::GateLegacyCaller(const std::string& normalized, int32_t callerUid,
+    int32_t& verdict, std::string& reason)
+{
+    std::string verb = normalized;
+    if (verb.rfind("allow:", 0) == 0) {
+        verb = verb.substr(6);
+    }
+    const size_t sep = verb.find(':');
+    if (sep != std::string::npos) {
+        verb = verb.substr(0, sep);
+    }
+    if (LegacyAllowedVerbs().count(verb) == 0) {
+        verdict = VERDICT_DENY;
+        reason = "verb not in server allowlist: " + verb;
+        return false;
+    }
+    if (!IsPrivilegedUid(callerUid)) {
+        // 阶段一粗边界：非特权身份连审批申请都不受理，避免用申请接口探测策略。
+        verdict = VERDICT_DENY;
+        reason = "untrusted caller uid=" + std::to_string(callerUid);
+        return false;
+    }
+    return true;
+}
+
+int32_t JingzhiService::RequestApproval(const std::string& subject, const std::string& action,
+    int32_t& verdict, std::string& approvalId, std::string& effectDigest, std::string& reason)
+{
+    approvalId.clear();
+    effectDigest.clear();
+    verdict = VERDICT_DENY;
+    if (action.empty()) {
+        reason = "empty action";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    if (subject.empty()) {
+        reason = "empty subject";
+        return SHUYUAN_OK;
+    }
+
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
+    const std::string normalized = NormalizeAction(action);
+    if (!GateLegacyCaller(normalized, callerUid, verdict, reason)) {
+        HiLog::Warn(LABEL, "RequestApproval denied action=%{public}s caller uid=%{public}d "
+            "pid=%{public}d reason=%{public}s.", normalized.c_str(), callerUid, callerPid,
+            reason.c_str());
+        return SHUYUAN_OK;
+    }
+
+    Security::Verdict securityVerdict = Security::Verdict::DENY;
+    std::string securityReason;
+    if (!securityBridge_.RequestApproval(subject, normalized, callerUid, securityVerdict,
+        approvalId, effectDigest, securityReason)) {
+        verdict = VERDICT_DENY;
+        reason = securityReason;
+    } else if (securityVerdict == Security::Verdict::ALLOW) {
+        verdict = VERDICT_ALLOW;
+        reason = securityReason;
+    } else if (securityVerdict == Security::Verdict::NEEDS_APPROVAL) {
+        verdict = VERDICT_PENDING;
+        reason = securityReason;
+    } else {
+        verdict = VERDICT_DENY;
+        reason = securityReason;
+    }
+
+    HiLog::Info(LABEL, "RequestApproval subject=%{public}s action=%{public}s verdict=%{public}d "
+        "approvalId=%{public}s caller uid=%{public}d pid=%{public}d.",
+        subject.c_str(), normalized.c_str(), verdict, approvalId.c_str(), callerUid, callerPid);
+    return SHUYUAN_OK;
+}
+
+int32_t JingzhiService::Approve(const std::string& approvalId, std::string& reason)
+{
+    if (approvalId.empty()) {
+        reason = "empty approval id";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
+    // 审批人边界：只接受 root（uid 0）。system（1000）可以请求审批，
+    // 但不能自我审批，否则审批就退化成“自己批自己”。
+    if (callerUid != SHUYUAN_UID_ROOT) {
+        reason = "approver uid not allowed: " + std::to_string(callerUid);
+        HiLog::Warn(LABEL, "Approve rejected approvalId=%{public}s caller uid=%{public}d "
+            "pid=%{public}d.", approvalId.c_str(), callerUid, callerPid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+
+    std::string bridgeReason;
+    const auto outcome = securityBridge_.Approve(approvalId, callerUid, bridgeReason);
+    reason = bridgeReason;
+    int32_t ret = SHUYUAN_OK;
+    switch (outcome) {
+        case Security::LegacyPreAuthorizeBridge::ApprovalOutcome::OK:
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalOutcome::INVALID_PARAM:
+            ret = SHUYUAN_ERR_INVALID_PARAM;
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalOutcome::NOT_FOUND:
+            ret = SHUYUAN_ERR_NOT_FOUND;
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalOutcome::EXPIRED:
+            ret = SHUYUAN_ERR_TIMEOUT;
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalOutcome::ALREADY_APPROVED:
+            ret = SHUYUAN_ERR_STATE_INVALID;
+            break;
+        default:
+            ret = SHUYUAN_ERR_STATE_INVALID;
+            break;
+    }
+    HiLog::Info(LABEL, "Approve approvalId=%{public}s outcome=%{public}d caller uid=%{public}d "
+        "pid=%{public}d.", approvalId.c_str(), static_cast<int32_t>(outcome), callerUid, callerPid);
+    return ret;
+}
+
+int32_t JingzhiService::PreAuthorizeWithApproval(const std::string& subject,
+    const std::string& action, const std::string& approvalId, int32_t& verdict,
+    std::string& reason)
+{
+    verdict = VERDICT_DENY;
+    if (action.empty()) {
+        reason = "empty action";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    if (subject.empty()) {
+        reason = "empty subject";
+        return SHUYUAN_OK;
+    }
+
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
+    const std::string normalized = NormalizeAction(action);
+    if (!GateLegacyCaller(normalized, callerUid, verdict, reason)) {
+        HiLog::Warn(LABEL, "PreAuthorizeWithApproval denied action=%{public}s "
+            "caller uid=%{public}d pid=%{public}d reason=%{public}s.", normalized.c_str(),
+            callerUid, callerPid, reason.c_str());
+        return SHUYUAN_OK;
+    }
+
+    Security::Verdict securityVerdict = Security::Verdict::DENY;
+    std::string securityReason;
+    if (!securityBridge_.PreAuthorizeWithApproval(subject, normalized, approvalId, callerUid,
+        securityVerdict, securityReason)) {
+        verdict = VERDICT_DENY;
+        reason = securityReason;
+    } else if (securityVerdict == Security::Verdict::ALLOW) {
+        verdict = VERDICT_ALLOW;
+        reason = securityReason;
+    } else if (securityVerdict == Security::Verdict::NEEDS_APPROVAL) {
+        verdict = VERDICT_PENDING;
+        reason = securityReason;
+    } else {
+        verdict = VERDICT_DENY;
+        reason = securityReason;
+    }
+
+    HiLog::Info(LABEL, "PreAuthorizeWithApproval subject=%{public}s action=%{public}s "
+        "verdict=%{public}d approvalId=%{public}s caller uid=%{public}d pid=%{public}d.",
+        subject.c_str(), normalized.c_str(), verdict, approvalId.c_str(), callerUid, callerPid);
     return SHUYUAN_OK;
 }
 

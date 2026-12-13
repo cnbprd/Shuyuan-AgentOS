@@ -32,6 +32,9 @@ public:
         PRE_AUTHORIZE = 1,
         AUDIT = 2,
         IS_READY = 3,
+        REQUEST_APPROVAL = 4,
+        APPROVE = 5,
+        PRE_AUTHORIZE_WITH_APPROVAL = 6,
     };
 
     /**
@@ -49,6 +52,33 @@ public:
 
     /** 查询本层是否就绪（IPC 可响应）。进程启动 ≠ 服务就绪。 */
     virtual int32_t IsReady(bool& ready) = 0;
+
+    // 以下三个审批方法追加在接口末尾：不打乱既有虚表槽位，
+    // 旧客户端二进制（只用到前三个方法）不需要重新编译也不会错位调用。
+    /**
+     * 请求一次性审批。与 PreAuthorize 走同一套策略，但把 NEEDS_APPROVAL 裁决
+     * 变成可消费的审批凭证：VERDICT_ALLOW 时 approvalId 为空（无需审批），
+     * VERDICT_DENY 时不发凭证，只有 VERDICT_PENDING 才返回非空 approvalId。
+     * @param effectDigest 输出：审批绑定的精确效果摘要，审批 UI 要用它展示“批的是什么”。
+     */
+    virtual int32_t RequestApproval(const std::string& subject, const std::string& action,
+        int32_t& verdict, std::string& approvalId, std::string& effectDigest,
+        std::string& reason) = 0;
+
+    /**
+     * 审批人确认。只接受 root（uid 0）：system（uid 1000）可以请求审批，
+     * 但不能自我审批，否则审批退化成“自己批自己”。
+     * 审批人身份由服务端从 IPC 取，不接受调用方自报。
+     */
+    virtual int32_t Approve(const std::string& approvalId, std::string& reason) = 0;
+
+    /**
+     * 带审批执行。校验审批归属、精确效果、一次性与 TTL；
+     * 未确认、已过期、已消费或效果不匹配一律不返回 ALLOW。
+     */
+    virtual int32_t PreAuthorizeWithApproval(const std::string& subject,
+        const std::string& action, const std::string& approvalId, int32_t& verdict,
+        std::string& reason) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.IJingzhiService");
 };

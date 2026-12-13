@@ -31,10 +31,23 @@ public:
 
     int32_t PreAuthorize(const std::string& subject, const std::string& action,
         int32_t& verdict, std::string& reason) override;
+    int32_t RequestApproval(const std::string& subject, const std::string& action,
+        int32_t& verdict, std::string& approvalId, std::string& effectDigest,
+        std::string& reason) override;
+    int32_t Approve(const std::string& approvalId, std::string& reason) override;
+    int32_t PreAuthorizeWithApproval(const std::string& subject, const std::string& action,
+        const std::string& approvalId, int32_t& verdict, std::string& reason) override;
     int32_t Audit(const std::string& record) override;
     int32_t IsReady(bool& ready) override;
 
 private:
+    /**
+     * 旧 IPC 的调用方门禁：动词白名单 + 特权 UID。
+     * 返回 false 时 verdict/reason 已填好，调用方直接回给客户端（fail-closed）。
+     */
+    bool GateLegacyCaller(const std::string& normalized, int32_t callerUid,
+        int32_t& verdict, std::string& reason);
+
     std::mutex mutex_;
     Security::LegacyPreAuthorizeBridge securityBridge_;
     bool ready_ = false;

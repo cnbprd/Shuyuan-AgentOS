@@ -23,7 +23,7 @@
 | 动作 | 结果 | 说明 |
 |---|---|---|
 | `query` / `summary` / `audit` / `status` | ALLOW | 只读元数据 |
-| `task.dispatch` / `task.finish` | NEEDS_APPROVAL | 不再凭特权 UID 自动放行；审批消费端/UI 未接前保持 fail-closed |
+| `task.dispatch` / `task.finish` | NEEDS_APPROVAL | 不再凭特权 UID 自动放行；须走 `RequestApproval` → root `Approve` → `PreAuthorizeWithApproval` 才执行 |
 | `file.read` + public/internal | ALLOW | 公开只读 |
 | `file.read` + private/secret | NEEDS_APPROVAL | 同时把任务标记为敏感 |
 | `file.write` | NEEDS_APPROVAL | 写操作 |
@@ -76,21 +76,33 @@ bash tests/run_host_tests.sh
 
 但这条桥用的是 **UID 占位身份**（`sha256:uid-<uid>`），不是证书认证；它只证明“旧接口可以经过结构化策略”，不能证明“调用者身份可信”。
 
+## 审批 IPC（已接，边界如下）
+
+`IJingzhiService` 末尾追加三个方法（追加而非插入，避免打乱既有虚表槽位）：
+
+| 方法 | 作用 | 边界 |
+| :--- | :--- | :--- |
+| `RequestApproval(subject, action)` | 走同一套策略；`NEEDS_APPROVAL` 时签发一次性凭证，返回 `verdict=VERDICT_PENDING` + `approvalId` + `effectDigest` | `ALLOW` 不发凭证；`DENY` 不发凭证；待审批表上限 64，满则 fail-closed |
+| `Approve(approvalId)` | 审批人确认 | 只接受 root（uid 0）；system（1000）只能申请，不能自批；重复确认返回 `-7`，过期返回 `-5` |
+| `PreAuthorizeWithApproval(subject, action, approvalId)` | 校验后再放行 | 未确认 → `PENDING`；未知 ID / 效果不匹配 / 已消费 → `DENY`；策略本身 `DENY` 的动作（如 `shell.exec`）不能被审批升级为 `ALLOW` |
+
+凭证绑定 `ComputeEffectDigest`（主体、动作、任务、资源、参数摘要、标签、来源），改任一字段旧审批即失效；一次性由 `ApprovalStore` 保证；TTL 300 秒。
+
 ## 还没做的
 
-- **没有结构化 IPC**：9905 对外仍是 `subject + action` 字符串，客户端拿不到完整 `PolicyDecision` / 审批凭证。
+- **没有结构化 IPC**：9905 对外仍是 `subject + action` 字符串，客户端拿不到完整 `PolicyDecision`；审批 IPC 只回传 `approvalId` + 效果摘要，不回传整份裁决。
 - **没有真实执行出口**：没有 broker/LSM/seccomp，拦不住 shell/浏览器绕过。
-- **审批存储是内存**：重启即丢，真实版本要持久化 + 防重放。
+- **审批存储是内存**：重启即丢，真实版本要持久化 + 防重放；设备侧只验证了负向（非特权申请/审批/消费），正向链路只在主机测试跑通。
 - **审计链是内存且无上限**：没有 WORM、没有外部锚定，也没有轮转；长时间运行会持续占用内存。本地 root 仍可改内存/文件。
 - **策略是代码**：还不是可配置策略文件，也没有策略签名/热更新。
 - **身份是桩**：旧桥用 UID 占位，`knownAgents_` 还没有证书链/CA/TPM 注入。
-- **没有审批 UI / 消费端**：`NEEDS_APPROVAL` 还没有“精确效果 + 一次性令牌”的展示、确认与消费入口；`task.dispatch` / `task.finish` 现在会停在 `NEEDS_APPROVAL`，在消费端接入前不可执行。
+- **没有审批 UI**：审批人现在是“命令行/服务调用”，没有展示精确效果、物理确认与人可读摘要的入口；`task.*` 在无凭证时停在 `NEEDS_APPROVAL`，不可执行。
 
 ## 下一步接线
 
 1. 给 `jingzhi_service` 增加 `AuthorizeToolCall(ToolCallRequest)` IPC，返回完整 `PolicyDecision`。
 2. 旧 `PreAuthorize` 只做兼容层，新客户端全部走结构化接口。
 3. 审计链先落只追加文件，再加 WORM/外部锚定。
-4. `ApprovalStore` 落持久化，审批 ID 与精确效果摘要绑定，并接审批 UI。
+4. `ApprovalStore` 落持久化；审批 UI 展示 `effectDigest` 对应的人可读摘要；审批人边界从“root”扩到独立 approver UID 之前先写策略。
 5. 在 `lingtai` 任务结束时清理 `taskData_`，避免跨任务污点泄漏。
 6. 接 broker/LSM 之前，不要对外宣称“不可绕过”。
