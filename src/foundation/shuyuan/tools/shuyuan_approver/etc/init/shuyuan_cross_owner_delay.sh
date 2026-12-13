@@ -18,4 +18,7 @@ echo "[cross-owner] no_token_probe_rc=$?"
 echo "[cross-owner] request_rc=$?"
 /system/bin/shuyuan_status --consume-cross-owner-approvals --log /data/shuyuan_v2_probe.log
 echo "[cross-owner] consume_rc=$?"
+# TTL 过期负向：等 320 秒（> 300 秒）再消费 root 已批准的 deadline:T4 凭证。
+/system/bin/shuyuan_status --ttl-expiry-probe --log /data/shuyuan_v2_probe.log
+echo "[cross-owner] ttl_probe_rc=$?"
 sync
