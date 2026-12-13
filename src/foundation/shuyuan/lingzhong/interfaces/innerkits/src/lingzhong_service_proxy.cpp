@@ -141,5 +141,76 @@ int32_t LingzhongServiceProxy::FinishTaskWithApproval(const std::string& taskId,
     return err;
 }
 
+int32_t LingzhongServiceProxy::AttachTaskWithApproval(const std::string& taskId,
+    const std::string& approvalId)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(ATTACH_TASK_WITH_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return reply.ReadInt32();
+}
+
+int32_t LingzhongServiceProxy::SetTaskDeadlineWithApproval(const std::string& taskId,
+    int64_t deadlineEpoch, const std::string& approvalId)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteInt64(deadlineEpoch);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(SET_TASK_DEADLINE_WITH_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return reply.ReadInt32();
+}
+
+int32_t LingzhongServiceProxy::TransitionTaskWithApproval(const std::string& taskId,
+    int64_t expectedVersion, int32_t targetState, const std::string& resultSummary,
+    const std::string& errorCode, const std::string& resourceReceipt, int64_t auditSeq,
+    int64_t reconcileDeadlineEpoch, const std::string& approvalId, std::string& finalState)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteInt64(expectedVersion);
+    data.WriteInt32(targetState);
+    data.WriteString(resultSummary);
+    data.WriteString(errorCode);
+    data.WriteString(resourceReceipt);
+    data.WriteInt64(auditSeq);
+    data.WriteInt64(reconcileDeadlineEpoch);
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(TRANSITION_TASK_WITH_APPROVAL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        finalState = reply.ReadString();
+    }
+    return err;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

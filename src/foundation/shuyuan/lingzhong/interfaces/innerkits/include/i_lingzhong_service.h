@@ -34,6 +34,9 @@ public:
         RELEASE_RESOURCE = 10,
         GET_RESOURCE_UNITS = 11,
         FINISH_TASK_WITH_APPROVAL = 12,
+        ATTACH_TASK_WITH_APPROVAL = 13,
+        SET_TASK_DEADLINE_WITH_APPROVAL = 14,
+        TRANSITION_TASK_WITH_APPROVAL = 15,
     };
 
     /** 挂接一个任务实例，纳入闭环管理。 */
@@ -65,6 +68,22 @@ public:
      * 追加在接口末尾：不打乱既有虚表槽位。
      */
     virtual int32_t FinishTaskWithApproval(const std::string& taskId, const std::string& result,
+        const std::string& approvalId, std::string& finalState) = 0;
+
+    /**
+     * CR-010：其余写动作的带凭证入口（同样只追加在末尾）。
+     * 与 FinishTaskWithApproval 同一网关：属主本人不需要凭证；特权跨属主必须持
+     * `attach:<taskId>` / `deadline:<taskId>` / `transition:<taskId>` 的凭证。
+     */
+    virtual int32_t AttachTaskWithApproval(const std::string& taskId,
+        const std::string& approvalId) = 0;
+
+    virtual int32_t SetTaskDeadlineWithApproval(const std::string& taskId, int64_t deadlineEpoch,
+        const std::string& approvalId) = 0;
+
+    virtual int32_t TransitionTaskWithApproval(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
         const std::string& approvalId, std::string& finalState) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.ILingzhongService");

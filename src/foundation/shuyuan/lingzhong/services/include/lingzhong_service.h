@@ -52,8 +52,24 @@ public:
     int32_t IsReady(bool& ready) override;
     int32_t FinishTaskWithApproval(const std::string& taskId, const std::string& result,
         const std::string& approvalId, std::string& finalState) override;
+    int32_t AttachTaskWithApproval(const std::string& taskId,
+        const std::string& approvalId) override;
+    int32_t SetTaskDeadlineWithApproval(const std::string& taskId, int64_t deadlineEpoch,
+        const std::string& approvalId) override;
+    int32_t TransitionTaskWithApproval(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
+        const std::string& approvalId, std::string& finalState) override;
 
 private:
+    int32_t EnforceWriteOwnership(const std::string& taskId, const char *verb,
+        const std::string& approvalId);
+    int32_t AttachTaskInternal(const std::string& taskId);
+    int32_t SetTaskDeadlineInternal(const std::string& taskId, int64_t deadlineEpoch);
+    int32_t TransitionTaskInternal(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
+        std::string& finalState);
     int32_t FinishTaskInternal(const std::string& taskId, const std::string& result,
         std::string& finalState);
     int32_t NotifyLingtaiStatus(const std::string& taskId, const std::string& state);

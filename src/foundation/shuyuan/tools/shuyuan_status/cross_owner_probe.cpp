@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -138,16 +139,25 @@ int RunCreateRootTask()
         ownRet, finalState.c_str());
     CrossCheck("owner_finish_ok", ownRet == SHUYUAN_OK, 74);
 
-    // 两行：T1（留给 system 越权/审批放行）、T2（已由 root 收口，用于 digest 不匹配负向）。
+    // 第三个任务：只签发不挂接，留给 system 用 attach 凭证挂接（CR-010 正向）。
+    std::string attachTask;
+    if (lingtai->SubmitIntent("cr010 attach target", "cr010", attachTask) != SHUYUAN_OK ||
+        attachTask.empty()) {
+        CrossLog("[shuyuan-cross-owner] create attach target failed");
+        return 74;
+    }
+    CrossLog("[shuyuan-cross-owner] attach target=%s", attachTask.c_str());
+
+    // 三行：T1（越权/审批放行）、T2（已收口，用于 digest 不匹配）、T3（未挂接，用于 attach）。
     std::FILE *file = std::fopen(ROOT_TASK_FILE, "w");
     if (file == nullptr) {
         CrossLog("[shuyuan-cross-owner] cannot write %s", ROOT_TASK_FILE);
         return 74;
     }
-    std::fprintf(file, "%s\n%s\n", crossTask.c_str(), ownTask.c_str());
+    std::fprintf(file, "%s\n%s\n%s\n", crossTask.c_str(), ownTask.c_str(), attachTask.c_str());
     std::fclose(file);
-    CrossLog("[shuyuan-cross-owner] wrote root tasks T1=%s T2=%s", crossTask.c_str(),
-        ownTask.c_str());
+    CrossLog("[shuyuan-cross-owner] wrote root tasks T1=%s T2=%s T3=%s", crossTask.c_str(),
+        ownTask.c_str(), attachTask.c_str());
 
     CrossLog("[shuyuan-cross-owner] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
     return g_crossFailed == 0 ? 0 : 75;
@@ -239,18 +249,21 @@ bool WaitLines(const char *path, size_t haveLines, int seconds, std::vector<std:
 int RunRequestApprovals()
 {
     std::vector<std::string> tasks;
-    if (!WaitLines(ROOT_TASK_FILE, 2, 30, tasks)) {
+    if (!WaitLines(ROOT_TASK_FILE, 3, 30, tasks)) {
         CrossLog("[shuyuan-v2] no root tasks in %s", ROOT_TASK_FILE);
         return 84;
     }
     const std::string t1 = tasks[0];
     const std::string t2 = tasks[1];
+    const std::string t3 = tasks[2];
     auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
     if (jingzhi == nullptr) {
         return 85;
     }
     const std::string subject = "uid:" + std::to_string(static_cast<int>(getuid()));
-    const std::vector<std::string> actions = { "dispatch:" + t1, "finish:" + t1 };
+    // dispatch/finish 是 CR-005；attach/deadline 是 CR-010 的统一网关入口。
+    const std::vector<std::string> actions = { "dispatch:" + t1, "finish:" + t1,
+        "attach:" + t3, "deadline:" + t1 };
     std::vector<std::string> ids;
     for (const auto& action : actions) {
         int32_t verdict = VERDICT_DENY;
@@ -271,11 +284,11 @@ int RunRequestApprovals()
         CrossLog("[shuyuan-v2] cannot write %s", APPROVAL_IDS_FILE);
         return 85;
     }
-    std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n", t1.c_str(), t2.c_str(), subject.c_str(),
-        ids[0].c_str(), ids[1].c_str());
+    std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n", t1.c_str(), t2.c_str(), t3.c_str(),
+        subject.c_str(), ids[0].c_str(), ids[1].c_str(), ids[2].c_str(), ids[3].c_str());
     std::fclose(file);
-    CrossLog("[shuyuan-v2] T1=%s T2=%s subject=%s id_dispatch=%s id_finish=%s", t1.c_str(),
-        t2.c_str(), subject.c_str(), ids[0].c_str(), ids[1].c_str());
+    CrossLog("[shuyuan-v2] T1=%s T2=%s T3=%s ids=%s,%s,%s,%s", t1.c_str(), t2.c_str(),
+        t3.c_str(), ids[0].c_str(), ids[1].c_str(), ids[2].c_str(), ids[3].c_str());
     return 0;
 }
 
@@ -283,7 +296,7 @@ int RunRequestApprovals()
 int RunApproveApprovals()
 {
     std::vector<std::string> lines;
-    if (!WaitLines(APPROVAL_IDS_FILE, 5, 40, lines)) {
+    if (!WaitLines(APPROVAL_IDS_FILE, 8, 40, lines)) {
         CrossLog("[shuyuan-v2] approval request file %s not ready", APPROVAL_IDS_FILE);
         return 86;
     }
@@ -291,7 +304,7 @@ int RunApproveApprovals()
     if (jingzhi == nullptr) {
         return 87;
     }
-    for (size_t i = 3; i < 5; ++i) {
+    for (size_t i = 4; i < lines.size(); ++i) {
         std::string reason;
         const int32_t ret = jingzhi->Approve(lines[i], reason);
         CrossLog("[shuyuan-v2] approve id=%s ret=%d reason=%s", lines[i].c_str(), ret,
@@ -319,7 +332,7 @@ int RunApproveApprovals()
 int RunConsumeApprovals()
 {
     std::vector<std::string> lines;
-    if (!WaitLines(APPROVAL_IDS_FILE, 5, 60, lines)) {
+    if (!WaitLines(APPROVAL_IDS_FILE, 8, 60, lines)) {
         CrossLog("[shuyuan-v2] approval ids missing");
         return 89;
     }
@@ -330,14 +343,48 @@ int RunConsumeApprovals()
     }
     const std::string t1 = lines[0];
     const std::string t2 = lines[1];
-    const std::string idDispatch = lines[3];
-    const std::string idFinish = lines[4];
+    const std::string t3 = lines[2];
+    const std::string idDispatch = lines[4];
+    const std::string idFinish = lines[5];
+    const std::string idAttach = lines[6];
+    const std::string idDeadline = lines[7];
 
     auto heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
     auto lingzhong = WaitSa<ILingzhongService>(LINGZHONG_SA_ID, "lingzhong");
     if (heming == nullptr || lingzhong == nullptr) {
         return 90;
     }
+
+    // CR-010：先验“无凭证特权跨属主仍被旧接口拒绝”，再验带凭证放行。
+    const int32_t attachNoToken = lingzhong->AttachTask(t3);
+    CrossLog("[shuyuan-v2] cr010 attach no-token ret=%d", attachNoToken);
+    CrossCheck("cr010_attach_no_token_denied", attachNoToken == SHUYUAN_ERR_PERMISSION_DENIED, 97);
+
+    const int64_t deadlineEpoch = static_cast<int64_t>(std::time(nullptr)) + 600;
+    const int32_t deadlineMismatch = lingzhong->SetTaskDeadlineWithApproval(t2, deadlineEpoch,
+        idAttach);
+    CrossLog("[shuyuan-v2] cr010 attach-token on T2 deadline ret=%d", deadlineMismatch);
+    CrossCheck("cr010_action_mismatch_denied", deadlineMismatch == SHUYUAN_ERR_PERMISSION_DENIED,
+        98);
+
+    const int32_t attachRet = lingzhong->AttachTaskWithApproval(t3, idAttach);
+    CrossLog("[shuyuan-v2] cr010 approved attach T3=%s ret=%d", t3.c_str(), attachRet);
+    CrossCheck("cr010_attach_ok", attachRet == SHUYUAN_OK, 99);
+
+    const int32_t attachReplay = lingzhong->AttachTaskWithApproval(t3, idAttach);
+    CrossLog("[shuyuan-v2] cr010 replay attach ret=%d", attachReplay);
+    CrossCheck("cr010_attach_replay_denied", attachReplay == SHUYUAN_ERR_PERMISSION_DENIED, 100);
+
+    const int32_t deadlineRet = lingzhong->SetTaskDeadlineWithApproval(t1, deadlineEpoch,
+        idDeadline);
+    CrossLog("[shuyuan-v2] cr010 approved deadline T1 ret=%d", deadlineRet);
+    CrossCheck("cr010_deadline_ok", deadlineRet == SHUYUAN_OK, 100);
+
+    const int32_t deadlineReplay = lingzhong->SetTaskDeadlineWithApproval(t1, deadlineEpoch,
+        idDeadline);
+    CrossLog("[shuyuan-v2] cr010 replay deadline ret=%d", deadlineReplay);
+    CrossCheck("cr010_deadline_replay_denied",
+        deadlineReplay == SHUYUAN_ERR_PERMISSION_DENIED, 101);
 
     std::string collabId;
     const int32_t mismatchRet = heming->DispatchPlanWithApproval(t2, "cr005-v2", idDispatch,

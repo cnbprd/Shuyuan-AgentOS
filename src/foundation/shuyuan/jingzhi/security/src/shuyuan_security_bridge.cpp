@@ -47,6 +47,19 @@ std::string MapLegacyVerb(const std::string& normalized)
     if (verb == "finish") {
         return "task.finish";
     }
+    // CR-010：其余任务写动作也走同一策略族，统一要求一次性审批。
+    if (verb == "attach") {
+        return "task.attach";
+    }
+    if (verb == "deadline") {
+        return "task.deadline";
+    }
+    if (verb == "transition") {
+        return "task.transition";
+    }
+    if (verb == "resource") {
+        return "task.resource";
+    }
     return verb;
 }
 

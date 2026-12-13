@@ -39,6 +39,9 @@ const std::set<std::string>& LegacyAllowedVerbs()
 {
     static const std::set<std::string> kAllowedVerbs = {
         "query", "summary", "dispatch", "finish", "audit",
+        // CR-010：任务写动作的其他动词。白名单只决定“能否进入策略评估”，
+        // 这些动词在 PolicyEngine 里一律 NEEDS_APPROVAL，不会自动放行。
+        "attach", "deadline", "transition", "resource",
     };
     return kAllowedVerbs;
 }

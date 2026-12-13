@@ -12,6 +12,7 @@
 #include "ipc_skeleton.h"
 
 #include <chrono>
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -82,6 +83,72 @@ int32_t CheckTaskOwnership(const std::string& taskId, const char *operation)
     }
     return SHUYUAN_OK;
 }
+}
+
+/**
+ * 特权跨属主统一网关（CR-010）：所有写动作（挂接/状态流转/改截止/资源）都从这里过。
+ * 非属主且非特权 → `-4`；特权且是属主 → 放行（管理自己任务）；特权跨属主 → 必须持凭证，
+ * 凭证按 `subject=uid:<caller>`、`action=<verb>:<taskId>` 向敬止一次性消费。
+ * 现有旧接口不携带 approvalId，所以特权跨属主在旧接口上一律 fail-closed。
+ */
+int32_t LingzhongService::EnforceWriteOwnership(const std::string& taskId, const char *verb,
+    const std::string& approvalId)
+{
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t check = CheckTaskOwnership(taskId, verb);
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    if (!IsPrivilegedUid(callerUid)) {
+        return SHUYUAN_OK;
+    }
+    int32_t ownerUid = -1;
+    const int32_t ownerRet = QueryTaskOwner(taskId, ownerUid);
+    if (ownerRet != SHUYUAN_OK) {
+        // 灵台未登记的任务 = 纯本地任务（只有特权身份能创建，例如 WAL 探针）。
+        // 它没有跨属主受害者，按受信管理面允许；灵台已登记的任务仍严格走跨属主校验。
+        if (ownerRet == SHUYUAN_ERR_NOT_FOUND) {
+            return SHUYUAN_OK;
+        }
+        return ownerRet;
+    }
+    if (callerUid == ownerUid) {
+        return SHUYUAN_OK;
+    }
+    if (approvalId.empty()) {
+        HiLog::Error(LABEL,
+            "%{public}s denied: task=%{public}s caller=%{public}d owner=%{public}d (CR-010).",
+            verb, taskId.c_str(), callerUid, ownerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto remote = samgr->GetSystemAbility(JINGZHI_SA_ID);
+    if (remote == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto jingzhi = iface_cast<IJingzhiService>(remote);
+    if (jingzhi == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    const std::string subject = "uid:" + std::to_string(callerUid);
+    const std::string action = std::string(verb) + ":" + taskId;
+    int32_t verdict = VERDICT_DENY;
+    std::string reason;
+    const int32_t gated = jingzhi->PreAuthorizeWithApproval(subject, action, approvalId,
+        verdict, reason);
+    if (gated != SHUYUAN_OK || verdict != VERDICT_ALLOW) {
+        HiLog::Error(LABEL,
+            "%{public}s denied by approval: task=%{public}s gated=%{public}d verdict=%{public}d "
+            "reason=%{public}s.",
+            verb, taskId.c_str(), gated, verdict, reason.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    HiLog::Info(LABEL, "%{public}s approved: task=%{public}s approval=%{public}s caller=%{public}d.",
+        verb, taskId.c_str(), approvalId.c_str(), callerUid);
+    return SHUYUAN_OK;
 }
 
 REGISTER_SYSTEM_ABILITY_BY_ID(LingzhongService, LINGZHONG_SA_ID, true);
@@ -285,10 +352,28 @@ int32_t LingzhongService::AttachTask(const std::string& taskId)
     if (taskId.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    int32_t check = CheckTaskOwnership(taskId, "AttachTask");
+    const int32_t check = EnforceWriteOwnership(taskId, "attach", std::string());
     if (check != SHUYUAN_OK) {
         return check;
     }
+    return AttachTaskInternal(taskId);
+}
+
+int32_t LingzhongService::AttachTaskWithApproval(const std::string& taskId,
+    const std::string& approvalId)
+{
+    if (taskId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = EnforceWriteOwnership(taskId, "attach", approvalId);
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    return AttachTaskInternal(taskId);
+}
+
+int32_t LingzhongService::AttachTaskInternal(const std::string& taskId)
+{
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
     const int64_t deadlineEpoch =
         static_cast<int64_t>(std::time(nullptr)) + DEFAULT_TASK_TTL_SECONDS;
@@ -472,11 +557,37 @@ int32_t LingzhongService::TransitionTask(const std::string& taskId, int64_t expe
         targetState > static_cast<int32_t>(Closure::TaskState::UNKNOWN)) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    const int32_t check = CheckTaskOwnership(taskId, "TransitionTask");
+    const int32_t check = EnforceWriteOwnership(taskId, "transition", std::string());
     if (check != SHUYUAN_OK) {
         return check;
     }
+    return TransitionTaskInternal(taskId, expectedVersion, targetState, resultSummary, errorCode,
+        resourceReceipt, auditSeq, reconcileDeadlineEpoch, finalState);
+}
 
+int32_t LingzhongService::TransitionTaskWithApproval(const std::string& taskId,
+    int64_t expectedVersion, int32_t targetState, const std::string& resultSummary,
+    const std::string& errorCode, const std::string& resourceReceipt, int64_t auditSeq,
+    int64_t reconcileDeadlineEpoch, const std::string& approvalId, std::string& finalState)
+{
+    if (taskId.empty() || expectedVersion < 0 ||
+        targetState < static_cast<int32_t>(Closure::TaskState::CREATED) ||
+        targetState > static_cast<int32_t>(Closure::TaskState::UNKNOWN)) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = EnforceWriteOwnership(taskId, "transition", approvalId);
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    return TransitionTaskInternal(taskId, expectedVersion, targetState, resultSummary, errorCode,
+        resourceReceipt, auditSeq, reconcileDeadlineEpoch, finalState);
+}
+
+int32_t LingzhongService::TransitionTaskInternal(const std::string& taskId,
+    int64_t expectedVersion, int32_t targetState, const std::string& resultSummary,
+    const std::string& errorCode, const std::string& resourceReceipt, int64_t auditSeq,
+    int64_t reconcileDeadlineEpoch, std::string& finalState)
+{
     Closure::TaskEvidence evidence;
     evidence.resultSummary = resultSummary;
     evidence.hasResult = (targetState == static_cast<int32_t>(Closure::TaskState::SUCCEEDED) &&
@@ -550,10 +661,29 @@ int32_t LingzhongService::SetTaskDeadline(const std::string& taskId, int64_t dea
     if (taskId.empty() || deadlineEpoch < 0) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    const int32_t check = CheckTaskOwnership(taskId, "SetTaskDeadline");
+    const int32_t check = EnforceWriteOwnership(taskId, "deadline", std::string());
     if (check != SHUYUAN_OK) {
         return check;
     }
+    return SetTaskDeadlineInternal(taskId, deadlineEpoch);
+}
+
+int32_t LingzhongService::SetTaskDeadlineWithApproval(const std::string& taskId,
+    int64_t deadlineEpoch, const std::string& approvalId)
+{
+    if (taskId.empty() || deadlineEpoch < 0) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t check = EnforceWriteOwnership(taskId, "deadline", approvalId);
+    if (check != SHUYUAN_OK) {
+        return check;
+    }
+    return SetTaskDeadlineInternal(taskId, deadlineEpoch);
+}
+
+int32_t LingzhongService::SetTaskDeadlineInternal(const std::string& taskId,
+    int64_t deadlineEpoch)
+{
     Closure::TaskRecord record;
     int32_t ret = SHUYUAN_OK;
     {
@@ -577,7 +707,7 @@ int32_t LingzhongService::AcquireResource(const std::string& taskId,
     if (taskId.empty() || resourceId.empty() || units <= 0) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    const int32_t check = CheckTaskOwnership(taskId, "AcquireResource");
+    const int32_t check = EnforceWriteOwnership(taskId, "resource", std::string());
     if (check != SHUYUAN_OK) {
         return check;
     }
@@ -613,7 +743,7 @@ int32_t LingzhongService::ReleaseResource(const std::string& taskId,
     if (taskId.empty() || resourceId.empty() || units <= 0) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    const int32_t check = CheckTaskOwnership(taskId, "ReleaseResource");
+    const int32_t check = EnforceWriteOwnership(taskId, "resource", std::string());
     if (check != SHUYUAN_OK) {
         return check;
     }

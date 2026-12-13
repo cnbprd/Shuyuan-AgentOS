@@ -46,6 +46,41 @@ int32_t LingzhongServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data
             }
             return SHUYUAN_OK;
         }
+        case ATTACH_TASK_WITH_APPROVAL: {
+            std::string taskId = data.ReadString();
+            std::string approvalId = data.ReadString();
+            int32_t err = AttachTaskWithApproval(taskId, approvalId);
+            reply.WriteInt32(err);
+            return SHUYUAN_OK;
+        }
+        case SET_TASK_DEADLINE_WITH_APPROVAL: {
+            std::string taskId = data.ReadString();
+            int64_t deadlineEpoch = data.ReadInt64();
+            std::string approvalId = data.ReadString();
+            int32_t err = SetTaskDeadlineWithApproval(taskId, deadlineEpoch, approvalId);
+            reply.WriteInt32(err);
+            return SHUYUAN_OK;
+        }
+        case TRANSITION_TASK_WITH_APPROVAL: {
+            std::string taskId = data.ReadString();
+            int64_t expectedVersion = data.ReadInt64();
+            int32_t targetState = data.ReadInt32();
+            std::string resultSummary = data.ReadString();
+            std::string errorCode = data.ReadString();
+            std::string resourceReceipt = data.ReadString();
+            int64_t auditSeq = data.ReadInt64();
+            int64_t reconcileDeadlineEpoch = data.ReadInt64();
+            std::string approvalId = data.ReadString();
+            std::string finalState;
+            int32_t err = TransitionTaskWithApproval(taskId, expectedVersion, targetState,
+                resultSummary, errorCode, resourceReceipt, auditSeq, reconcileDeadlineEpoch,
+                approvalId, finalState);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteString(finalState);
+            }
+            return SHUYUAN_OK;
+        }
         case GET_FINAL_STATE: {
             std::string taskId = data.ReadString();
             std::string state;

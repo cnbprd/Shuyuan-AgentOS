@@ -26,6 +26,17 @@ public:
     int32_t FinishTaskWithApproval(const std::string& taskId, const std::string& result,
         const std::string& approvalId, std::string& finalState) override;
 
+    int32_t AttachTaskWithApproval(const std::string& taskId,
+        const std::string& approvalId) override;
+
+    int32_t SetTaskDeadlineWithApproval(const std::string& taskId, int64_t deadlineEpoch,
+        const std::string& approvalId) override;
+
+    int32_t TransitionTaskWithApproval(const std::string& taskId, int64_t expectedVersion,
+        int32_t targetState, const std::string& resultSummary, const std::string& errorCode,
+        const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
+        const std::string& approvalId, std::string& finalState) override;
+
 private:
     static inline BrokerDelegator<LingzhongServiceProxy> delegator_;
 };

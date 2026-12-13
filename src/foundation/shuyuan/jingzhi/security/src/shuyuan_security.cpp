@@ -446,7 +446,8 @@ PolicyDecision PolicyEngine::Evaluate(const ToolCallRequest& request)
     // 旧 9905 的 dispatch/finish 是任务编排动作，但不能只凭特权 UID 自动放行。
     // 接入审批消费端前先 fail-closed 到 NEEDS_APPROVAL；真正跨 Agent 派发仍应走
     // agent.delegate 的一次性审批。
-    if (action == "task.dispatch" || action == "task.finish") {
+    if (action == "task.dispatch" || action == "task.finish" || action == "task.attach" ||
+        action == "task.deadline" || action == "task.transition" || action == "task.resource") {
         return NeedsApproval(request, "policy.task.control",
             "task control requires one-time approval");
     }
