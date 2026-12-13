@@ -217,7 +217,7 @@ SELinux 策略骨架与「缺失即静默失败」的三层判据见 `src/founda
 - **底座**：OpenHarmony 本体按上游许可证使用，不属于本项目自研范围。
 - **工具**：QEMU（GPL-2.0，本地验证）与 Ubuntu Base 22.04（本地开发环境）不随本仓库分发。
 
-逐项出处、许可证状态与未核实项见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+逐项出处、许可证状态与未核实项见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。WhaleGirl3DEngine 为专有项目级授权（v3），公开仓只放公共头、编译产物、桥接声明与修改清单，源码级改动只进私有适配仓，边界见 [`ADAPTER.md`](ADAPTER.md)。
 
 **分发义务**：再分发须保留 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.md`；修改过的文件需显著标注改动；不得删除上游版权声明。
 

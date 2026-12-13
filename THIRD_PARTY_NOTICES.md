@@ -66,10 +66,10 @@
 | 本项目授权 | 项目级书面许可，全文见 [`THIRD_PARTY_WHALEGIRL3DENGINE.md`](THIRD_PARTY_WHALEGIRL3DENGINE.md) |
 | 授权用途 | 仅用于 Shuyuan-AgentOS 创建、渲染、动画和分发其自有的虚拟人物/虚拟形象 |
 | 第三方组件声明 | [`THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_WHALEGIRL3DENGINE-THIRD_PARTY_NOTICES.txt) |
-| 允许范围 | 仅限 Shuyuan-AgentOS 使用公共头 `include/wg3d/` 与编译产物/SDK；可随本项目分发编译产物 |
-| 不允许 | 分发引擎实现源码、单独分发引擎/SDK、作为通用 3D 引擎/SDK 提供给第三方、转授权、改用 Apache-2.0/MIT 或其他许可证 |
-| 当前是否随仓库分发 | **否**；本仓库目前只登记授权与声明，没有引擎源码或二进制 |
-| 授权日期 | 2026-12-12 |
+| 允许范围 | 公开仓只分发公共头 `include/wg3d/` 与编译产物/SDK；v3 允许在私有适配仓修改源码并构建修改产物，见 [`ADAPTER.md`](ADAPTER.md) |
+| 不允许 | 分发引擎实现源码、单独分发引擎/SDK、作为通用 3D 引擎/SDK 提供给第三方、转授权、改用 Apache-2.0/MIT 或其他许可证；公开仓不得放源码、patch 集或 diff |
+| 当前是否随仓库分发 | **否**；本仓库目前只登记授权、适配声明与修改清单位置，没有引擎源码或二进制 |
+| 授权日期 | 2026-12-13（v3，取代 v1/v2） |
 
 分发要求：
 
