@@ -439,4 +439,5 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 负向：root 用自己 UID 消费 system 的已批准凭证，返回 `verdict=DENY reason=task owner mismatch`；root 不能替 system 执行，证明“审批人不等于执行人”。
 - 断言：`structured_request_pending=ok`、`structured_system_self_approve_denied=ok`、`structured_root_approve_ok=ok`、`structured_root_cannot_consume_other_task=ok`、`structured_cross_uid_approval_allow=ok`、`structured_cross_uid_read_ok=ok`、`structured_cross_uid_replay_denied=ok`；`owner-root rc=0`、`owner-system rc=0`、guard exit 0；跨属主负向 `structured_cross_owner_denied=ok`。
 - 证据 [`evidence/2026-12-14-structured-approver-separation/`](evidence/2026-12-14-structured-approver-separation/)（`qemu-owner7.log`、三段式日志、`SHA256SUMS`）。百工主链路本轮未重跑（`main.cpp` 仅注释改动），`result=PASS` 沿用 §20 的 owner4 证据。
+- CI：`compliance` #174（run `49142317363`）success；`host-tests` 未因本提交触发（workflow 路径不含 `jingzhi/security/**`），本地 `73/73`。
 - 边界：只证明 system 申请 / root 批准 / system 消费；未证明多级审批、双人规则、审批 UI、持久化/外部锚定，root 仍是唯一审批 UID。
