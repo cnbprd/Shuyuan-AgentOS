@@ -7,7 +7,7 @@
 
 > **结论先行：当前不是“系统级不可绕过”，而是“系统内 SA IPC 的属主/边界校验 + 可测的 fail-closed”。**
 >
-> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 已 fail-closed 到 PENDING，审批 IPC（申请/确认/消费）已在代码中打通，**和鸣派发与令终收口已接入带凭证放行（V2，CR-005 已在 QEMU 验证）**；灵台状态机宏观拦截、审批 UI、审批存储持久化、独立审批人 UID 与 TTL 设备侧用例仍未落地。任何“已经安全”“不可绕过”“多租户隔离”“审批已在所有执行路径强制执行”的表述，都超出本文件授权范围。
+> `root` / `system` 仍是受信管理面，不是租户隔离；LAN/多租户池尚未实现；审计仍在内存；`task.*` 已 fail-closed 到 PENDING，审批 IPC（申请/确认/消费）已在代码中打通，**和鸣派发与令终收口已接入带凭证放行（V2，CR-005 已在 QEMU 验证）**；但令终 `TransitionTask` / `AttachTask` / `SetTaskDeadline` 与资源动作仍对特权跨属主无条件放行（CR-010），灵台状态机宏观拦截、审批 UI、审批存储持久化、独立审批人 UID 与 TTL 设备侧用例也未落地。任何“已经安全”“不可绕过”“多租户隔离”“审批已在所有执行路径强制执行”的表述，都超出本文件授权范围。
 
 ---
 
@@ -61,7 +61,7 @@
 | **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
 | **INV-6** | 外部暴露面不得裸奔；LAN/多租户必须经认证网关与租户隔离 | 当前仅 SAMGR 系统内访问；无网络监听；无 access token | 代码中无 LAN 服务；`GetTaskOwner` 等仅系统内 | **当前 system-local 成立**；LAN 目标未实现 |
 | **INV-7** | `root` / `system` 是受信管理面，不是租户边界；不得用“特权 UID 放行”冒充多租户隔离 | `IsPrivilegedUid()` 显式放行；文档标注 | guard 证明非特权被拒；未做 root 跨租户测试 | **已接受风险**；产品对外不得宣称租户隔离 |
-| **INV-8** | 特权代他人执行必须持凭证：凭证绑定 `subject=uid:<caller>` 与精确动作（`dispatch:<planId>` / `finish:<taskId>`），一次性、非属主才需要 | `HemingService::DispatchPlanWithApproval` / `LingzhongService::FinishTaskWithApproval` → 敬止 `PreAuthorizeWithApproval`；`Approval.singleUse`；`ComputeEffectDigest` 覆盖 action 串 | CR10：system 申请 → root 批准 → 派发 `0`/收口 `0 done`；同凭证打别的任务 `-4`；两处重放 `-4`；无凭证跨属主仍 `-4` | **两处执行点成立**：属主本人不需要凭证；灵台状态机宏观拦截未接；TTL 过期与降级伪造设备侧未跑；`taskId` 仍是 `legacy-task-<uid>` 占位，任务绑定靠 action 串 |
+| **INV-8** | 特权代他人执行必须持凭证：凭证绑定 `subject=uid:<caller>` 与精确动作（`dispatch:<planId>` / `finish:<taskId>`），一次性、非属主才需要 | `HemingService::DispatchPlanWithApproval` / `LingzhongService::FinishTaskWithApproval` → 敬止 `PreAuthorizeWithApproval`；`Approval.singleUse`；`ComputeEffectDigest` 覆盖 action 串 | CR10：system 申请 → root 批准 → 派发 `0`/收口 `0 done`；同凭证打别的任务 `-4`；两处重放 `-4`；无凭证跨属主仍 `-4` | **两处执行点成立**：属主本人不需要凭证；`TransitionTask` / `AttachTask` / `SetTaskDeadline` / 资源动作尚未接入（CR-010）；灵台状态机宏观拦截未接；TTL 过期与降级伪造设备侧未跑；`taskId` 仍是 `legacy-task-<uid>` 占位，任务绑定靠 action 串 |
 
 ### 3.1 不变量与代码的对应
 
@@ -126,7 +126,8 @@
 | CR-002 | `INPUT-BOUND` | **已关闭（代码）** | `steps` 上限 64 KiB，超限 `-3`；guard `oversized_steps_rejected=ok`；仍不持久化步骤内容，接口注释已改为“兼容字段” |
 | CR-003 | `AUTHZ-PRIV` / `task.*` | **部分关闭（策略层 + 审批 IPC + 执行层 fail-closed）** | `task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；新增 `REQUEST_APPROVAL` / `APPROVE` / `PRE_AUTHORIZE_WITH_APPROVAL` 三个 IPC，令牌绑定精确效果、一次性、5 分钟 TTL、待审批表上限 64；审批人固定 root（1000 只能申请，不能自批）。执行层：和鸣 `DispatchPlan` / 令终 `FinishTask` 对特权跨属主直接 `-4`（CR-006）。host 56/56；guard 25 项；CR09 跨属主探针 3 项。仍无审批 UI、审批存储仅内存、无“带凭证放行”通道 |
 | CR-004 | `RACE-LOCK` | **已验证（QEMU）** | guard 4 轮双线程 `FinishTask`/`AcquireResource` 并发：终态均 `done`，资源借入返回 `0` 或 `-7`，余额均 0；未做真机长时间压力 |
-| CR-005 | `AUTHZ-WIRE` | **已闭环（QEMU，V2 放行通道）** | 新增尾部追加的 `DispatchPlanWithApproval` / `FinishTaskWithApproval`（iproxy/stub/service 全链路），服务侧在“特权且非属主”时以 `subject=uid:<caller>`、`action=dispatch:<planId>` / `finish:<taskId>` 调敬止 `PreAuthorizeWithApproval`，非 `ALLOW` 即 `-4`；属主本人仍走旧路径。CR10 实测（`system_CR10.img` + `userdata_CR10_clean2.img`）：system 申请两张凭证 → root `Approve` → system 派发 `ret=0 collab=C-3003`、收口 `ret=0 state=done`；同一凭证打别的任务 `-4`（digest 不匹配）、两处重放均 `-4`；无凭证跨属主仍 `-4`。边界：只覆盖和鸣派发与令终收口两处执行点，灵台状态机宏观拦截未接线；审批人仍只有 root；审批存储仍内存；TTL 300s 过期只在 host 单测覆盖，设备侧未跑 |
+| CR-005 | `AUTHZ-WIRE` | **部分闭环（QEMU，两处执行点已接）** | 新增尾部追加的 `DispatchPlanWithApproval` / `FinishTaskWithApproval`（iproxy/stub/service 全链路），服务侧在“特权且非属主”时以 `subject=uid:<caller>`、`action=dispatch:<planId>` / `finish:<taskId>` 调敬止 `PreAuthorizeWithApproval`，非 `ALLOW` 即 `-4`；属主本人仍走旧路径。CR10 实测：system 申请两张凭证 → root `Approve` → system 派发 `ret=0 collab=C-3003`、收口 `ret=0 state=done`；同凭证打别的任务 `-4`（digest 不匹配）、两处重放均 `-4`；无凭证跨属主仍 `-4`。**未接的执行点**：令终 `TransitionTask` / `AttachTask` / `SetTaskDeadline` 与资源借入/释放仍是“特权即跳过属主校验”，不带审批（CR-010）；灵台状态机宏观拦截未做；审批人仍只有 root；审批存储仍内存；TTL 300s 过期只在 host 单测覆盖，设备侧未跑 |
+| CR-010 | `AUTHZ-EXEC-PRIV` | **未关闭（本轮核对发现）** | CR-006 只收窄了 `DispatchPlan` 与 `FinishTask`；`TransitionTask` / `AttachTask` / `SetTaskDeadline` 仍走 `CheckTaskOwnership`，该函数对 `IsPrivilegedUid` 直接 OK，因此 root/system 仍可代任何任务改状态、挂接、改截止时间且不留审批；资源 `AcquireResource` / `ReleaseResource` 同理。修法与 CR-005 相同：要么复用 V2 凭证（`action=transition:<taskId>` 等），要么对特权跨属主一律 fail-closed。现阶段不得把“审批已在执行层强制”写成全称命题 |
 | CR-006 | `AUTHZ-EXEC-PRIV` | **已验证（QEMU，fail-closed）** | `CheckTaskOwnership` 对 `IsPrivilegedUid` 直接返回 OK，等于 root/system 可代任何任务派发、收口且不留审批。已在和鸣 `DispatchPlan` 与令终 `FinishTask` 收窄为“特权跨属主一律 `-4`”；CR09 实测 system 对 root 任务派发/收口均 `-4`，root 收口自己的任务仍 `0`/`done` |
 | SEC-005 | `AUTHZ-READ` | **未关闭** | `LingtaiService::GetTaskOwner` / `GetTaskStatus` 公开；按系统内元数据接受，未做属主校验 |
 | SEC-006 | `AUDIT-DURABLE` | **未关闭** | 审计在内存；无 WORM/外部锚定；重启丢失 |
