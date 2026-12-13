@@ -424,7 +424,7 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 
 ## 20. 结构化授权任务属主绑定（2026-12-14）
 
-- 产品/架构：`system_baigong5.img` 从 `system_baigong4.img` 复制，替换带 `TaskOwnerLookup` + fail-closed 默认的 `libjingzhi_service.z.so`（133,648 B，SHA-256 `edf3e630...`）、修正日志路径的 `shuyuan_owner_system.sh`；userdata 从 `userdata_CR15_clean0.img` 新复制为 `userdata_baigong_owner4.img`。
+- 产品/架构：`system_baigong5.img` 从 `system_baigong4.img` 复制，替换带 `TaskOwnerLookup` + fail-closed 默认的 `libjingzhi_service.z.so`（133,648 B，SHA-256 `edf3e630...`）、修正日志路径的 `shuyuan_owner_system.sh`；userdata 从 `userdata_CR15_clean0.img` 新复制为 `userdata_baigong_owner4.img`（运行前 `ad226f73...`，运行后含日志 `762a7e67...`）。
 - 正向：百工 `file.read` 主链路仍 `[shuyuan-baigong] result=PASS`，任务 `T-1797181595664726-157-2`，approval `apr_e529e8e757db29eb`，私有文件 34 B。
 - 负向：system(1000) 对 root 的 T1 调 `AuthorizeToolCall(file.read,T1)`，`ret=0 verdict=1 reason=task owner mismatch`；断言 `structured_cross_owner_denied=ok`。
 - 同轮 `cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`、`owner-root rc=0`、`owner-system rc=0`、`shuyuan_guard_test exit code : 0`；日志 `qemu-owner4.log`，证据目录 [`evidence/2026-12-14-structured-task-owner/`](evidence/2026-12-14-structured-task-owner/)。
