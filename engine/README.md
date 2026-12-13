@@ -52,6 +52,7 @@ QEMU 证据（2026-12-13）：
 - 运行时日志：`/data/shuyuan_wg3d_smoke.log`
 - 结果：`SUCCESS`，`wg3d C API: 0.68.0 (6800), C ABI: 1`，`exit=0`
 - 控制台：`/root/oh/qemu_CR15_wg3d.log`
+- 原始摘录：[`evidence/2026-12-13-ohos-x86_64-link-smoke.txt`](evidence/2026-12-13-ohos-x86_64-link-smoke.txt)
 
 这证明“OHOS 目标上能 `dlopen` 同一份 C ABI、版本/ABI 一致、`scene_desc` 增删查可用”。它仍**不证明**首帧渲染：本产物没有 GL 上下文和 `App`/`RenderDevice`。
 

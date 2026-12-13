@@ -1,0 +1,19 @@
+# OpenHarmony x86_64 link smoke (2026-12-13)
+# console: /root/oh/qemu_CR15_wg3d.log
+# images: system_CR15_wg3d.img + userdata_CR15_clean0.img
+
+## service lifecycle (raw console)
+[   11.749280][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_wg3d_smoke
+[   11.751504][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_wg3d_smoke(pid 121 uid 1000)
+[   11.767029][  T121] [pid=121][Init][INFO][init_service.c:120]ServiceExec shuyuan_wg3d_smoke
+[   38.706208][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_wg3d_smoke(pid 121) exit with code : 0
+
+## runtime log (/data/shuyuan_wg3d_smoke.log; image root /shuyuan_wg3d_smoke.log)
+wg3d link smoke start uid=1000
+SUCCESS
+  library: /system/lib64/libwg3d_ohos.so
+  wg3d C API: 0.68.0 (6800), C ABI: 1
+exit=0
+
+## artifact hashes
+a9dbcd98c9e7a8f75e92e13d1af3dfa8d519bfc9602d21e1e2d143eeeb2118a3  /mnt/f/ShuyuanAgent OS/engine/lib/ohos-x86_64/libwg3d_ohos.so
