@@ -56,7 +56,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **INV-1** | 授权身份只能来自内核提供的调用方 UID，不能来自调用方自报字段 | `IPCSkeleton::GetCallingUid()`；`CheckTaskOwnership()`；`PreAuthorize` 服务端动词白名单 | guard：uid 2000 非属主读/写/派发全部 `-4`；`allow:rm-rf` 被动词白名单拒绝 | **部分成立**：旧 `PreAuthorize` 仍是字符串 + UID 占位，没有证书/能力令牌 |
 | **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` / `TransitionTask` / `AttachTask` / `FinishTask` / `SetTaskDeadline` / 资源方法统一走 `CheckTaskOwnership` | guard 25 项（授权类 22 项 + 审批负向 3 项）PASS：读结果/版本/终态、资源借入/查询/释放均 `-4`；写/挂接/收口/派发均 `-4`；属主本人派发成功 | **Lingzhong 任务读写与资源借入/查询/释放的属主负向已成立**；Lingtai 元数据读仍公开 |
-| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | `PolicyEngine`：`task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 的 `RequestApproval` / `Approve` / `PreAuthorizeWithApproval` 负责签发、确认、消费；服务层审批人固定 root；`shuyuan_status --approval-probe` 是审批人的最小执行入口 | 知止安全核心 56/56；guard 25 项（非特权申请不签发、审批 `-4`、消费不执行）；CR08：root 探针五项 `ok`（申请/未确认/确认/消费/重放） | **部分成立（CR-003 接上审批 IPC + 审批人工具，但执行路径未接线 CR-005）**：令牌机制在主机与设备上都可跑通；`lingtai`/`lingzhong`/`heming` 尚未调用，执行前不强制；跨 UID 正向链路未实现 |
+| **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | `PolicyEngine`：`task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 负责签发/确认/消费；服务层审批人固定 root；执行层（和鸣 `DispatchPlan`、令终 `FinishTask`）对特权跨属主 fail-closed `-4` | 知止安全核心 56/56；guard 25 项；CR08 审批五项；CR09 跨属主三项（system 对 root 任务 `-4`、root 收口自己 `0`） | **部分成立（拒绝优先，放行通道未开）**：越权路径已被拒，但“合法越权 + 凭证”的放行路径还没有实现，跨 UID 审批链路未打通 |
 | **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
 | **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转 | 知止安全核心 44/44；审计篡改可定位 | **未成立**：重启即丢，本地 root 可改；不得宣称“不可篡改” |
 | **INV-6** | 外部暴露面不得裸奔；LAN/多租户必须经认证网关与租户隔离 | 当前仅 SAMGR 系统内访问；无网络监听；无 access token | 代码中无 LAN 服务；`GetTaskOwner` 等仅系统内 | **当前 system-local 成立**；LAN 目标未实现 |
@@ -123,9 +123,10 @@
 | :--- | :--- | :--- | :--- |
 | CR-001 | `AUTHZ-READ` | **已关闭（代码）** | 三个读接口补 `CheckTaskOwnership`；guard `read_result/read_version/read_state` 均 `-4`，`victim_state_intact=ok` |
 | CR-002 | `INPUT-BOUND` | **已关闭（代码）** | `steps` 上限 64 KiB，超限 `-3`；guard `oversized_steps_rejected=ok`；仍不持久化步骤内容，接口注释已改为“兼容字段” |
-| CR-003 | `AUTHZ-PRIV` / `task.*` | **部分关闭（策略层 + 审批 IPC）** | `task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；新增 `REQUEST_APPROVAL` / `APPROVE` / `PRE_AUTHORIZE_WITH_APPROVAL` 三个 IPC，令牌绑定精确效果、一次性、5 分钟 TTL、待审批表上限 64；审批人固定 root（1000 只能申请，不能自批）。host 56/56；guard 25 项：uid 2000 申请不签发、审批 `-4`、消费不执行。仍无审批 UI、审批存储仅内存、设备侧无正向审批链路证据 |
+| CR-003 | `AUTHZ-PRIV` / `task.*` | **部分关闭（策略层 + 审批 IPC + 执行层 fail-closed）** | `task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；新增 `REQUEST_APPROVAL` / `APPROVE` / `PRE_AUTHORIZE_WITH_APPROVAL` 三个 IPC，令牌绑定精确效果、一次性、5 分钟 TTL、待审批表上限 64；审批人固定 root（1000 只能申请，不能自批）。执行层：和鸣 `DispatchPlan` / 令终 `FinishTask` 对特权跨属主直接 `-4`（CR-006）。host 56/56；guard 25 项；CR09 跨属主探针 3 项。仍无审批 UI、审批存储仅内存、无“带凭证放行”通道 |
 | CR-004 | `RACE-LOCK` | **已验证（QEMU）** | guard 4 轮双线程 `FinishTask`/`AcquireResource` 并发：终态均 `done`，资源借入返回 `0` 或 `-7`，余额均 0；未做真机长时间压力 |
-| CR-005 | `AUTHZ-WIRE` | **未关闭** | `task.*` 审批裁决目前只在 `jingzhi` 的 IPC 上可查；`lingtai` / `lingzhong` / `heming` 服务代码没有调用 `PreAuthorize*`，所以派发/收口执行前并不强制审批。guard 里 uid 2000 的 `own_dispatch_ret=0` 就是证据：和鸣 `DispatchPlan` 没先问敬止。审批人工具（`shuyuan_status --approval-probe`）已落地，但只是 root 自批探针，不等于执行路径接线；不得写成“审批已在执行路径生效” |
+| CR-005 | `AUTHZ-WIRE` | **部分收窄（拒绝优先）** | 执行路径仍未调用 `PreAuthorize*`，所以“越权动作”不经过敬止；但和鸣 `DispatchPlan` / 令终 `FinishTask` 已对“特权 UID 且非属主”**先 fail-closed 返回 `-4`**（CR-006），不再静默放行。guard 里 uid 2000 的 `own_dispatch_ret=0` 是属主本人路径，属主自派发不属越权，保持可用。审批人工具（`--approval-probe`）与跨属主探针（`--cross-owner-probe`）已落地；带凭证的放行通道（V2 方法）仍未实现，不得写成“审批已在执行路径生效” |
+| CR-006 | `AUTHZ-EXEC-PRIV` | **已验证（QEMU，fail-closed）** | `CheckTaskOwnership` 对 `IsPrivilegedUid` 直接返回 OK，等于 root/system 可代任何任务派发、收口且不留审批。已在和鸣 `DispatchPlan` 与令终 `FinishTask` 收窄为“特权跨属主一律 `-4`”；CR09 实测 system 对 root 任务派发/收口均 `-4`，root 收口自己的任务仍 `0`/`done` |
 | SEC-005 | `AUTHZ-READ` | **未关闭** | `LingtaiService::GetTaskOwner` / `GetTaskStatus` 公开；按系统内元数据接受，未做属主校验 |
 | SEC-006 | `AUDIT-DURABLE` | **未关闭** | 审计在内存；无 WORM/外部锚定；重启丢失 |
 | SEC-007 | `EXPOSURE-LAN` | **未实现** | 无 access token、无网关、无租户隔离；LAN 池未上线 |
@@ -148,13 +149,15 @@ bash tests/run_host_tests.sh
 
 ### 7.2 QEMU x86_64
 
-2026-12-13 最新使用 `system_CR08.img` + 由 `userdata.img` 新复制的 `userdata_CR08_clean2.img`：
+2026-12-13 最新使用 `system_CR09.img` + 由 `userdata.img` 新复制的 `userdata_CR09_clean5.img`：
 
 - `shuyuan_demo_test`：`exit code 0`
 - `shuyuan_closure_test`：`exit code 0`
 - `shuyuan_closure_typed_test`：`exit code 0`
 - `shuyuan_guard_test`：`exit code 0`；`guard_rc=0`；25 项全 `ok`、无 `FAIL`
-- `shuyuan_approver`（root，`shuyuan_status --approval-probe`）：`exit code 0`；`request_pending` / `unconfirmed_still_pending` / `approve_ok` / `consume_allow` / `replay_denied` 五项全 `ok`
+- `shuyuan_approver`（root，`shuyuan_status --approval-probe`）：`exit code 0`；`request_pending` / `unconfirmed_still_pending` / `approve_ok` / `consume_allow` / `replay_denied` 五项全 `ok`；`approver_rc=0`
+- `shuyuan_cross_owner`（system 1000，`--cross-owner-probe`）：`exit code 0`；`cross_owner_dispatch_denied` 与 `cross_owner_finish_denied` 均为 `-4`、`result=PASS`
+- root 侧 `--create-root-task`：`owner_finish_ok=ok`（属主本人收口仍返回 0）
 
 guard 关键负向与并发证据：
 
@@ -179,7 +182,7 @@ approval_consume_untrusted_denied=ok
 victim_state_intact=ok   result=PASS
 ```
 
-证据：`/root/oh/qemu_CR08_clean2.log`、`userdata_CR08_clean2.img` 的 `/local/tmp/shuyuan_guard.log`、`/tmp/shuyuan_guard_cr08b.log`、`/local/tmp/shuyuan_approver.log`、`/tmp/shuyuan_approver_cr08b.log`。前三轮 `system_CR05`（22 项）、`system_CR06`（22 项）、`system_CR07`（25 项）也各有 PASS 记录；本表以 CR08 为准。
+证据：`/root/oh/qemu_CR09_clean5.log`、`userdata_CR09_clean5.img` 的 `/local/tmp/shuyuan_guard.log`、`/local/tmp/shuyuan_approver.log`、`/local/tmp/shuyuan_cross_owner.log`、`/data/shuyuan_cross_owner_probe.log`、`/data/shuyuan_cross_diag.log`。前四轮 `system_CR05`（22 项）、`system_CR06`（22 项）、`system_CR07`（25 项）、`system_CR08`（25 项 + 审批五项）也各有 PASS 记录；本表以 CR09 为准。
 
 CR05（22 项）对应提交 `4342d42`、`compliance` #153（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49020584250`）；CR06（22 项）对应 `df173f7`、`compliance` #155（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49022277688`）；CR07（25 项）对应 `640c17a`，`compliance` #157（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49095335715`）与 `host-tests` #12（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49095335637`，closure + security 两个 job）均 success；CR08（审批人工具）对应当前提交，CI 状态以推送后的 run 为准。
 
@@ -187,6 +190,7 @@ CR05（22 项）对应提交 `4342d42`、`compliance` #153（`https://github.com
 
 2026-12-13 CR-007 审批人工具落地使用 `system_CR08.img` + 由 `userdata.img` 新复制的 `userdata_CR08_clean2.img`：`system_CR08` 由 `system_CR07.img` 替换重建的 `shuyuan_status`，并注入 `shuyuan_approver.cfg`（`uid: root`、`once`）与 `shuyuan_approver_delay.sh`。`shuyuan_status --approval-probe` 以 root 跑完整回路：`request_pending`（`PENDING` + `apr_16831fa162b603ee` + 64 字节摘要）、`unconfirmed_still_pending`、`approve_ok`、`consume_allow`（`reason=approval consumed, approver uid=0`）、`replay_denied`（`unknown approval id`），五项全 `ok`、`approver_rc=0`；demo/closure/typed/guard 四条仍 `exit code 0`，guard 25 项全 `ok`、无 `FAIL`。边界：这是 **root 自请自批**，只证明审批 IPC 与一次性凭证在设备上成立，不是跨 UID 审批；执行路径仍未接线（CR-005 仍开放）。首版探针曾因参数扫描从 `argv[1]` 开始而漏掉 `--approval-probe`，`approver_rc=69`（usage），改为从 `argv[0]` 扫描后通过。证据：`/root/oh/qemu_CR08_clean2.log`、`/tmp/shuyuan_approver_cr08b.log`、`/tmp/shuyuan_guard_cr08b.log`。
 
+2026-12-13 CR-006 执行层特权跨属主收窄使用 `system_CR09.img` + 由 `userdata.img` 新复制的 `userdata_CR09_clean5.img`：`system_CR09` 由 `system_CR08.img` 替换重建的 `liblingzhong_service.z.so`、`libheming_service.z.so`、`shuyuan_status`，并注入 `shuyuan_cross_owner.cfg`（`uid: 1000`、`once`）与两个延时脚本。行为变化：和鸣 `DispatchPlan` 与令终 `FinishTask` 对“特权 UID 且非任务属主”的调用直接返回 `-4`（此前 `IsPrivilegedUid` 会让 root/system 跳过属主校验），属主本人路径不变。设备侧证据：root 建任务并收口自己的任务返回 `0`/`done`（`owner_finish_ok=ok`）；system 对 root 的任务派发与收口均 `-4`（`cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`）；demo/closure/typed/guard 四条 `exit code 0`，guard 25 项全 `ok`。边界：这是 **fail-closed**，带凭证的放行通道（`DispatchPlanWithApproval` / `FinishTaskWithApproval`）尚未实现，因此不能写成“审批已生效”。镜像注入踩了两个坑：init 的 `path` 必须落 `/system/bin/`（放 `/system/etc/init/` 报 `pathArgs invalid`）；`/data/local/tmp` 属主是 2000，system 写不进去，system 侧日志必须落 `/data` 根。证据：`/root/oh/qemu_CR09_clean5.log`、`/tmp/shuyuan_cross_clean5.log`、`/tmp/shuyuan_guard_cr09clean5.log`。
 2026-12-13 CR-003 审批 IPC 落地使用 `system_CR07.img` + 由 `userdata.img` 新复制的 `userdata_CR07_clean.img`：`system_CR07` 由 `system_CR06.img` 替换重建的 `libjingzhi_service.z.so`、`libjingzhi_interfaces.z.so`、`shuyuan_status`、`shuyuan_demo_client`。新增 `REQUEST_APPROVAL=4` / `APPROVE=5` / `PRE_AUTHORIZE_WITH_APPROVAL=6` 三个 IPC；审批方法追加在 `IJingzhiService` 末尾以保持既有虚表槽位，避免旧客户端错位调用（首轮试跑曾因方法插在中间导致 demo `exit 139`，重排后消除）。demo/closure/typed/guard 四条均 `exit code 0`，guard 25 项全 `ok`、无 `FAIL`（新增 `approval_request_untrusted_denied`、`approval_approve_non_root_denied`（`-4`）、`approval_consume_untrusted_denied`）；知止安全核心 `56/56 PASS`。设备侧只验证了非特权身份的负向路径：正向链路（root 审批 → system 消费）只在主机测试覆盖，尚未在 QEMU 里跑通，不得据此声称“审批已在设备上闭环”。证据：`/root/oh/qemu_CR07_clean.log`、`userdata_CR07_clean.img` 的 `/local/tmp/shuyuan_guard.log`、`/tmp/shuyuan_guard_cr07.log`、`/tmp/jingzhi_security_cr003.log`。
 
 ### 7.3 构建
@@ -199,6 +203,7 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 - 新增/修改资源借入/查询/释放接口：必须有非属主负向测试；
 - 新增/修改终态释放顺序：必须有终态与借入并发的回归测试；
 - 新增/修改 `task.*`：无审批令牌不得自动 ALLOW；新增审批 IPC 必须有“未确认不放行、效果不匹配拒绝、重放拒绝、队列有上限”四类 host 用例，并在设备侧至少跑一条负向（非特权申请/审批/消费均不通过）；
+- 新增/修改属主校验：必须覆盖“特权身份跨属主”负向（CR09 `--cross-owner-probe` 三项）与“属主本人”正向（`owner_finish_ok`），两者同时成立才算不回归；
 - 新增 IPC 字符串参数：必须定义上限并测试超限；
 - 新增持久化路径：必须有半写/失败注入或明确标注未验证。
 
@@ -220,7 +225,7 @@ x86_64 与 LoongArch64 的 `liblingzhong_service.z.so`、`liblingzhong_interface
 2. `/data/local/tmp` WAL 回退是否保留；
 3. `task.*` 已 fail-closed 到 `NEEDS_APPROVAL`，签发/确认/一次性消费 IPC 已在代码中闭环，审批人工具已在 QEMU 上跑通 root 自批；仍待定：跨 UID 协调（申请方与 root 审批方如何共享 approvalId）、审批 UI、审批存储持久化、独立 approver UID；
 4. CR-004 的 QEMU 4 轮并发是否足够，是否补真机/多轮压力；
-5. CR-005 的接线方案：按当前决策，宏观拦截在灵台状态转移、微观拦截在和鸣 `DispatchPlan` / 令终 `FinishTask`，且只对“越权动作”（非属主/特权代操作）强制审批，属主本人路径保持不变；接线前不要把 `task.*` 的 PENDING 当作已强制执行；
+5. CR-005 的接线方案：执行层已对“特权跨属主”fail-closed；下一步是加带凭证的 `DispatchPlanWithApproval` / `FinishTaskWithApproval`（尾部追加虚方法），由申请方拿 approvalId、root 审批、执行时按同一 subject/action 消费凭证。接线前不要把 `task.*` 的 PENDING 当作已强制执行；
 6. LAN 池的网关、租户标识、WAL 目录隔离方案；
 7. 3A6000 真机 SELinux enforcing 与性能预算。
 
