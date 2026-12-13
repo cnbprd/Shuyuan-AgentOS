@@ -64,7 +64,7 @@ V2 三段式（`--request-…` + `--approve-…` + `--consume-…`）：
 - 本工具以 **root（uid 0）** 运行，`--approval-probe` 是 **root 自请自批**，只能证明 IPC 往返、效果绑定与一次性在设备上成立；**不能当作“跨 UID 审批”证据**。
 - 跨 UID 正向链路已由 V2 三段式覆盖（system 申请 → root 批准 → system 消费），2026-12-13 在 `system_CR10` + `userdata_CR10_clean2` 上六项全 `ok`。但审批人仍只有 root；独立 `approver_service`（示例 uid 1050）与专属 SELinux 域未做。
 - 已接线的执行点只有和鸣 `DispatchPlanWithApproval` 与令终 `FinishTaskWithApproval`；灵台 `SubmitIntent` 的状态机宏观拦截未接。
-- 仍未覆盖：审批 TTL 300 秒过期的设备侧用例、`shell.exec` 伪装 `file.read` 的降级伪造用例、审批存储持久化、审批 UI。
+- 仍未覆盖：`shell.exec` 伪装 `file.read` 的降级伪造用例、审批存储持久化、审批 UI。审批 TTL 300 秒过期已在 CR11 clean10 设备侧验证（等 320 秒后消费 `deadline:T4` 返回 `-4`）。
 - `ApprovalToken` 的任务绑定靠 `action` 串（`dispatch:<planId>` / `finish:<taskId>`）；敬止内部 `taskId` 仍是 `legacy-task-<uid>` 占位。这是当前协议的已知妥协。
 
 ## init 接线
