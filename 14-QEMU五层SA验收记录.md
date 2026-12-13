@@ -429,5 +429,5 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 负向：system(1000) 对 root 的 T1 调 `AuthorizeToolCall(file.read,T1)`，`ret=0 verdict=1 reason=task owner mismatch`；断言 `structured_cross_owner_denied=ok`。
 - 同轮 `cross_owner_dispatch_denied=ok`、`cross_owner_finish_denied=ok`、`owner-root rc=0`、`owner-system rc=0`、`shuyuan_guard_test exit code : 0`；日志 `qemu-owner4.log`，证据目录 [`evidence/2026-12-14-structured-task-owner/`](evidence/2026-12-14-structured-task-owner/)。
 - 主机 `73/73`：在 owner missing/mismatch 之外新增 `structured_task_owner_unconfigured_denied`，证明未注入 `TaskOwnerLookup` 时不会静默跳过。
-- 提交 `0451c03`、`04dc9c6`、`74ab2d2`；CI `compliance` #172 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502235`）、`host-tests` #16 success（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49137502344`，security + closure）。73/73 与 fail-closed 默认的后续提交 `8dcd3a8`。
+- 提交 `0451c03`、`04dc9c6`、`74ab2d2`、`8dcd3a8`、`2986792`；CI `compliance` #172/#173 success、`host-tests` #16/#17 success。最新 #173（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49138986061`）、#17（`https://github.com/cnbprd/Shuyuan-AgentOS/actions/runs/49138986125`，security + closure）。
 - 边界：root 自批、审批人分离、审批持久化/UI、审计 WORM、`subject` 强身份、3A6000 真机仍未证明。详见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) §5.1 与 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-012。
