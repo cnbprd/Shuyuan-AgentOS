@@ -12,6 +12,9 @@
  * 关键边界：
  *   - 知止的 AuthorizeToolCall 把 taskId/action/resource/argsDigest/dataLabel
  *     一起绑定进审批效果摘要；路径、标签或参数摘要任一变化，凭证失效。
+ *   - 百工执行前先向灵台校验“本任务确实派发给了本协作实例”（`VerifyDispatch`），
+ *     再向知止校验授权。顺序不能反：反了就等于“只要凭证有效，派发可跳过”，
+ *     和鸣那一段会被架空。未派发、错 collabId、已收口一律在执行前拒绝。
  *   - 百工执行前按真实参数重算 argsDigest；审批凭证不能把 shell.exec 升级。
  *   - 文件读取限制在 /data/shuyuan/baigong/ 下，O_NOFOLLOW、普通文件、<=64 KiB。
  *   - 回执包含路径、字节数、内容 SHA-256，交给令终写入 resultSummary。
@@ -217,6 +220,47 @@ int32_t Authorize(const std::string &taskId, const std::string &action,
         argsDigest, label, approvalId, verdict, issued, effect, reason);
 }
 
+// 一次受治理读取的完整出口。stage 记下失败发生在哪一段，便于证据里定位：
+// 1=派发归属 2=知止授权 3=真实读取。
+struct ExecOutcome {
+    int32_t stage = 0;
+    int32_t verdict = VERDICT_DENY;
+    std::string issuedApprovalId;
+    std::string effectDigest;
+    std::string content;
+    std::string digest;
+    std::string reason;
+};
+
+int32_t ExecuteRead(const std::string &taskId, const std::string &collabId,
+    const std::string &path, int32_t label, const std::string &approvalId, ExecOutcome &out)
+{
+    out = ExecOutcome();
+    // 第一道闸：这段任务是否真的派发给了这个 collab。先于知止，保证“审批凭证
+    // 有效”不能替代“派发成立”；同时保证错 collab 的尝试不会消耗掉凭证。
+    const int32_t dispatchRet = g_layers.lingtai->VerifyDispatch(taskId, collabId);
+    if (dispatchRet != SHUYUAN_OK) {
+        out.stage = 1;
+        out.reason = "verify_dispatch=" + std::to_string(dispatchRet);
+        return dispatchRet;
+    }
+    // 第二道闸：知止结构化授权。摘要按真实参数重算，凭证不可错配、不可升级。
+    const std::string argsDigest = ArgsDigest(path, label);
+    const int32_t authRet = Authorize(taskId, "file.read", path, argsDigest, label, approvalId,
+        out.verdict, out.issuedApprovalId, out.effectDigest, out.reason);
+    if (authRet != SHUYUAN_OK || out.verdict != VERDICT_ALLOW) {
+        out.stage = 2;
+        return authRet != SHUYUAN_OK ? authRet : SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    // 第三道闸：真实读取（路径前缀、O_NOFOLLOW、普通文件、大小上限在 ReadFile 内）。
+    if (!ReadFile(path, out.content, out.digest)) {
+        out.stage = 3;
+        out.reason = "read failed";
+        return SHUYUAN_ERR_IO;
+    }
+    return SHUYUAN_OK;
+}
+
 bool PrepareTask(std::string &taskId, std::string &collabId)
 {
     taskId.clear();
@@ -271,17 +315,30 @@ int RunProbe()
     std::string effect;
     std::string reason;
 
-    // 1) 公开文件直接放行，且不签发凭证。
-    const std::string publicArgs = ArgsDigest(kPublicPath, 0);
-    if (Authorize(taskId, "file.read", kPublicPath, publicArgs, 0, "", verdict, issued,
-        effect, reason) != SHUYUAN_OK || verdict != VERDICT_ALLOW || !issued.empty()) {
-        Check("baigong_public_read_allow", false, reason);
-    } else {
-        std::string content;
-        std::string digest;
-        Check("baigong_public_read_allow", ReadFile(kPublicPath, content, digest),
-            "digest=" + digest);
-    }
+    // 1) 公开文件：派发归属通过后策略直接放行，且不签发凭证。
+    ExecOutcome publicOutcome;
+    const int32_t publicRet = ExecuteRead(taskId, collabId, kPublicPath, 0, "", publicOutcome);
+    Check("baigong_public_read_allow",
+        publicRet == SHUYUAN_OK && publicOutcome.verdict == VERDICT_ALLOW &&
+        publicOutcome.issuedApprovalId.empty() && !publicOutcome.content.empty(),
+        "bytes=" + std::to_string(publicOutcome.content.size()) + " " + publicOutcome.digest);
+
+    // 1b) 未派发的任务不可执行：这是“和鸣派发”那一段是否真的承重的直接证据。
+    // 只立案 + 挂接、不派发，读公开文件也必须在第一道闸被拒。
+    std::string orphanTask;
+    const bool orphanPrepared =
+        g_layers.lingtai->SubmitIntent("baigong undispatched probe", "baigong-probe", orphanTask) ==
+            SHUYUAN_OK && !orphanTask.empty() &&
+        g_layers.lingzhong->AttachTask(orphanTask) == SHUYUAN_OK;
+    ExecOutcome orphanOutcome;
+    const int32_t orphanRet = orphanPrepared ?
+        ExecuteRead(orphanTask, "C-orphan-probe", kPublicPath, 0, "", orphanOutcome) :
+        SHUYUAN_ERR_IPC;
+    Check("baigong_undispatched_execute_denied",
+        orphanPrepared && orphanRet == SHUYUAN_ERR_STATE_INVALID && orphanOutcome.stage == 1 &&
+        orphanOutcome.content.empty(),
+        "task=" + orphanTask + " ret=" + std::to_string(orphanRet) +
+        " stage=" + std::to_string(orphanOutcome.stage));
 
     // 2) 私有文件：进入审批，拿到绑定精确效果的凭证。
     const std::string privateArgs = ArgsDigest(kPrivatePath, 2);
@@ -309,34 +366,44 @@ int RunProbe()
     const int32_t approveRet = g_layers.jingzhi->Approve(approvalId, reason);
     Check("baigong_approve_ok", approveRet == SHUYUAN_OK, "ret=" + std::to_string(approveRet));
 
-    // 5) 持凭证执行：策略放行后读取真实文件并生成回执。
-    int32_t executeVerdict = VERDICT_DENY;
-    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, approvalId, executeVerdict,
-        issued, effect, reason) != SHUYUAN_OK || executeVerdict != VERDICT_ALLOW) {
-        Check("baigong_execute_allow", false, reason);
+    // 5) 错 collabId 先撞第一道闸：必须拒绝，而且不能把刚批准的凭证消耗掉。
+    // 随后用正确的 collabId 执行成功，这两条合起来才证明“先校验派发、再消费凭证”
+    // 的顺序是真的，而不是文档里的一句话。
+    ExecOutcome wrongOutcome;
+    const int32_t wrongRet = ExecuteRead(taskId, "C-baigong-wrong", kPrivatePath, 2,
+        approvalId, wrongOutcome);
+    Check("baigong_wrong_collab_denied",
+        wrongRet == SHUYUAN_ERR_STATE_INVALID && wrongOutcome.stage == 1 &&
+        wrongOutcome.content.empty() && wrongOutcome.verdict == VERDICT_DENY,
+        "ret=" + std::to_string(wrongRet) + " stage=" + std::to_string(wrongOutcome.stage));
+
+    // 6) 持凭证执行：派发归属通过 → 策略放行 → 读取真实文件并生成回执。
+    ExecOutcome privateOutcome;
+    const int32_t privateRet = ExecuteRead(taskId, collabId, kPrivatePath, 2, approvalId,
+        privateOutcome);
+    if (privateRet != SHUYUAN_OK || privateOutcome.content.empty()) {
+        Check("baigong_execute_allow", false,
+            "ret=" + std::to_string(privateRet) + " stage=" +
+            std::to_string(privateOutcome.stage) + " " + privateOutcome.reason);
         Log("[shuyuan-baigong] result=FAIL");
         return 1;
     }
-    std::string content;
-    std::string digest;
-    if (!ReadFile(kPrivatePath, content, digest)) {
-        Check("baigong_execute_allow", false, "read failed");
-        Log("[shuyuan-baigong] result=FAIL");
-        return 1;
-    }
-    const std::string receipt = "baigong:file.read task=" + taskId + " path=" + kPrivatePath +
-        " bytes=" + std::to_string(content.size()) + " " + digest + " approval=" + approvalId;
+    const std::string content = privateOutcome.content;
+    const std::string digest = privateOutcome.digest;
+    const std::string receipt = "baigong:file.read task=" + taskId + " collab=" + collabId +
+        " path=" + kPrivatePath + " bytes=" + std::to_string(content.size()) + " " + digest +
+        " approval=" + approvalId;
     Check("baigong_execute_allow", true, "bytes=" + std::to_string(content.size()) +
         " " + digest);
     Check("baigong_receipt_digest", digest.rfind("sha256:", 0) == 0 && digest.size() == 71);
 
-    // 6) 令终收口，结果摘要写回执。
+    // 7) 令终收口，结果摘要写回执。
     std::string finalState;
     const int32_t finishRet = g_layers.lingzhong->FinishTask(taskId, receipt, finalState);
     Check("baigong_finish_done", finishRet == SHUYUAN_OK && finalState == "done",
         "ret=" + std::to_string(finishRet) + " state=" + finalState);
 
-    // 7) 负向：同一 task 再申请私有读，空凭证仍只能是 PENDING，不能直接放行。
+    // 8) 负向：同一 task 再申请私有读，空凭证仍只能是 PENDING，不能直接放行。
     int32_t noApproval = VERDICT_DENY;
     if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, "", noApproval, issued,
         effect, reason) != SHUYUAN_OK || noApproval != VERDICT_PENDING) {
@@ -345,7 +412,7 @@ int RunProbe()
         Check("baigong_no_approval_pending", true);
     }
 
-    // 8) 负向：已消费凭证重放。
+    // 9) 负向：已消费凭证重放。
     int32_t replay = VERDICT_DENY;
     if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, approvalId, replay,
         issued, effect, reason) != SHUYUAN_OK || replay != VERDICT_DENY) {
@@ -354,7 +421,7 @@ int RunProbe()
         Check("baigong_replay_denied", true);
     }
 
-    // 9) 负向：shell.exec 是策略硬拒绝，审批不能升级。
+    // 10) 负向：shell.exec 是策略硬拒绝，审批不能升级。
     int32_t shell = VERDICT_DENY;
     if (Authorize(taskId, "shell.exec", "rm -rf /data/shuyuan", "sha256:" +
         Security::Sha256Hex("cmd=rm -rf /data/shuyuan"), 0, "", shell, issued, effect,
@@ -364,7 +431,7 @@ int RunProbe()
         Check("baigong_shell_denied", true);
     }
 
-    // 10) 负向：错配。为 A 路径申请并批准，执行时换成 B 路径摘要。
+    // 11) 负向：错配。为 A 路径申请并批准，执行时换成 B 路径摘要。
     const std::string pathB = "/data/shuyuan/baigong/other.txt";
     const std::string argsB = ArgsDigest(pathB, 2);
     issued.clear();
@@ -384,7 +451,7 @@ int RunProbe()
         }
     }
 
-    // 11) 负向：伪装。请求头写 file.read，argsDigest 却绑定 shell 参数；
+    // 12) 负向：伪装。请求头写 file.read，argsDigest 却绑定 shell 参数；
     // 执行时按真实 file.read 参数重算，效果摘要必须不匹配。
     const std::string disguisedArgs = "sha256:" + Security::Sha256Hex(
         "shell.exec:rm -rf /data/shuyuan");
@@ -405,7 +472,7 @@ int RunProbe()
         }
     }
 
-    // 12) 审计入口：把本次探针摘要写入知止审计链（结构化授权本身已逐条入链）。
+    // 13) 审计入口：把本次探针摘要写入知止审计链（结构化授权本身已逐条入链）。
     const int32_t auditRet = g_layers.jingzhi->Audit("baigong probe task=" + taskId +
         " result=" + std::string(g_failed == 0 ? "PASS" : "FAIL"));
     Check("baigong_audit", auditRet == SHUYUAN_OK, "ret=" + std::to_string(auditRet));

@@ -214,5 +214,23 @@ int32_t LingtaiServiceProxy::AbortDispatch(const std::string& taskId, const std:
     return reply.ReadInt32();
 }
 
+int32_t LingtaiServiceProxy::VerifyDispatch(const std::string& taskId, const std::string& collabId)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(taskId);
+    data.WriteString(collabId);
+
+    int32_t error = Remote()->SendRequest(VERIFY_DISPATCH, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return reply.ReadInt32();
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

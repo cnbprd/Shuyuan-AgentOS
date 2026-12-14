@@ -748,13 +748,8 @@ int RunStructuredApproverConsume()
     CrossCheck("structured_cross_uid_approval_allow",
         ret == SHUYUAN_OK && verdict == VERDICT_ALLOW && issued.empty(), 113);
 
-    std::string content;
-    std::string actualDigest;
-    CrossCheck("structured_cross_uid_read_ok",
-        ReadStructuredFile(path, content, actualDigest) && !content.empty() &&
-        actualDigest.rfind("sha256:", 0) == 0 && actualDigest.size() == 71, 114);
-    CrossLog("[shuyuan-structured] read bytes=%zu digest=%s", content.size(),
-        actualDigest.c_str());
+    // 审批消费只是第二道闸；第一道闸是“派发归属”。所以先跑完预占事务、
+    // 正式派发，再校验 collabId，最后才读取——顺序与百工执行器保持一致。
 
     // 派发预占的完整事务语义，在派发之前逐条钉死：
     // 1) 预占成功后，同一任务换 collabId 再预占必须 -7（一任务双派发）；
@@ -790,6 +785,28 @@ int RunStructuredApproverConsume()
         taskId.c_str(), approvedDispatch, approvedCollab.c_str());
     CrossCheck("structured_post_approval_dispatch_ok",
         approvedDispatch == SHUYUAN_OK && !approvedCollab.empty(), 117);
+
+    // 派发归属校验：真的派给这个 collab 才放行；换一个 collabId 必须拒。
+    // 这两条是“和鸣派发”承重的证据——没有它们，执行器只要凭证有效就能干。
+    const int32_t verifyOk = lingtai->VerifyDispatch(taskId, approvedCollab);
+    CrossLog("[shuyuan-dispatch] verify dispatch task=%s collab=%s ret=%d", taskId.c_str(),
+        approvedCollab.c_str(), verifyOk);
+    CrossCheck("dispatch_verify_ok", verifyOk == SHUYUAN_OK, 123);
+
+    const int32_t verifyWrong = lingtai->VerifyDispatch(taskId, "C-verify-wrong");
+    CrossLog("[shuyuan-dispatch] verify wrong collab task=%s ret=%d", taskId.c_str(),
+        verifyWrong);
+    CrossCheck("dispatch_verify_wrong_denied",
+        verifyWrong == SHUYUAN_ERR_STATE_INVALID, 124);
+
+    // 派发成立后才读取；读到的字节与摘要要与私有文件基准一致。
+    std::string content;
+    std::string actualDigest;
+    CrossCheck("structured_cross_uid_read_ok",
+        ReadStructuredFile(path, content, actualDigest) && !content.empty() &&
+        actualDigest.rfind("sha256:", 0) == 0 && actualDigest.size() == 71, 114);
+    CrossLog("[shuyuan-structured] read bytes=%zu digest=%s", content.size(),
+        actualDigest.c_str());
 
     // 派发预占落下后，同一任务不允许再派发到第二个协作实例：
     // 这条断言是“预占真的记在灵台、不是和鸣自己记了一笔”的设备侧证据。

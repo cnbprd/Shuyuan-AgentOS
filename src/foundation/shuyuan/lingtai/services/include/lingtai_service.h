@@ -41,6 +41,7 @@ public:
     int32_t GetBootStatus(std::string& status) override;
     int32_t BeginDispatch(const std::string& taskId, const std::string& collabId) override;
     int32_t AbortDispatch(const std::string& taskId, const std::string& collabId) override;
+    int32_t VerifyDispatch(const std::string& taskId, const std::string& collabId) override;
 
 private:
     // 判断是否为不可再派发的终态。终态任务不允许被预占派发。

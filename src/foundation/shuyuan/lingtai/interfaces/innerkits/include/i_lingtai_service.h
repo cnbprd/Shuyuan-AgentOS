@@ -34,6 +34,7 @@ public:
         GET_TASK_OWNER = 8,
         BEGIN_DISPATCH = 9,
         ABORT_DISPATCH = 10,
+        VERIFY_DISPATCH = 11,
     };
 
     /**
@@ -100,6 +101,24 @@ public:
      * 仅供特权身份调用；不匹配或任务不存在返回错误，不做无差别回滚。
      */
     virtual int32_t AbortDispatch(const std::string& taskId, const std::string& collabId) = 0;
+
+    /**
+     * 派发归属校验：执行器在真正动资源之前，向灵台确认“这个任务确实被派发给了
+     * 我这一轮协作实例”。没有这一步，`和鸣派发` 就只是记账：执行器只要拿到
+     * 一张有效凭证就能干，五段闭环里的第三段等于可跳过。
+     *
+     * 判定（fail-closed）：
+     * - 任务不存在 → SHUYUAN_ERR_NOT_FOUND；
+     * - collabId 为空 → SHUYUAN_ERR_INVALID_PARAM；
+     * - 调用方非特权 → SHUYUAN_ERR_PERMISSION_DENIED（避免向普通应用泄露派发态）；
+     * - 当前预占 collab 与入参不一致，或任务已进入终态（收口后）→ SHUYUAN_ERR_STATE_INVALID；
+     * - 一致且未收口 → SHUYUAN_OK。
+     * 注意：这里只看“派发关系 + 是否收口”，不看 `status == dispatched`。知止消费
+     * 审批后会把状态改写成 `approved`（PENDING 锁），派发关系并未消失；状态串
+     * 表达生命周期/审批锁，派发关系由独立的 dispatchCollab 字段表达。
+     * 说明：本方法只回答“是否派发给你”，不放行也不消费任何审批凭证。
+     */
+    virtual int32_t VerifyDispatch(const std::string& taskId, const std::string& collabId) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.ILingtaiService");
 };

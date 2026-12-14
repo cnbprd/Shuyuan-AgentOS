@@ -266,5 +266,37 @@ int32_t LingtaiService::AbortDispatch(const std::string& taskId, const std::stri
     return SHUYUAN_OK;
 }
 
+int32_t LingtaiService::VerifyDispatch(const std::string& taskId, const std::string& collabId)
+{
+    if (taskId.empty() || collabId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    // 只回答特权调用方：派发状态本身是调度内部信息，不向普通应用开放查询，
+    // 否则等于给出“哪个任务正在被谁执行”的探测面。
+    if (!IsPrivilegedUid(callerUid)) {
+        HiLog::Error(LABEL, "VerifyDispatch denied: task=%{public}s caller=%{public}d not privileged.",
+            taskId.c_str(), callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = taskStatus_.find(taskId);
+    if (it == taskStatus_.end()) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    const TaskRecord& rec = it->second;
+    // 两个条件必须同时成立：预占记录仍指向这个协作实例，且任务尚未收口。
+    // 只看 status == "dispatched" 是错的：知止消费审批后会把状态改写成
+    // `approved`（PENDING 锁），此时派发关系并没有消失，任务仍归这个 collab。
+    // 派发关系用独立的 dispatchCollab 字段表达，状态串只表达生命周期/审批锁。
+    if (rec.dispatchCollab != collabId || IsTerminalStatus(rec.status)) {
+        HiLog::Error(LABEL,
+            "VerifyDispatch denied: task=%{public}s status=%{public}s reserved=%{public}s collab=%{public}s.",
+            taskId.c_str(), rec.status.c_str(), rec.dispatchCollab.c_str(), collabId.c_str());
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
+    return SHUYUAN_OK;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS
