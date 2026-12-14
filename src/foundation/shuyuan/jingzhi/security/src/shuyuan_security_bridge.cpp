@@ -18,11 +18,24 @@ namespace Security {
 
 namespace {
 
-// 受信主体：root 与 system。它们的审计进单独一条链/文件（CR-017），
-// 非特权主体的洪水既不能轮转它，也不能把它的记录挤出窗口。
-bool IsTrustedAuditUid(int32_t uid)
+// 审计分道（CR-017 / CR-020）：root、system 与其余主体各一条链/文件。
+// CR-017 只把 root/system 与其余主体分开；但 system 道没有限流，system 刷满 4 MiB 即可
+// 轮转掉同道的 root 证据。CR-020 起 root 单独成道，system 的洪水碰不到它。
+enum class AuditLane {
+    UNTRUSTED = 0,
+    SYSTEM = 1,
+    ROOT = 2,
+};
+
+AuditLane AuditLaneForUid(int32_t uid)
 {
-    return uid == 0 || uid == 1000;
+    if (uid == 0) {
+        return AuditLane::ROOT;
+    }
+    if (uid == 1000) {
+        return AuditLane::SYSTEM;
+    }
+    return AuditLane::UNTRUSTED;
 }
 
 std::string NormalizeAction(const std::string& action)
@@ -231,11 +244,13 @@ void LegacyPreAuthorizeBridge::AppendAudit(const ToolCallRequest& request,
     record.decision = ToString(decision.verdict);
     record.policyId = decision.policyId;
     record.approvalId = decision.approval.has_value() ? decision.approval->approvalId : "";
-    // 分道：root/system 的授权记录与普通进程的记录各走各的文件与哈希链。
-    // 否则一个非特权进程刷满日志就会把 root 的证据一起轮转掉。
-    const bool trusted = IsTrustedAuditUid(request.callerUid);
-    AuditChain& chain = trusted ? trustedChain_ : auditChain_;
-    AuditLog& log = trusted ? trustedLog_ : auditLog_;
+    // 分道：root / system / 普通进程各走各的文件与哈希链。
+    // 否则一个非特权或 system 进程刷满日志就会把 root 的证据一起轮转掉。
+    const AuditLane lane = AuditLaneForUid(request.callerUid);
+    AuditChain& chain = lane == AuditLane::ROOT ? rootChain_ :
+        (lane == AuditLane::SYSTEM ? trustedChain_ : auditChain_);
+    AuditLog& log = lane == AuditLane::ROOT ? rootLog_ :
+        (lane == AuditLane::SYSTEM ? trustedLog_ : auditLog_);
     std::string hash;
     chain.Append(std::move(record), hash);
 
@@ -331,18 +346,25 @@ bool LegacyPreAuthorizeBridge::ConfigureAuditLog(const std::string& path, std::s
 
     std::string untrustedReason;
     std::string trustedReason;
+    std::string rootReason;
     const bool untrustedOk = ConfigureAuditLane(auditLog_, auditChain_, path, "audit",
         untrustedReason);
     const bool trustedOk = untrustedOk && ConfigureAuditLane(trustedLog_, trustedChain_,
-        path + ".trusted", "trusted", trustedReason);
+        path + ".trusted", "system", trustedReason);
+    const bool rootOk = trustedOk && ConfigureAuditLane(rootLog_, rootChain_,
+        path + ".root", "root", rootReason);
     reason = untrustedReason;
     if (untrustedOk) {
         reason += "; " + trustedReason;
     }
-    if (!untrustedOk || !trustedOk) {
+    if (trustedOk) {
+        reason += "; " + rootReason;
+    }
+    if (!untrustedOk || !trustedOk || !rootOk) {
         auditFaulty_ = true;
         auditLog_.Close();
         trustedLog_.Close();
+        rootLog_.Close();
         return false;
     }
     return true;
@@ -360,10 +382,17 @@ size_t LegacyPreAuthorizeBridge::TrustedAuditRecordCount() const
     return trustedChain_.Records().size();
 }
 
+size_t LegacyPreAuthorizeBridge::RootAuditRecordCount() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return rootChain_.Records().size();
+}
+
 size_t LegacyPreAuthorizeBridge::AuditRecordCount() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    return auditChain_.Records().size() + trustedChain_.Records().size();
+    return auditChain_.Records().size() + trustedChain_.Records().size() +
+        rootChain_.Records().size();
 }
 
 void LegacyPreAuthorizeBridge::SetTaskOwnerLookup(TaskOwnerLookup lookup)
@@ -667,9 +696,9 @@ bool LegacyPreAuthorizeBridge::Audit(const std::string& record, bool* throttled)
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool trusted = IsTrustedAuditUid(callerUid);
-    // 受信面不受审计限流约束；非受信面按 uid 配额，防止单进程刷满。
-    if (!trusted &&
+    const AuditLane lane = AuditLaneForUid(callerUid);
+    // 非受信面按 uid 配额，防止单进程刷满；system 道与 root 道不限额（受信管理面）。
+    if (lane == AuditLane::UNTRUSTED &&
         !auditLimiter_.Allow(callerUid, static_cast<int64_t>(std::time(nullptr)))) {
         if (throttled != nullptr) {
             *throttled = true;
@@ -689,8 +718,10 @@ bool LegacyPreAuthorizeBridge::Audit(const std::string& record, bool* throttled)
     audit.policyId = "legacy.audit";
     audit.approvalId = "";
     std::string hash;
-    AuditChain& chain = trusted ? trustedChain_ : auditChain_;
-    AuditLog& log = trusted ? trustedLog_ : auditLog_;
+    AuditChain& chain = lane == AuditLane::ROOT ? rootChain_ :
+        (lane == AuditLane::SYSTEM ? trustedChain_ : auditChain_);
+    AuditLog& log = lane == AuditLane::ROOT ? rootLog_ :
+        (lane == AuditLane::SYSTEM ? trustedLog_ : auditLog_);
     if (!chain.Append(std::move(audit), hash)) {
         return false;
     }
@@ -715,6 +746,7 @@ void LegacyPreAuthorizeBridge::ConfigureAuditLogMaxBytes(size_t maxBytes)
     std::lock_guard<std::mutex> lock(mutex_);
     auditLog_.SetMaxBytes(maxBytes);
     trustedLog_.SetMaxBytes(maxBytes);
+    rootLog_.SetMaxBytes(maxBytes);
 }
 
 bool LegacyPreAuthorizeBridge::VerifyAudit(std::string& reason) const
@@ -727,10 +759,15 @@ bool LegacyPreAuthorizeBridge::VerifyAudit(std::string& reason) const
     }
     std::string trustedReason;
     if (!trustedChain_.Verify(trustedReason)) {
-        reason = "trusted lane: " + trustedReason;
+        reason = "system lane: " + trustedReason;
         return false;
     }
-    reason = "both lanes verified";
+    std::string rootReason;
+    if (!rootChain_.Verify(rootReason)) {
+        reason = "root lane: " + rootReason;
+        return false;
+    }
+    reason = "all lanes verified";
     return true;
 }
 
@@ -745,9 +782,9 @@ std::vector<std::string> LegacyPreAuthorizeBridge::AuditTail(size_t limit) const
         const AuditRecord* record;
         std::string lane;
     };
-    // 两道各自只取尾部 limit 条，再按时间合并；两边 seq 各自从 0 起，不能拿来互比。
+    // 三道各自只取尾部 limit 条，再按时间合并；各道 seq 各自从 0 起，不能拿来互比。
     std::vector<TailEntry> merged;
-    merged.reserve(limit * 2);
+    merged.reserve(limit * 3);
     auto collect = [&merged](const std::vector<AuditRecord>& records, const char* lane,
                              size_t want) {
         const size_t begin = records.size() > want ? records.size() - want : 0;
@@ -756,7 +793,8 @@ std::vector<std::string> LegacyPreAuthorizeBridge::AuditTail(size_t limit) const
         }
     };
     collect(auditChain_.Records(), "untrusted", limit);
-    collect(trustedChain_.Records(), "trusted", limit);
+    collect(trustedChain_.Records(), "system", limit);
+    collect(rootChain_.Records(), "root", limit);
     std::stable_sort(merged.begin(), merged.end(), [](const TailEntry& left, const TailEntry& right) {
         if (left.record->timestamp != right.record->timestamp) {
             return left.record->timestamp < right.record->timestamp;
@@ -784,6 +822,7 @@ void LegacyPreAuthorizeBridge::Reset()
     approvalStore_.Reset();
     auditChain_.Clear();
     trustedChain_.Clear();
+    rootChain_.Clear();
     pendingApprovals_.clear();
     requestSeq_ = 0;
 }

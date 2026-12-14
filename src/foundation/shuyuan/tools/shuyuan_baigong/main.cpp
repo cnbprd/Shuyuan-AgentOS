@@ -504,12 +504,15 @@ int RunProbe()
     Check("baigong_audit_stamped", stampOk, "ret=" + std::to_string(tailRet) +
         " lines=" + std::to_string(std::count(auditTail.begin(), auditTail.end(), '\n') + 1));
 
-    // 13c) 分道：本条探针以 root 运行，记录必须落在受信道（lane=trusted）。
-    // 非特权进程的记录进另一条链，两者物理分开，洪水轮转不到受信证据。
+    // 13c) 分道：CR-020 起 root(0) / system(1000) / 非特权各一条道。
+    // 本条探针以 root 运行，记录必须落在 root 道；system 与 untrusted 各自物理分开，
+    // 任何一条道的洪水轮转都删不到别的道的证据。
+    const char *expectLane = getuid() == 0 ? "root" : (getuid() == 1000 ? "system" : "untrusted");
+    const std::string laneMark = std::string(" ") + expectLane + " ";
     const bool laneOk = tailRet == SHUYUAN_OK &&
-        auditTail.find(" trusted ") != std::string::npos;
-    Check("baigong_audit_lane_routed", laneOk, tailRet == SHUYUAN_OK ? "lane=trusted" :
-        "ret=" + std::to_string(tailRet));
+        auditTail.find(laneMark) != std::string::npos;
+    Check("baigong_audit_lane_routed", laneOk, tailRet == SHUYUAN_OK ?
+        std::string("lane=") + expectLane : "ret=" + std::to_string(tailRet));
 
     Log("[shuyuan-baigong] audit_tail=%s", auditTail.c_str());
 

@@ -836,7 +836,7 @@ void TestAuditLanes()
     // 4) 尾读要能看出记录属于哪条道。
     bool sawTrusted = false;
     for (const auto& line : second.AuditTail(30)) {
-        if (line.find(" trusted ") != std::string::npos) {
+        if (line.find(" system ") != std::string::npos) {
             sawTrusted = true;
         }
     }
@@ -867,7 +867,7 @@ void TestAuditLanes()
     LegacyPreAuthorizeBridge writer;
     writer.ConfigureAuditLogMaxBytes(1200);
     Expect(writer.ConfigureAuditLog(rotatePath, reason), "audit_lane_rotate_configure", reason);
-    Expect(writer.Audit("uid:0 pid:1 trusted anchor"), "audit_lane_rotate_trusted_write");
+    Expect(writer.Audit("uid:1000 pid:1 trusted anchor"), "audit_lane_rotate_trusted_write");
     struct stat trustedAnchor {};
     Expect(::stat((rotatePath + ".trusted").c_str(), &trustedAnchor) == 0,
         "audit_lane_rotate_trusted_stat");
@@ -883,6 +883,133 @@ void TestAuditLanes()
         "audit_lane_rotate_trusted_not_rotated");
     Expect(trustedAnchorAfter.st_size == trustedAnchor.st_size,
         "audit_lane_rotate_trusted_untouched");
+}
+
+// CR-020：root（uid 0）与 system（uid 1000）必须是两条独立的道。
+// 动机：此前二者共用 .trusted，system 进程可以刷满 4 MiB 触发轮转，
+// unlink .1 会连带删掉 root 的审计证据。
+void TestRootAuditLane()
+{
+    const std::string path = "/tmp/shuyuan_audit_root_" + std::to_string(::getpid()) + ".log";
+    const std::string systemPath = path + ".trusted";
+    const std::string rootPath = path + ".root";
+    std::remove(path.c_str());
+    std::remove((path + ".1").c_str());
+    std::remove(systemPath.c_str());
+    std::remove((systemPath + ".1").c_str());
+    std::remove(rootPath.c_str());
+    std::remove((rootPath + ".1").c_str());
+
+    LegacyPreAuthorizeBridge bridge;
+    std::string reason;
+    Expect(bridge.ConfigureAuditLog(path, reason), "audit_root_configure_ok", reason);
+    Expect(::access(path.c_str(), F_OK) == 0 && ::access(systemPath.c_str(), F_OK) == 0 &&
+        ::access(rootPath.c_str(), F_OK) == 0, "audit_root_three_files_created");
+
+    // 1) root 记录只进 root 道。
+    Expect(bridge.Audit("uid:0 pid:1 root record"), "audit_root_write_ok");
+    Expect(bridge.RootAuditRecordCount() == 1, "audit_root_count",
+        "root=" + std::to_string(bridge.RootAuditRecordCount()));
+    Expect(bridge.TrustedAuditRecordCount() == 0, "audit_root_not_in_system_lane");
+    Expect(bridge.AuditRecordCount() == 1, "audit_root_total_count");
+
+    struct stat rootBefore {};
+    Expect(::stat(rootPath.c_str(), &rootBefore) == 0, "audit_root_stat_before");
+
+    // 2) system 道洪水不得动 root 道一个字节——CR-020 的核心断言。
+    bool systemOk = true;
+    for (int i = 0; i < 20; ++i) {
+        systemOk = systemOk && bridge.Audit("uid:1000 pid:2 system flood " + std::to_string(i));
+    }
+    Expect(systemOk, "audit_root_system_write_ok");
+    struct stat rootAfter {};
+    Expect(::stat(rootPath.c_str(), &rootAfter) == 0, "audit_root_stat_after");
+    Expect(rootAfter.st_size == rootBefore.st_size, "audit_root_untouched_by_system",
+        "before=" + std::to_string(rootBefore.st_size) +
+        " after=" + std::to_string(rootAfter.st_size));
+    Expect(bridge.RootAuditRecordCount() == 1 && bridge.TrustedAuditRecordCount() == 20,
+        "audit_root_system_counts_separate");
+    Expect(bridge.AuditRecordCount() == 21, "audit_root_total_after_system",
+        "total=" + std::to_string(bridge.AuditRecordCount()));
+
+    // 3) 三道各自回放，链仍可校验。
+    LegacyPreAuthorizeBridge replay;
+    Expect(replay.ConfigureAuditLog(path, reason), "audit_root_replay_ok", reason);
+    Expect(replay.RootAuditRecordCount() == 1 && replay.TrustedAuditRecordCount() == 20 &&
+        replay.AuditRecordCount() == 21, "audit_root_replay_counts");
+    std::string verifyReason;
+    Expect(replay.VerifyAudit(verifyReason), "audit_root_replay_verify", verifyReason);
+
+    // 4) 尾读必须能区分三道。
+    Expect(replay.Audit("uid:2000 pid:3 untrusted tail"), "audit_root_tail_untrusted_write");
+    bool sawRoot = false;
+    bool sawSystem = false;
+    bool sawUntrusted = false;
+    for (const auto& line : replay.AuditTail(60)) {
+        sawRoot = sawRoot || line.find(" root ") != std::string::npos;
+        sawSystem = sawSystem || line.find(" system ") != std::string::npos;
+        sawUntrusted = sawUntrusted || line.find(" untrusted ") != std::string::npos;
+    }
+    Expect(sawRoot, "audit_root_tail_marks_root");
+    Expect(sawSystem, "audit_root_tail_marks_system");
+    Expect(sawUntrusted, "audit_root_tail_marks_untrusted");
+
+    // 5) system 道轮转不得动 root 道，也不得留下 .root.1。
+    const std::string rotatePath = path + ".rot";
+    std::remove(rotatePath.c_str());
+    std::remove((rotatePath + ".1").c_str());
+    std::remove((rotatePath + ".root").c_str());
+    std::remove((rotatePath + ".root.1").c_str());
+    LegacyPreAuthorizeBridge writer;
+    writer.ConfigureAuditLogMaxBytes(1200);
+    Expect(writer.ConfigureAuditLog(rotatePath, reason), "audit_root_rotate_configure", reason);
+    Expect(writer.Audit("uid:0 pid:1 root anchor"), "audit_root_rotate_write");
+    struct stat rootAnchor {};
+    Expect(::stat((rotatePath + ".root").c_str(), &rootAnchor) == 0,
+        "audit_root_rotate_stat");
+    for (int i = 0; i < 30; ++i) {
+        writer.Audit("uid:1000 pid:2 system rotate " + std::to_string(i));
+    }
+    struct stat rootAnchorAfter {};
+    Expect(::stat((rotatePath + ".root").c_str(), &rootAnchorAfter) == 0,
+        "audit_root_rotate_stat_after");
+    Expect(::access((rotatePath + ".1").c_str(), F_OK) != 0,
+        "audit_root_rotate_system_segment_only");
+    Expect(::access((rotatePath + ".trusted.1").c_str(), F_OK) == 0,
+        "audit_root_rotate_system_rotated");
+    Expect(::access((rotatePath + ".root.1").c_str(), F_OK) != 0,
+        "audit_root_rotate_root_not_rotated");
+    Expect(rootAnchorAfter.st_size == rootAnchor.st_size,
+        "audit_root_rotate_root_untouched",
+        "before=" + std::to_string(rootAnchor.st_size) +
+        " after=" + std::to_string(rootAnchorAfter.st_size));
+
+    // 6) root 道被篡改同样 fail-closed。
+    {
+        std::FILE *file = std::fopen((rotatePath + ".root").c_str(), "r+b");
+        Expect(file != nullptr, "audit_root_tamper_open");
+        if (file != nullptr) {
+            std::fseek(file, 0, SEEK_SET);
+            const int ch = std::fgetc(file);
+            std::fseek(file, 0, SEEK_SET);
+            std::fputc(ch == 'a' ? 'b' : 'a', file);
+            std::fclose(file);
+        }
+    }
+    LegacyPreAuthorizeBridge tampered;
+    const bool tamperedOk = tampered.ConfigureAuditLog(rotatePath, reason);
+    Expect(!tamperedOk && tampered.AuditFaulty(), "audit_root_tamper_detected", reason);
+    Expect(reason.find("root log") != std::string::npos, "audit_root_tamper_reason_lane", reason);
+
+    std::remove(path.c_str());
+    std::remove((path + ".1").c_str());
+    std::remove(systemPath.c_str());
+    std::remove((systemPath + ".1").c_str());
+    std::remove(rootPath.c_str());
+    std::remove((rootPath + ".1").c_str());
+    std::remove(rotatePath.c_str());
+    std::remove((rotatePath + ".1").c_str());
+    std::remove((rotatePath + ".root").c_str());
 }
 
 } // namespace
@@ -903,6 +1030,7 @@ int main()
     TestAuditRotation();
     TestAuditThrottle();
     TestAuditLanes();
+    TestRootAuditLane();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

@@ -105,10 +105,13 @@ public:
     bool AuditFaulty() const;
 
     /**
-     * 审计分道（CR-017）：受信主体（uid 0 / 1000）与其余主体写不同文件、各自独立哈希链，
-     * 受信道路径固定为 `<path>.trusted`。返回受信道的记录条数，供探针确认路由生效。
+     * 审计分道（CR-017 / CR-020）：root（uid 0）、system（uid 1000）与其余主体各写不同文件、
+     * 各自独立哈希链。system 道固定为 `<path>.trusted`，root 道固定为 `<path>.root`。
+     * CR-020 之前 root 与 system 共用一条道：system 没有限流，可以刷满 4 MiB 触发轮转，
+     * 把 root 的证据一起删掉。返回各道记录条数，供探针确认路由生效。
      */
     size_t TrustedAuditRecordCount() const;
+    size_t RootAuditRecordCount() const;
 
     /** 审计限流参数（默认 60 条 / 60 秒 / 非特权 uid）。测试用来把窗口调到可触发。 */
     void ConfigureAuditRateLimit(size_t limit, int64_t windowSeconds);
@@ -163,9 +166,13 @@ private:
     // 不受信道：任何非 root/system uid 的记录都落在这里，单独限流、单独轮转。
     AuditChain auditChain_;
     AuditLog auditLog_;
-    // 受信道：root/system 的记录。与不受信道物理分离，非特权洪水碰不到这条文件。
+    // system 道（uid 1000）：与不受信道物理分离，非特权洪水碰不到这条文件。
     AuditChain trustedChain_;
     AuditLog trustedLog_;
+    // root 道（uid 0）：CR-020 起单独成道。system 道没有限流，共道时 system 可刷满
+    // 4 MiB 触发轮转，把 root 的证据一起删掉。
+    AuditChain rootChain_;
+    AuditLog rootLog_;
     AuditRateLimiter auditLimiter_;
     bool auditFaulty_ = false;
     std::unordered_map<std::string, PendingApproval> pendingApprovals_;
