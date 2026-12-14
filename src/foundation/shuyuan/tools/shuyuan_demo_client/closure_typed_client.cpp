@@ -21,10 +21,12 @@
 
 #include "iservice_registry.h"
 
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <fcntl.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 using namespace OHOS;
@@ -34,12 +36,19 @@ namespace {
 
 sptr<IRemoteObject> GetRemote(int32_t saId)
 {
-    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
-    if (samgr == nullptr) {
-        std::printf("[closure-typed] samgr unavailable\n");
-        return nullptr;
+    // 慢启动 QEMU 上 service 可能晚于客户端几秒 Publish，必须等而不是立即失败。
+    for (int i = 0; i < 60; ++i) {
+        auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+        if (samgr != nullptr) {
+            auto remote = samgr->GetSystemAbility(saId);
+            if (remote != nullptr) {
+                return remote;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
     }
-    return samgr->GetSystemAbility(saId);
+    std::printf("[closure-typed] SA %d not reachable\n", saId);
+    return nullptr;
 }
 
 int32_t Transition(LingzhongClosureProxy& closure, const std::string& taskId,

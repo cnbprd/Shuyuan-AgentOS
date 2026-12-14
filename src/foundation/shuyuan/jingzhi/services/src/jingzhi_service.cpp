@@ -20,6 +20,37 @@ namespace Shuyuan {
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001801, "ShuyuanJingzhi"};
 
+// 把治理状态回写到灵台。PENDING 锁依赖这一步：申请进入审批时必须落
+// pending_approval，审批消费后才落 approved；和鸣在派发前会查这个状态。
+bool UpdateLingtaiTaskStatus(const std::string& taskId, const std::string& status)
+{
+    if (taskId.empty() || status.empty()) {
+        return false;
+    }
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        HiLog::Warn(LABEL, "Task status update failed: samgr unavailable.");
+        return false;
+    }
+    auto remote = samgr->GetSystemAbility(LINGTAI_SA_ID);
+    if (remote == nullptr) {
+        HiLog::Warn(LABEL, "Task status update failed: lingtai SA not reachable.");
+        return false;
+    }
+    auto proxy = iface_cast<ILingtaiService>(remote);
+    if (proxy == nullptr) {
+        HiLog::Warn(LABEL, "Task status update failed: lingtai proxy cast failed.");
+        return false;
+    }
+    const int32_t ret = proxy->UpdateTaskStatus(taskId, status);
+    if (ret != SHUYUAN_OK) {
+        HiLog::Warn(LABEL, "Task status update task=%{public}s status=%{public}s ret=%{public}d.",
+            taskId.c_str(), status.c_str(), ret);
+        return false;
+    }
+    return true;
+}
+
 std::string NormalizeAction(const std::string& action)
 {
     size_t begin = 0;
@@ -381,6 +412,24 @@ int32_t JingzhiService::AuthorizeToolCall(const std::string& subject, const std:
         verdict = VERDICT_DENY;
     }
     reason = securityReason;
+
+    // PENDING 锁：PENDING 落 pending_approval；只有“持凭证消费后的 ALLOW”落 approved。
+    // 公开 file.read 的 ALLOW 不携带凭证，不得清掉别的待批申请留下的锁。
+    // 状态回写失败时 fail-closed，不返回可执行的 ALLOW/PENDING。
+    const bool needsLock = verdict == VERDICT_PENDING ||
+        (verdict == VERDICT_ALLOW && !approvalId.empty());
+    if (needsLock) {
+        const std::string taskStatus = verdict == VERDICT_PENDING ? "pending_approval" : "approved";
+        if (!UpdateLingtaiTaskStatus(taskId, taskStatus)) {
+            verdict = VERDICT_DENY;
+            issuedApprovalId.clear();
+            effectDigest.clear();
+            reason = "task status lock update failed";
+            HiLog::Error(LABEL, "AuthorizeToolCall failed to lock task=%{public}s status=%{public}s.",
+                taskId.c_str(), taskStatus.c_str());
+            return SHUYUAN_ERR_IPC;
+        }
+    }
 
     HiLog::Info(LABEL, "AuthorizeToolCall subject=%{public}s task=%{public}s action=%{public}s "
         "label=%{public}d verdict=%{public}d approvalId=%{public}s caller uid=%{public}d "

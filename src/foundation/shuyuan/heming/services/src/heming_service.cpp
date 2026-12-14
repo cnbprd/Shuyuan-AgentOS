@@ -36,6 +36,24 @@ int32_t QueryTaskOwner(const std::string& taskId, int32_t& ownerUid)
     }
     return proxy->GetTaskOwner(taskId, ownerUid);
 }
+
+// PENDING 锁：审批中的任务不允许被派发；状态查询失败同样 fail-closed。
+int32_t QueryTaskStatus(const std::string& taskId, std::string& status)
+{
+    auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+    if (samgr == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    auto remote = samgr->GetSystemAbility(LINGTAI_SA_ID);
+    if (remote == nullptr) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    auto proxy = iface_cast<ILingtaiService>(remote);
+    if (proxy == nullptr) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return proxy->GetTaskStatus(taskId, status);
+}
 }
 
 REGISTER_SYSTEM_ABILITY_BY_ID(HemingService, HEMING_SA_ID, true);
@@ -99,6 +117,19 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
             planId.c_str(), callerUid, ownerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
+    // PENDING 锁：审批中的任务没有派发资格；状态查询失败 fail-closed。
+    std::string taskStatus;
+    const int32_t statusRet = QueryTaskStatus(planId, taskStatus);
+    if (statusRet != SHUYUAN_OK) {
+        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s status lookup ret=%{public}d.",
+            planId.c_str(), statusRet);
+        return statusRet;
+    }
+    if (taskStatus == "pending_approval") {
+        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s status=%{public}s (PENDING lock).",
+            planId.c_str(), taskStatus.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
     // CR-005 执行层收窄：特权身份代别人派发，是“越权动作”，不能像属主本人那样直接放行。
     // 审批通道（DispatchPlanWithApproval）还没接，这里先 fail-closed，宁可拒绝也不静默放行。
     if (IsPrivilegedUid(callerUid) && callerUid != ownerUid) {
@@ -138,6 +169,21 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
     // 属主本人不需要审批：与旧接口保持同一语义。
     if (callerUid == ownerUid) {
         return DispatchPlan(planId, steps, collabId);
+    }
+    // 跨属主代派发同样受 PENDING 锁约束，且先于凭证校验。
+    std::string taskStatus;
+    const int32_t statusRet = QueryTaskStatus(planId, taskStatus);
+    if (statusRet != SHUYUAN_OK) {
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval denied: plan=%{public}s status lookup ret=%{public}d.",
+            planId.c_str(), statusRet);
+        return statusRet;
+    }
+    if (taskStatus == "pending_approval") {
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval denied: plan=%{public}s status=%{public}s (PENDING lock).",
+            planId.c_str(), taskStatus.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
     }
     // 只有特权身份可以“代别人派发”，且必须持凭证；非特权仍直接拒绝。
     if (!IsPrivilegedUid(callerUid) || approvalId.empty()) {

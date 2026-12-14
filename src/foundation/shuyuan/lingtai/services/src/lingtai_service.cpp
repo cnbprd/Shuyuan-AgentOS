@@ -133,6 +133,21 @@ int32_t LingtaiService::UpdateTaskStatus(const std::string& taskId, const std::s
             taskId.c_str(), callerUid, it->second.ownerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
+    // PENDING 锁：审批中的任务只能由特权管理面置为 approved / 终止态，
+    // 不能被属主改回 pending 或任意字符串绕过派发门。
+    if ((status == "pending_approval" || status == "approved") &&
+        !IsPrivilegedUid(callerUid)) {
+        HiLog::Error(LABEL, "UpdateTaskStatus denied: task=%{public}s status=%{public}s caller=%{public}d "
+            "requires privileged caller.", taskId.c_str(), status.c_str(), callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    if (it->second.status == "pending_approval" && status != "pending_approval" &&
+        status != "approved" && status != "rejected" && status != "cancelled" &&
+        status != "expired" && status != "failed") {
+        HiLog::Error(LABEL, "UpdateTaskStatus denied: task=%{public}s locked=%{public}s target=%{public}s.",
+            taskId.c_str(), it->second.status.c_str(), status.c_str());
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
     // 第一版只做状态字符串回写；合法状态机在编排层接入后收紧。
     it->second.status = status;
     HiLog::Info(LABEL, "Task %{public}s status updated to %{public}s by uid=%{public}d.",

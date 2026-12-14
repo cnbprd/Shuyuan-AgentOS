@@ -632,6 +632,20 @@ int RunStructuredApproverRequest()
     CrossCheck("structured_system_self_approve_denied",
         selfApprove == SHUYUAN_ERR_PERMISSION_DENIED, 106);
 
+    // PENDING 锁：审批中的任务没有派发资格，属主本人也不行。
+    auto heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
+    if (heming == nullptr) {
+        CrossLog("[shuyuan-structured] heming not reachable for pending lock");
+        return 116;
+    }
+    std::string pendingCollab;
+    const int32_t pendingDispatch = heming->DispatchPlan(taskId, "structured-pending-lock",
+        pendingCollab);
+    CrossLog("[shuyuan-structured] pending dispatch task=%s ret=%d collab=%s",
+        taskId.c_str(), pendingDispatch, pendingCollab.c_str());
+    CrossCheck("structured_pending_dispatch_denied",
+        pendingDispatch == SHUYUAN_ERR_PERMISSION_DENIED, 116);
+
     std::FILE *file = std::fopen(STRUCTURED_APPROVAL_FILE, "w");
     if (file == nullptr) {
         CrossLog("[shuyuan-structured] cannot write %s", STRUCTURED_APPROVAL_FILE);
@@ -714,6 +728,10 @@ int RunStructuredApproverConsume()
     if (jingzhi == nullptr) {
         return 112;
     }
+    auto heming = WaitSa<IHemingService>(HEMING_SA_ID, "heming");
+    if (heming == nullptr) {
+        return 117;
+    }
     const std::string taskId = lines[0];
     const std::string approvalId = lines[1];
     const std::string argsDigest = lines[2];
@@ -737,6 +755,15 @@ int RunStructuredApproverConsume()
         actualDigest.rfind("sha256:", 0) == 0 && actualDigest.size() == 71, 114);
     CrossLog("[shuyuan-structured] read bytes=%zu digest=%s", content.size(),
         actualDigest.c_str());
+
+    // 审批消费后 PENDING 锁应解除，属主可以派发。
+    std::string approvedCollab;
+    const int32_t approvedDispatch = heming->DispatchPlan(taskId,
+        "structured-post-approval", approvedCollab);
+    CrossLog("[shuyuan-structured] approved dispatch task=%s ret=%d collab=%s",
+        taskId.c_str(), approvedDispatch, approvedCollab.c_str());
+    CrossCheck("structured_post_approval_dispatch_ok",
+        approvedDispatch == SHUYUAN_OK && !approvedCollab.empty(), 117);
 
     int32_t replay = VERDICT_ALLOW;
     std::string replayIssued;

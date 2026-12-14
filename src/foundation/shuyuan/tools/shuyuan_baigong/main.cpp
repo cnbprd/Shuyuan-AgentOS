@@ -133,11 +133,18 @@ bool WaitAllLayers()
         g_layers.heming == nullptr || g_layers.lingzhong == nullptr) {
         return false;
     }
-    bool ready = false;
-    return g_layers.lingtai->IsReady(ready) == SHUYUAN_OK && ready &&
-        g_layers.jingzhi->IsReady(ready) == SHUYUAN_OK && ready &&
-        g_layers.heming->IsReady(ready) == SHUYUAN_OK && ready &&
-        g_layers.lingzhong->IsReady(ready) == SHUYUAN_OK && ready;
+    // Publish 与 OnStart 置 ready 之间存在窗口；只查一次会在慢启动 QEMU 上误判。
+    for (int i = 0; i < 60; ++i) {
+        bool ready = false;
+        if (g_layers.lingtai->IsReady(ready) == SHUYUAN_OK && ready &&
+            g_layers.jingzhi->IsReady(ready) == SHUYUAN_OK && ready &&
+            g_layers.heming->IsReady(ready) == SHUYUAN_OK && ready &&
+            g_layers.lingzhong->IsReady(ready) == SHUYUAN_OK && ready) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    return false;
 }
 
 std::string ArgsDigest(const std::string &path, int32_t label)
