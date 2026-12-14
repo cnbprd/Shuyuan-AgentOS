@@ -6,7 +6,7 @@
 #define SHUYUAN_LINGTAI_SERVICE_H
 
 #include "lingtai_service_stub.h"
-#include "lingtai_task_capacity.h"
+#include "lingtai_capacity.h"
 #include "system_ability.h"
 #include <cstdint>
 #include <map>
@@ -61,13 +61,20 @@ private:
         uint64_t seq = 0;
     };
 
+    struct AgentRecord {
+        std::string name;
+        std::string capabilities;
+        int32_t ownerUid = -1;
+    };
+
     std::mutex mutex_;
-    std::map<std::string, std::string> agentRegistry_; // agentId -> 能力描述
+    std::map<std::string, AgentRecord> agentRegistry_;  // agentId -> 名称/能力/属主
     std::map<std::string, TaskRecord> taskStatus_;     // taskId -> 状态 + 属主
     int32_t agentSeq_ = 0;
     int32_t taskSeq_ = 0;
     uint64_t taskOrderSeq_ = 0;
     LingtaiCapacity::TaskCapacityLimits capacityLimits_;
+    LingtaiCapacity::AgentCapacityLimits agentLimits_;
     bool ready_ = false;
 };
 

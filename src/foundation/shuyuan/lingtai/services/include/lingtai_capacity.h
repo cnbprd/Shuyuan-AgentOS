@@ -2,8 +2,8 @@
  * Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
  * SPDX-License-Identifier: Apache-2.0
  */
-#ifndef SHUYUAN_LINGTAI_TASK_CAPACITY_H
-#define SHUYUAN_LINGTAI_TASK_CAPACITY_H
+#ifndef SHUYUAN_LINGTAI_CAPACITY_H
+#define SHUYUAN_LINGTAI_CAPACITY_H
 
 #include <cstddef>
 #include <string>
@@ -76,8 +76,59 @@ inline TaskAdmission EvaluateTaskAdmission(size_t total, size_t owned, bool hasO
     return TaskAdmission::REJECT_TABLE_FULL;
 }
 
+/**
+ * 代理注册表准入（CR-019）。
+ *
+ * `RegisterAgent` 原来把 `name + ":" + capabilities` 直接塞进 map：没有属主、没有条数
+ * 上界、没有字符串长度上界。任何应用都能用超长能力串或海量注册吃光灵台内存，也能
+ * `UnregisterAgent` 掉别人的代理。注册表没有“终态”可回收，所以只做两件事：
+ * 长度校验 + 条数配额（全局 + 属主），满了直接拒绝。
+ */
+enum class AgentAdmission {
+    ADMIT = 0,
+    REJECT_OWNER_QUOTA = 1,
+    REJECT_TABLE_FULL = 2,
+};
+
+struct AgentCapacityLimits {
+    size_t maxTotal = 256;
+    size_t maxPerOwner = 16;
+    size_t maxNameBytes = 64;
+    size_t maxCapabilitiesBytes = 1024;
+};
+
+inline const char *ToString(AgentAdmission admission)
+{
+    switch (admission) {
+        case AgentAdmission::ADMIT: return "admit";
+        case AgentAdmission::REJECT_OWNER_QUOTA: return "reject_owner_quota";
+        case AgentAdmission::REJECT_TABLE_FULL: return "reject_table_full";
+        default: return "unknown";
+    }
+}
+
+/** 名称与能力串的长度校验；空名称由调用方先行拒绝。 */
+inline bool ValidateAgentPayload(size_t nameBytes, size_t capabilitiesBytes,
+    const AgentCapacityLimits& limits = AgentCapacityLimits())
+{
+    return nameBytes > 0 && nameBytes <= limits.maxNameBytes &&
+        capabilitiesBytes <= limits.maxCapabilitiesBytes;
+}
+
+inline AgentAdmission EvaluateAgentAdmission(size_t total, size_t owned,
+    const AgentCapacityLimits& limits = AgentCapacityLimits())
+{
+    if (owned >= limits.maxPerOwner) {
+        return AgentAdmission::REJECT_OWNER_QUOTA;
+    }
+    if (total >= limits.maxTotal) {
+        return AgentAdmission::REJECT_TABLE_FULL;
+    }
+    return AgentAdmission::ADMIT;
+}
+
 } // namespace LingtaiCapacity
 } // namespace Shuyuan
 } // namespace OHOS
 
-#endif // SHUYUAN_LINGTAI_TASK_CAPACITY_H
+#endif // SHUYUAN_LINGTAI_CAPACITY_H

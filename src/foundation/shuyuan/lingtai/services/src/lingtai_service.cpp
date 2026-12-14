@@ -62,20 +62,59 @@ int32_t LingtaiService::RegisterAgent(const std::string& name, const std::string
     if (name.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    // CR-019：注册表原来没有属主、没有条数上界、没有长度上界——超长能力串或海量注册
+    // 都能把灵台内存吃光，而且谁都能 UnregisterAgent 掉别人的代理。
+    if (!LingtaiCapacity::ValidateAgentPayload(name.size(), capabilities.size(), agentLimits_)) {
+        HiLog::Warn(LABEL, "RegisterAgent rejected payload nameBytes=%{public}zu "
+            "capBytes=%{public}zu limits=%{public}zu/%{public}zu (CR-019).", name.size(),
+            capabilities.size(), agentLimits_.maxNameBytes, agentLimits_.maxCapabilitiesBytes);
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
+    size_t owned = 0;
+    for (const auto& entry : agentRegistry_) {
+        if (entry.second.ownerUid == callerUid) {
+            ++owned;
+        }
+    }
+    const LingtaiCapacity::AgentAdmission admission = LingtaiCapacity::EvaluateAgentAdmission(
+        agentRegistry_.size(), owned, agentLimits_);
+    if (admission == LingtaiCapacity::AgentAdmission::REJECT_OWNER_QUOTA) {
+        HiLog::Warn(LABEL, "RegisterAgent rejected: owner quota uid=%{public}d owned=%{public}zu "
+            "limit=%{public}zu (CR-019).", callerUid, owned, agentLimits_.maxPerOwner);
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    if (admission == LingtaiCapacity::AgentAdmission::REJECT_TABLE_FULL) {
+        HiLog::Warn(LABEL, "RegisterAgent rejected: registry full total=%{public}zu "
+            "limit=%{public}zu (CR-019).", agentRegistry_.size(), agentLimits_.maxTotal);
+        return SHUYUAN_ERR_CONFLICT;
+    }
     agentSeq_++;
     agentId = "A-" + std::to_string(1000 + agentSeq_);
-    agentRegistry_[agentId] = name + ":" + capabilities;
-    HiLog::Info(LABEL, "Agent registered: %{public}s.", agentId.c_str());
+    AgentRecord record;
+    record.name = name;
+    record.capabilities = capabilities;
+    record.ownerUid = callerUid;
+    agentRegistry_[agentId] = std::move(record);
+    HiLog::Info(LABEL, "Agent registered: %{public}s owner=%{public}d total=%{public}zu.",
+        agentId.c_str(), callerUid, agentRegistry_.size());
     return SHUYUAN_OK;
 }
 
 int32_t LingtaiService::UnregisterAgent(const std::string& agentId)
 {
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = agentRegistry_.find(agentId);
     if (it == agentRegistry_.end()) {
         return SHUYUAN_ERR_NOT_FOUND;
+    }
+    // 跨属主注销必须拒绝：否则任何应用都能把别人的代理从路由表里摘掉（CR-019）。
+    if (!IsPrivilegedUid(callerUid) && it->second.ownerUid != callerUid) {
+        HiLog::Error(LABEL, "UnregisterAgent denied: agent=%{public}s caller=%{public}d "
+            "owner=%{public}d (CR-019).", agentId.c_str(), callerUid, it->second.ownerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
     }
     agentRegistry_.erase(it);
     return SHUYUAN_OK;

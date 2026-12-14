@@ -5,7 +5,7 @@
  * 灵台任务表准入策略的主机侧测试（CR-018）。
  * 纯函数，不依赖 IPC / SA 框架，穷举四态与两个上界的边界。
  */
-#include "lingtai_task_capacity.h"
+#include "lingtai_capacity.h"
 
 #include <cstdio>
 #include <string>
@@ -108,6 +108,50 @@ int main()
         allNamed = allNamed && name != nullptr && std::string(name) != "unknown";
     }
     Check("admission_names_complete", allNamed, 14);
+
+    // 9. CR-019：代理注册表的长度校验与条数配额。
+    using OHOS::Shuyuan::LingtaiCapacity::AgentAdmission;
+    using OHOS::Shuyuan::LingtaiCapacity::AgentCapacityLimits;
+    using OHOS::Shuyuan::LingtaiCapacity::EvaluateAgentAdmission;
+    using OHOS::Shuyuan::LingtaiCapacity::ValidateAgentPayload;
+    using OHOS::Shuyuan::LingtaiCapacity::ToString;
+
+    const AgentCapacityLimits agentLimits; // 默认 256 / 16 / 64B / 1024B
+    Check("agent_payload_at_limit_ok",
+        ValidateAgentPayload(agentLimits.maxNameBytes, agentLimits.maxCapabilitiesBytes,
+            agentLimits), 15);
+    Check("agent_name_too_long_rejected",
+        !ValidateAgentPayload(agentLimits.maxNameBytes + 1, 10, agentLimits), 16);
+    Check("agent_capabilities_too_long_rejected",
+        !ValidateAgentPayload(10, agentLimits.maxCapabilitiesBytes + 1, agentLimits), 17);
+    Check("agent_empty_name_rejected", !ValidateAgentPayload(0, 10, agentLimits), 18);
+
+    Check("agent_below_quota_admits",
+        EvaluateAgentAdmission(100, agentLimits.maxPerOwner - 1, agentLimits) ==
+            AgentAdmission::ADMIT, 19);
+    Check("agent_owner_quota_rejects",
+        EvaluateAgentAdmission(100, agentLimits.maxPerOwner, agentLimits) ==
+            AgentAdmission::REJECT_OWNER_QUOTA, 20);
+    Check("agent_owner_quota_beats_global_room",
+        EvaluateAgentAdmission(0, agentLimits.maxPerOwner, agentLimits) ==
+            AgentAdmission::REJECT_OWNER_QUOTA, 21);
+    Check("agent_registry_full_rejects",
+        EvaluateAgentAdmission(agentLimits.maxTotal, 0, agentLimits) ==
+            AgentAdmission::REJECT_TABLE_FULL, 22);
+    Check("agent_registry_over_limit_rejects",
+        EvaluateAgentAdmission(agentLimits.maxTotal + 100, 0, agentLimits) ==
+            AgentAdmission::REJECT_TABLE_FULL, 23);
+
+    const char *agentNames[] = {
+        ToString(AgentAdmission::ADMIT),
+        ToString(AgentAdmission::REJECT_OWNER_QUOTA),
+        ToString(AgentAdmission::REJECT_TABLE_FULL),
+    };
+    bool agentNamed = true;
+    for (const char *name : agentNames) {
+        agentNamed = agentNamed && name != nullptr && std::string(name) != "unknown";
+    }
+    Check("agent_admission_names_complete", agentNamed, 24);
 
     std::printf("[lingtai-capacity] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

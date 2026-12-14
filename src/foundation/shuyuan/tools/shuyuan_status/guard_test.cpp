@@ -461,6 +461,47 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     std::printf("[shuyuan-guard] post_quota_status=%s ret=%d\n", postStatus.c_str(), ret);
     Check("task_table_still_serves", ret == SHUYUAN_OK && postStatus == "done", 62);
 
+    // 11. CR-019：代理注册表原来没有属主、没有条数上界、没有长度上界，
+    // 任何应用都能用超长能力串或海量注册吃光灵台内存，也能注销别人的代理。
+    std::string guardAgent;
+    const std::string oversizeCap(2048, 'x');
+    ret = lingtai->RegisterAgent("guard", oversizeCap, guardAgent);
+    std::printf("[shuyuan-guard] agent_oversize_ret=%d\n", ret);
+    Check("agent_oversized_capabilities_rejected",
+        ret == SHUYUAN_ERR_INVALID_PARAM && guardAgent.empty(), 63);
+
+    const std::string longName(128, 'n');
+    ret = lingtai->RegisterAgent(longName, "query", guardAgent);
+    std::printf("[shuyuan-guard] agent_long_name_ret=%d\n", ret);
+    Check("agent_oversized_name_rejected", ret == SHUYUAN_ERR_INVALID_PARAM, 64);
+
+    int32_t agentAllowed = 0;
+    int32_t agentDeniedAt = -1;
+    int32_t agentUnexpected = 0;
+    for (int i = 0; i < 24; ++i) {
+        std::string probeAgent;
+        const int32_t probeRet = lingtai->RegisterAgent("guard-agent-probe", "query", probeAgent);
+        if (probeRet == SHUYUAN_OK) {
+            ++agentAllowed;
+            continue;
+        }
+        if (probeRet == SHUYUAN_ERR_CONFLICT) {
+            agentDeniedAt = i;
+            break;
+        }
+        agentUnexpected = probeRet;
+        break;
+    }
+    std::printf("[shuyuan-guard] agent_quota_allowed=%d denied_at=%d unexpected=%d\n",
+        agentAllowed, agentDeniedAt, agentUnexpected);
+    Check("agent_owner_quota_denied",
+        agentUnexpected == 0 && agentAllowed == 16 && agentDeniedAt == 16, 65);
+
+    // demo 是设备上第一个注册的代理（A-1001，属主 uid 1000），guard 跨属主注销必须 -4。
+    ret = lingtai->UnregisterAgent("A-1001");
+    std::printf("[shuyuan-guard] agent_cross_owner_ret=%d\n", ret);
+    Check("agent_cross_owner_delete_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 66);
+
     std::printf("[shuyuan-guard] result=%s\n", g_pass ? "PASS" : "FAIL");
     return g_pass ? 0 : g_failCode;
 }
