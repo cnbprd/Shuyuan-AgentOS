@@ -104,6 +104,12 @@ public:
     /** 审计是否处于“不可信/不可写”状态。为真时授权一律 DENY。 */
     bool AuditFaulty() const;
 
+    /**
+     * 审计分道（CR-017）：受信主体（uid 0 / 1000）与其余主体写不同文件、各自独立哈希链，
+     * 受信道路径固定为 `<path>.trusted`。返回受信道的记录条数，供探针确认路由生效。
+     */
+    size_t TrustedAuditRecordCount() const;
+
     /** 审计限流参数（默认 60 条 / 60 秒 / 非特权 uid）。测试用来把窗口调到可触发。 */
     void ConfigureAuditRateLimit(size_t limit, int64_t windowSeconds);
 
@@ -117,9 +123,9 @@ public:
     bool VerifyAudit(std::string& reason) const;
 
     /**
-     * 读审计链尾部，供 root 取证与 UI 展示。每行格式：
-     * `<hash 前 16 位> <decision> <原文>`。哈希链本身是内存实现，
-     * 可读不等于可作司法证据（见 SECURITY_MODEL 的 INV-5 边界）。
+     * 读审计链尾部，供 root 取证与 UI 展示。两道合并后按时间升序输出，每行格式：
+     * `<seq> <hash 前 16 位> <decision> <lane> <原文>`（lane = trusted / untrusted）。
+     * 哈希链本身不是 WORM，可读不等于可作司法证据（见 SECURITY_MODEL 的 INV-5 边界）。
      */
     std::vector<std::string> AuditTail(size_t limit) const;
 
@@ -154,8 +160,12 @@ private:
     mutable std::mutex mutex_;
     PolicyEngine policy_;
     ApprovalStore approvalStore_;
+    // 不受信道：任何非 root/system uid 的记录都落在这里，单独限流、单独轮转。
     AuditChain auditChain_;
     AuditLog auditLog_;
+    // 受信道：root/system 的记录。与不受信道物理分离，非特权洪水碰不到这条文件。
+    AuditChain trustedChain_;
+    AuditLog trustedLog_;
     AuditRateLimiter auditLimiter_;
     bool auditFaulty_ = false;
     std::unordered_map<std::string, PendingApproval> pendingApprovals_;

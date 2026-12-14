@@ -60,6 +60,9 @@ struct ToolCallRequest {
     std::vector<std::string> provenance;
     std::vector<DataLabel> dataLabels;
     std::string riskHint;
+    // 调用方内核 UID（由服务层按 IPCSkeleton 取值传入）。只用于审计分道与日志归属，
+    // 不参与效果摘要：摘要里已有 provenance 的 uid 字段，重复进去只会让历史凭证失效。
+    int32_t callerUid = -1;
 };
 
 struct Approval {
@@ -242,7 +245,10 @@ private:
         int64_t windowStart = 0;
         size_t count = 0;
     };
-    static constexpr size_t kBucketCount = 8;
+    // 64 个桶：正常系统里 uid 数量远小于此；桶表满且没有过期窗口时**拒绝**，
+    // 不再“复用窗口最旧的桶”——复用会把一个已被限流的 uid 计数清零，
+    // 攻击者换 8 个身份轮一圈就能把配额重置（CR-017）。
+    static constexpr size_t kBucketCount = 64;
 
     size_t limit_ = 60;
     int64_t windowSeconds_ = 60;

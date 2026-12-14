@@ -478,6 +478,9 @@ void TestAuditPersistence()
 {
     const std::string path = "/tmp/shuyuan_audit_test_" + std::to_string(::getpid()) + ".log";
     std::remove(path.c_str());
+    std::remove((path + ".1").c_str());
+    std::remove((path + ".trusted").c_str());
+    std::remove((path + ".trusted.1").c_str());
 
     auto makeBridge = [](LegacyPreAuthorizeBridge& bridge) {
         bridge.SetTaskOwnerLookup([](const std::string&, int32_t& ownerUid) {
@@ -515,11 +518,29 @@ void TestAuditPersistence()
     AuditLog reader;
     Expect(reader.Open(path, loadReason) && reader.Load(onDisk, loadReason),
         "audit_log_file_readable", loadReason);
-    Expect(onDisk.size() == writtenCount, "audit_log_lines_match_memory",
-        "disk=" + std::to_string(onDisk.size()) + " mem=" + std::to_string(writtenCount));
+    reader.Close();
+
+    // 分道后：uid 1000 的授权记录进受信道 `<path>.trusted`，旧文本审计（无 uid 前缀）进不受信道。
+    std::vector<AuditRecord> trustedOnDisk;
+    AuditLog trustedReader;
+    const std::string trustedPath = path + ".trusted";
+    Expect(trustedReader.Open(trustedPath, loadReason) && trustedReader.Load(trustedOnDisk, loadReason),
+        "trusted_audit_log_file_readable", loadReason);
+    trustedReader.Close();
+
+    Expect(onDisk.size() + trustedOnDisk.size() == writtenCount, "audit_log_lines_match_memory",
+        "disk=" + std::to_string(onDisk.size() + trustedOnDisk.size()) +
+        " mem=" + std::to_string(writtenCount));
     Expect(!onDisk.empty() && onDisk.back().resource == "persist probe one",
         "audit_log_last_line_is_text_record");
-    reader.Close();
+    Expect(!trustedOnDisk.empty() &&
+        trustedOnDisk.back().resource == "/data/shuyuan/baigong/public.txt",
+        "trusted_lane_routes_privileged_record");
+
+    // 超长记录直接拒绝：旧实现静默截断到 1024 字节，两条只有尾部不同的记录会变成同一条。
+    const size_t beforeOversize = first.AuditRecordCount();
+    Expect(!first.Audit(std::string(1100, 'x')), "audit_oversized_rejected");
+    Expect(first.AuditRecordCount() == beforeOversize, "audit_oversized_not_recorded");
 
     // 3) 模拟重启：新桥从同一文件恢复，记录数与链都接得上。
     LegacyPreAuthorizeBridge second;
@@ -745,6 +766,123 @@ void TestAuditThrottle()
 
     // 另一个非特权 uid 有自己的桶，不会因为别人被限流而一起被挡。
     Expect(bridge.Audit("uid:3000 pid:200 other uid probe"), "audit_throttle_per_uid_bucket");
+
+    // 桶表不能被 uid 轮换绕过：旧实现“复用最旧桶”会把已被限流 uid 的计数清零，
+    // 攻击者换 8 个身份轮一圈就能重置配额。现在表满且无过期窗口时**拒绝新 uid**。
+    LegacyPreAuthorizeBridge table;
+    table.ConfigureAuditRateLimit(1, 3600);
+    int32_t grantable = 0;
+    for (int32_t uid = 5000; uid < 5000 + 80; ++uid) {
+        if (table.Audit("uid:" + std::to_string(uid) + " pid:1 bucket fill")) {
+            ++grantable;
+        }
+    }
+    Expect(grantable == 64, "audit_throttle_bucket_table_bounded",
+        "granted=" + std::to_string(grantable));
+    // 已被限流的 uid 在表满后仍然被限流，配额没有被“换身份”洗掉。
+    bool keptThrottled = false;
+    const bool refill = table.Audit("uid:5000 pid:1 bucket refill", &keptThrottled);
+    Expect(!refill && keptThrottled, "audit_throttle_table_full_keeps_quota");
+}
+
+void TestAuditLanes()
+{
+    const std::string path = "/tmp/shuyuan_audit_lane_" + std::to_string(::getpid()) + ".log";
+    const std::string trustedPath = path + ".trusted";
+    std::remove(path.c_str());
+    std::remove((path + ".1").c_str());
+    std::remove(trustedPath.c_str());
+    std::remove((trustedPath + ".1").c_str());
+
+    LegacyPreAuthorizeBridge bridge;
+    std::string reason;
+    Expect(bridge.ConfigureAuditLog(path, reason), "audit_lane_configure_ok", reason);
+    Expect(::access(path.c_str(), F_OK) == 0 && ::access(trustedPath.c_str(), F_OK) == 0,
+        "audit_lane_both_files_created");
+
+    // 1) 受信主体（system=1000）的记录只进受信道。
+    Expect(bridge.Audit("uid:1000 pid:1 system record"), "audit_lane_trusted_write_ok");
+    Expect(bridge.TrustedAuditRecordCount() == 1, "audit_lane_trusted_count",
+        "trusted=" + std::to_string(bridge.TrustedAuditRecordCount()));
+    Expect(bridge.AuditRecordCount() == 1, "audit_lane_total_count");
+
+    struct stat trustedBefore {};
+    Expect(::stat(trustedPath.c_str(), &trustedBefore) == 0, "audit_lane_trusted_stat_before");
+
+    // 2) 非特权洪水：只增长不受信道，受信文件一个字节都不变。
+    bool floodOk = true;
+    for (int i = 0; i < 20; ++i) {
+        floodOk = floodOk && bridge.Audit("uid:2000 pid:2 flood " + std::to_string(i));
+    }
+    Expect(floodOk, "audit_lane_untrusted_write_ok");
+    struct stat trustedAfter {};
+    Expect(::stat(trustedPath.c_str(), &trustedAfter) == 0, "audit_lane_trusted_stat_after");
+    Expect(trustedAfter.st_size == trustedBefore.st_size,
+        "audit_lane_trusted_file_untouched",
+        "before=" + std::to_string(trustedBefore.st_size) +
+        " after=" + std::to_string(trustedAfter.st_size));
+    Expect(bridge.TrustedAuditRecordCount() == 1, "audit_lane_trusted_count_unchanged");
+    Expect(bridge.AuditRecordCount() == 21, "audit_lane_untrusted_grew",
+        "total=" + std::to_string(bridge.AuditRecordCount()));
+
+    // 3) 两道都能独立回放，链仍可校验。
+    LegacyPreAuthorizeBridge second;
+    Expect(second.ConfigureAuditLog(path, reason), "audit_lane_restore_ok", reason);
+    Expect(second.AuditRecordCount() == 21 && second.TrustedAuditRecordCount() == 1,
+        "audit_lane_restore_both_counts");
+    std::string verifyReason;
+    Expect(second.VerifyAudit(verifyReason), "audit_lane_chain_valid", verifyReason);
+
+    // 4) 尾读要能看出记录属于哪条道。
+    bool sawTrusted = false;
+    for (const auto& line : second.AuditTail(30)) {
+        if (line.find(" trusted ") != std::string::npos) {
+            sawTrusted = true;
+        }
+    }
+    Expect(sawTrusted, "audit_lane_tail_marks_trusted");
+
+    // 5) 篡改受信道同样 fail-closed：不能只盯不受信文件。
+    {
+        std::FILE *file = std::fopen(trustedPath.c_str(), "r+b");
+        Expect(file != nullptr, "audit_lane_tamper_open");
+        if (file != nullptr) {
+            std::fseek(file, 0, SEEK_SET);
+            const int ch = std::fgetc(file);
+            std::fseek(file, 0, SEEK_SET);
+            std::fputc(ch == 'a' ? 'b' : 'a', file);
+            std::fclose(file);
+        }
+    }
+    LegacyPreAuthorizeBridge tampered;
+    const bool tamperedOk = tampered.ConfigureAuditLog(path, reason);
+    Expect(!tamperedOk && tampered.AuditFaulty(), "audit_lane_trusted_tamper_detected", reason);
+
+    // 6) 不受信道轮转不得动受信文件。
+    const std::string rotatePath = path + ".rot";
+    std::remove(rotatePath.c_str());
+    std::remove((rotatePath + ".1").c_str());
+    std::remove((rotatePath + ".trusted").c_str());
+    std::remove((rotatePath + ".trusted.1").c_str());
+    LegacyPreAuthorizeBridge writer;
+    writer.ConfigureAuditLogMaxBytes(1200);
+    Expect(writer.ConfigureAuditLog(rotatePath, reason), "audit_lane_rotate_configure", reason);
+    Expect(writer.Audit("uid:0 pid:1 trusted anchor"), "audit_lane_rotate_trusted_write");
+    struct stat trustedAnchor {};
+    Expect(::stat((rotatePath + ".trusted").c_str(), &trustedAnchor) == 0,
+        "audit_lane_rotate_trusted_stat");
+    for (int i = 0; i < 30; ++i) {
+        writer.Audit("uid:2000 pid:2 rotate flood " + std::to_string(i));
+    }
+    struct stat trustedAnchorAfter {};
+    Expect(::stat((rotatePath + ".trusted").c_str(), &trustedAnchorAfter) == 0,
+        "audit_lane_rotate_trusted_stat_after");
+    Expect(::access((rotatePath + ".1").c_str(), F_OK) == 0,
+        "audit_lane_rotate_untrusted_segment");
+    Expect(::access((rotatePath + ".trusted.1").c_str(), F_OK) != 0,
+        "audit_lane_rotate_trusted_not_rotated");
+    Expect(trustedAnchorAfter.st_size == trustedAnchor.st_size,
+        "audit_lane_rotate_trusted_untouched");
 }
 
 } // namespace
@@ -764,6 +902,7 @@ int main()
     TestAuditPersistence();
     TestAuditRotation();
     TestAuditThrottle();
+    TestAuditLanes();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

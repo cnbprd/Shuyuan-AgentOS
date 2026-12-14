@@ -473,6 +473,14 @@ int32_t JingzhiService::Audit(const std::string& record)
     }
     const std::string stamped = "uid:" + std::to_string(callerUid) + " pid:" +
         std::to_string(callerPid) + " " + record;
+    // 超长记录以前是静默截断：两条只有截断点之后不同的记录会变成同一条，
+    // 攻击者可以把真正的载荷藏在 1024 字节之后（CR-017）。现在直接拒绝。
+    constexpr size_t kMaxAuditRecordSize = 1024;
+    if (stamped.size() > kMaxAuditRecordSize) {
+        HiLog::Warn(LABEL, "Audit rejected oversized record: uid=%{public}d pid=%{public}d "
+            "size=%{public}zu.", callerUid, callerPid, stamped.size());
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
     bool throttled = false;
     if (!securityBridge_.Audit(stamped, &throttled)) {
         if (throttled) {

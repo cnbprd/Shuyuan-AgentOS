@@ -751,21 +751,33 @@ bool AuditRateLimiter::Allow(int32_t uid, int64_t nowSeconds)
         }
     }
     if (slot == nullptr) {
-        // 桶满时复用窗口最旧的一个：宁可让新 uid 从零计数，也不让表无限增长。
-        Bucket* oldest = &buckets_[0];
+        // 只回收“窗口已过期”的桶；全部桶都还在有效窗口内时**拒绝**。
+        // 旧实现直接复用窗口最旧的桶，等于给每个新 uid 一次从零计数的机会：
+        // 攻击者拿 8 个身份轮一圈，就能把已被限流的 uid 计数清零（CR-017）。
         for (auto& bucket : buckets_) {
-            if (bucket.uid < 0) {
-                oldest = &bucket;
+            if (bucket.uid >= 0 && bucket.uid != uid &&
+                nowSeconds - bucket.windowStart >= windowSeconds_) {
+                bucket.uid = uid;
+                bucket.windowStart = nowSeconds;
+                bucket.count = 0;
+                slot = &bucket;
                 break;
             }
-            if (bucket.windowStart < oldest->windowStart) {
-                oldest = &bucket;
+        }
+        if (slot == nullptr) {
+            for (auto& bucket : buckets_) {
+                if (bucket.uid < 0) {
+                    bucket.uid = uid;
+                    bucket.windowStart = nowSeconds;
+                    bucket.count = 0;
+                    slot = &bucket;
+                    break;
+                }
             }
         }
-        oldest->uid = uid;
-        oldest->windowStart = nowSeconds;
-        oldest->count = 0;
-        slot = oldest;
+        if (slot == nullptr) {
+            return false;
+        }
     }
     if (nowSeconds - slot->windowStart >= windowSeconds_) {
         slot->windowStart = nowSeconds;
