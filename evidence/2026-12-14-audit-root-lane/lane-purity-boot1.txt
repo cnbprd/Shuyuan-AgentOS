@@ -1,0 +1,16 @@
+records root=21 system=33 untrusted=60
+root: uid0=1 baigong=14 approver=5 leak_system=0 leak_untrusted=0
+system: uid1000=31 leak_root=0 leak_baigong=0 leak_approver=0
+untrusted: leak_root=0 leak_system=0
+ok   root_has_uid0_gt0=1
+ok   root_no_system=0
+ok   root_no_untrusted=0
+ok   root_has_baigong_gt0=1
+ok   root_has_approver_gt0=1
+ok   system_has_uid1000_gt0=1
+ok   system_no_root=0
+ok   system_no_baigong=0
+ok   system_no_approver=0
+ok   untrusted_no_root=0
+ok   untrusted_no_system=0
+lane_purity=PASS

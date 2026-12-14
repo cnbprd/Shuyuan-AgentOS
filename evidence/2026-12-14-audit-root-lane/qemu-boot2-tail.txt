@@ -1,0 +1,18 @@
+# boot2 串口日志尾部
+[   94.076543][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236931
+[   94.114851][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236893
+[   94.151519][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236856
+[   94.189704][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236818
+[  102.038468][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_guard_test(pid 148) exit with code : 0
+[  102.080500][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_guard_test, SIGCHLD received, pid:148 uid:2000 status:0.
+[  102.139556][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_guard_test pid 148.
+[  102.214508][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228793
+[  102.278605][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228729
+[  102.319602][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228688
+[  102.359809][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228648
+[  102.403518][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228604
+[  122.952541][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:208055
+[  123.007806][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:208000
+qemu-system-x86_64: terminating on signal 15 from pid 900 (timeout)
+
+Kernel panic=0 segfault=0

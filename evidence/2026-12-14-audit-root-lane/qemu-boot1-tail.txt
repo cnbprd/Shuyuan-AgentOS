@@ -1,0 +1,31 @@
+# boot1 串口日志尾部
+[   95.758762][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_closure_typed_test pid 151.
+[   95.904124][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236885
+[   95.997214][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236792
+[   96.051354][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236738
+[   96.106604][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236682
+[   96.162184][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:236627
+[  102.073403][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_approver(pid 131) exit with code : 0
+[  102.139866][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_approver, SIGCHLD received, pid:131 uid:0 status:0.
+[  102.140461][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_approver pid 131.
+[  102.358147][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230431
+[  102.443285][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230346
+[  102.501246][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230288
+[  102.565097][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230224
+[  102.618218][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230171
+[  108.632118][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_guard_test(pid 141) exit with code : 0
+[  108.675135][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_guard_test, SIGCHLD received, pid:141 uid:2000 status:0.
+[  108.747901][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_guard_test pid 141.
+[  108.842105][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:223947
+[  108.899639][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:223889
+[  108.940039][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:223849
+[  108.988927][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:223800
+[  109.032890][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:223756
+[  125.488321][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:207301
+[  125.534026][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:207255
+qemu-system-x86_64: terminating on signal 15 from pid 848 (timeout)
+
+# 关键字计数
+Kernel panic=0
+segfault=0
+QEMU_RC=0

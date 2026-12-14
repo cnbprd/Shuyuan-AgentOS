@@ -565,6 +565,38 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 注册与注销都不进审计链，只有 HiLog，因此“谁摘掉了哪个代理”不是可验证证据。证据
 > `evidence/2026-12-14-agent-quota/`；说明见 `42-...md` §5.11、`14-...md` §30、`SECURITY_MODEL.md` INV-16。
 
+> **2026-12-14 关闭（CR-020）：受信面内部未分离——system 洪水可轮转掉 root 的审计证据**
+>
+> CR-017 把审计拆成两条道，但 `uid 0`（root）与 `uid 1000`（system）**共用** `<path>.trusted`，
+> 而限流只作用于不受信道。一个 system 进程不需要 root、不需要审批，只需循环调 `Audit`：
+> 写满 4 MiB → `Rotate()` → `unlink .1`，root 的审批记录随历史段一起消失。root 批准与 system
+> 申请本来是判责的两端，却住在同一个可被其中一方覆盖的窗口里。这是“加了一层壳就觉得安全”的
+> 典型：分道只分到了“受信/不受信”，没分到“受信面内部”。
+>
+> 修法（`INV-17`）：分道判据从两档扩到三档——`AuditLane{UNTRUSTED,SYSTEM,ROOT}`，
+> `AuditLaneForUid` 按 0 / 1000 / 其余划分；三道各持 `AuditChain` + `AuditLog`
+> （`<path>` / `<path>.trusted` / `<path>.root`），各自回放、轮转、校验；
+> `AuditRecordCount()` 三道求和并新增 `RootAuditRecordCount()`；`VerifyAudit` 逐道校验并在 reason
+> 写道名；`AuditTail` 合并三道、`lane` 取 `untrusted/system/root`；`Audit` 仅对 `UNTRUSTED` 限流。
+> 接口零改动（纯桥内实现），不触碰 CR-011 的“只许尾部追加虚方法”边界。
+>
+> 设备验证（`system_audit_root25.img`，10 产物 `10/10 match`，干净 userdata `39e53f12...`）：
+> boot1 guard 35/35 `ok`、`guard_rc=0`，百工 20/20 `ok`（`baigong_audit_lane_routed=ok lane=root`），
+> 三道 60 / 33 / 21 条；boot2（同 userdata 副本）guard 35/35 `ok`、百工 20/20 `ok`，
+> 三道 120 / 48 / 42 条——三道都完成回放+验链后再追加（任一道失败会置 `auditFaulty_` → 全拒，
+> guard 不可能全绿）。三道纯净性 11/11 `PASS`：root 道 0 条 `uid:1000`/`uid:2000`，
+> system 道 0 条 `baigong`/`approver`/`uid:0`，不受信道 0 条受信记录。host `175/175`
+> （新增 `TestRootAuditLane` 30 项）。轮转隔离由 host 用例证明：system 刷到轮转时只产生
+> `.trusted.1`，`.root` 字节数不变且无 `.root.1`。
+>
+> 残余边界（明确不声明，且本轮实测确认）：**分道是服务层逻辑分道，不是文件权限隔离**。`debugfs`
+> 列目录显示三道文件均为 `0600 uid 1000 gid 1000`、目录 `0700`——以 1000 运行的进程不经过知止
+> 也能直接改写或删除 `audit.log.root`。要真正防住，需要 SELinux 标签或让 root 道由 root 侧单独写入。
+> 另：受信两道不限流（可把自己的历史轮转掉，属自伤）；磁盘上界 24 MiB；仍按身份类别而非每主体分道；
+> 百工以 root 运行，其 14 条记录落在 root 道（要进 system 道需把百工改成以 1000 运行）。
+> 证据 `evidence/2026-12-14-audit-root-lane/`；说明见 `42-...md` §5.12、`14-...md` §31、
+> `SECURITY_MODEL.md` INV-17。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

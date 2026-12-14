@@ -1,0 +1,6 @@
+# 三道行数（debugfs 取出后 wc -l）
+# boot1 = 干净 userdata 首次启动；boot2 = 同一 userdata 副本二次启动（证明回放）
+lane boot1 boot2
+untrusted 60 120
+system 33 48
+root 21 42

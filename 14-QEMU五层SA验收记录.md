@@ -545,3 +545,14 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 设备断言：guard 35/35 `ok`、`guard_rc=0`——`agent_oversize_ret=-3`、`agent_long_name_ret=-3`、`agent_quota_allowed=16 denied_at=16 unexpected=0`、`agent_cross_owner_ret=-4`（注销 demo 的 `A-1001`）；百工 20/20 `ok`、`result=PASS`；9 个 shuyuan 服务全 `exit 0`。
 - 证据 [`evidence/2026-12-14-agent-quota/`](evidence/2026-12-14-agent-quota/)。
 - 边界：注册表无淘汰（256 满后只能注销腾位）；不限注册频率；注销不回滚在途任务；注册/注销不进审计链，只有 HiLog。
+
+## 31. 审计第三道：root 与 system 拆开（CR-020，2026-12-14）
+
+- 起因：第 28 节把审计拆成两条道，但受信道是 `uid 0` 与 `uid 1000` 共用的 `<path>.trusted`，且限流只作用于不受信道。system（1000）进程可无限写满 4 MiB 触发轮转，`unlink .1` 会把 root 的审批记录一起删掉——判责的两端住在同一个可被其中一方覆盖的窗口里。
+- 产品改动：`AuditLane` 三档（`ROOT` / `SYSTEM` / `UNTRUSTED`），`AuditLaneForUid` 按 0 / 1000 / 其余划分；三道各自 `AuditChain` + `AuditLog`（`<path>`、`<path>.trusted`、`<path>.root`），各自回放、轮转、校验；`AuditRecordCount()` 三道求和 + 新增 `RootAuditRecordCount()`；`VerifyAudit` 逐道校验（reason 前缀 `untrusted lane:` / `system lane:` / `root lane:`）；`AuditTail` 三道合并、`lane` ∈ `untrusted/system/root`；`Audit` 只对 `UNTRUSTED` 走限流，受信两道不限流；`ConfigureAuditLogMaxBytes` 三道同时生效。
+- host 测试：`result=PASS total=175 failed=0`（较 CR-019 的 145 增 30 项）——`TestAuditLanes` 15 项改 system 语义，新增 `TestRootAuditLane` 30 项（三文件创建、root 路由与计数、system 洪水后 root 文件字节不变、三道回放、三道链校验、尾读三标签、轮转期 `.root.1` 不存在且 root 文件不变、root 篡改即 `faulty`）。
+- 镜像：`system_audit_root25.img` 104,857,600 B `707483e3...`（`system_dispatch_verify15.img` + 10 产物，`10/10 match`）；`userdata_root25.img` 运行前 `39e53f12...`，单次 285 s、连跑两次，`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：boot1（干净 userdata）guard 35/35 `ok`、`guard_rc=0`，百工 20/20 `ok`（`baigong_audit_lane_routed=ok lane=root`），三道 60 / 33 / 21 条；boot2（同 userdata 副本）guard 35/35 `ok`、百工 20/20 `ok`，三道 120 / 48 / 42 条——三道都完成了“回放 → 验链 → 继续追加”（任一道失败会置 `auditFaulty_`，此后全拒，guard 不可能全绿）。落盘主体：root 道 = `baigong` 14 + `approver` 5 + `uid:0` 1 + `legacy.audit` 1；system 道 = `uid:1000` 31 + `A-1001` 1 + `legacy.audit` 1；不受信道 = `legacy.audit` 60。三道纯净性断言 11/11 `PASS`（root 道 0 条 `uid:1000`/`uid:2000`；system 道 0 条 `baigong`/`approver`/`uid:0`；不受信道 0 条受信记录）。
+- 事实暴露：百工以 root 运行，14 条记录落在 root 道；要让它进 system 道需把百工改成以 1000 运行（本轮未做）。
+- 证据 [`evidence/2026-12-14-audit-root-lane/`](evidence/2026-12-14-audit-root-lane/)。
+- 边界：分道是**服务层逻辑分道，不是文件权限隔离**——三个文件均为 `0600 uid 1000`（目录 `0700`），以 1000 运行的进程仍可绕过知止直接改写/删除 `audit.log.root`；受信两道不限流（可自伤轮转）；磁盘上界 24 MiB（三道 × 4 MiB 当前段 + 4 MiB 历史段）；仍按身份类别而非每主体分道；轮转隔离只在 host 触发。
