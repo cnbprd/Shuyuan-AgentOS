@@ -6,7 +6,9 @@
 #define SHUYUAN_LINGTAI_SERVICE_H
 
 #include "lingtai_service_stub.h"
+#include "lingtai_task_capacity.h"
 #include "system_ability.h"
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <string>
@@ -46,6 +48,8 @@ public:
 private:
     // 判断是否为不可再派发的终态。终态任务不允许被预占派发。
     static bool IsTerminalStatus(const std::string& status);
+    // 回收最旧的终态任务；ownerUid < 0 表示全表任选。返回是否真的回收了一条。
+    bool EvictOldestTerminalLocked(int32_t ownerUid);
 
     struct TaskRecord {
         std::string status;
@@ -53,6 +57,8 @@ private:
         // 派发预占：记录本轮派发绑定的协作实例，以及预占前的状态，便于事务回滚。
         std::string dispatchCollab;
         std::string statusBeforeDispatch;
+        // 插入序：任务表回收终态记录时按它挑“最旧”，不依赖 taskId 字典序。
+        uint64_t seq = 0;
     };
 
     std::mutex mutex_;
@@ -60,6 +66,8 @@ private:
     std::map<std::string, TaskRecord> taskStatus_;     // taskId -> 状态 + 属主
     int32_t agentSeq_ = 0;
     int32_t taskSeq_ = 0;
+    uint64_t taskOrderSeq_ = 0;
+    LingtaiCapacity::TaskCapacityLimits capacityLimits_;
     bool ready_ = false;
 };
 

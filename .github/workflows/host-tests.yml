@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'src/foundation/shuyuan/lingzhong/closure/**'
+      - 'src/foundation/shuyuan/lingtai/**'
       - 'src/foundation/shuyuan/interfaces/innerkits/include/**'
       - 'src/foundation/shuyuan/jingzhi/security/**'
       - 'src/foundation/shuyuan/jingzhi/interfaces/innerkits/include/**'
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - 'src/foundation/shuyuan/lingzhong/closure/**'
+      - 'src/foundation/shuyuan/lingtai/**'
       - 'src/foundation/shuyuan/interfaces/innerkits/include/**'
       - 'src/foundation/shuyuan/jingzhi/security/**'
       - 'src/foundation/shuyuan/jingzhi/interfaces/innerkits/include/**'
@@ -45,3 +47,13 @@ jobs:
       # 服务侧仍靠双架构 ninja + QEMU guard 证据，不能把本作业当成全链路门禁。
       - name: Run jingzhi security host tests
         run: bash src/foundation/shuyuan/jingzhi/security/tests/run_host_tests.sh
+
+  lingtai:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      # CR-018：任务表准入是纯函数，主机侧穷举四态与两个上界；服务侧端到端仍靠 QEMU guard。
+      - name: Run lingtai task capacity host tests
+        run: bash src/foundation/shuyuan/lingtai/services/tests/run_host_tests.sh

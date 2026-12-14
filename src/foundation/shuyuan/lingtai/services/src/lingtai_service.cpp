@@ -87,7 +87,43 @@ int32_t LingtaiService::SubmitIntent(const std::string& intent, const std::strin
     if (intent.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
+    // CR-018：任务表原来没有上界——任意 uid 循环 SubmitIntent 就能让 SA 内存无界增长，
+    // 不需要 root、不需要审批。这里先统计属主占用与可回收终态，再按四态准入：
+    // 直接准入 / 回收自己的终态 / 回收全表最旧终态 / 拒绝（-6）。
+    size_t owned = 0;
+    bool hasOwnTerminal = false;
+    bool hasAnyTerminal = false;
+    for (const auto& entry : taskStatus_) {
+        const bool terminal = IsTerminalStatus(entry.second.status);
+        hasAnyTerminal = hasAnyTerminal || terminal;
+        if (entry.second.ownerUid == callerUid) {
+            ++owned;
+            hasOwnTerminal = hasOwnTerminal || terminal;
+        }
+    }
+    const LingtaiCapacity::TaskAdmission admission = LingtaiCapacity::EvaluateTaskAdmission(
+        taskStatus_.size(), owned, hasOwnTerminal, hasAnyTerminal, capacityLimits_);
+    if (admission == LingtaiCapacity::TaskAdmission::REJECT_OWNER_QUOTA) {
+        HiLog::Warn(LABEL, "SubmitIntent rejected: owner quota uid=%{public}d owned=%{public}zu "
+            "limit=%{public}zu (CR-018).", callerUid, owned, capacityLimits_.maxPerOwner);
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    if (admission == LingtaiCapacity::TaskAdmission::REJECT_TABLE_FULL) {
+        HiLog::Warn(LABEL, "SubmitIntent rejected: task table full total=%{public}zu limit=%{public}zu "
+            "(CR-018).", taskStatus_.size(), capacityLimits_.maxTotal);
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    if (admission == LingtaiCapacity::TaskAdmission::EVICT_OWN_THEN_ADMIT &&
+        !EvictOldestTerminalLocked(callerUid)) {
+        // 计数与回收之间不允许出现“以为能回收、实际没有”，否则就是无界入口。
+        return SHUYUAN_ERR_CONFLICT;
+    }
+    if (admission == LingtaiCapacity::TaskAdmission::EVICT_ANY_THEN_ADMIT &&
+        !EvictOldestTerminalLocked(-1)) {
+        return SHUYUAN_ERR_CONFLICT;
+    }
     taskSeq_++;
     // taskId 必须跨服务重启唯一：WAL/审计会保留旧任务，纯自增序号重启归零
     // 会与旧 taskId 相撞，被令终误判为幂等重放。时间戳 + pid + 序号共同构成 ID。
@@ -98,11 +134,38 @@ int32_t LingtaiService::SubmitIntent(const std::string& intent, const std::strin
         std::to_string(taskSeq_);
     // 第一版仅登记为 pending；编排下发由后续接入的和鸣与外部运行时完成。
     // 归属取 IPC 真实 UID，不接受调用方自报身份。
-    const int32_t callerUid = IPCSkeleton::GetCallingUid();
-    taskStatus_[taskId] = TaskRecord { "pending", callerUid };
-    HiLog::Info(LABEL, "Intent accepted as task %{public}s, owner uid=%{public}d.",
-        taskId.c_str(), callerUid);
+    TaskRecord record;
+    record.status = "pending";
+    record.ownerUid = callerUid;
+    record.seq = ++taskOrderSeq_;
+    taskStatus_[taskId] = std::move(record);
+    HiLog::Info(LABEL, "Intent accepted as task %{public}s, owner uid=%{public}d, table=%{public}zu.",
+        taskId.c_str(), callerUid, taskStatus_.size());
     return SHUYUAN_OK;
+}
+
+bool LingtaiService::EvictOldestTerminalLocked(int32_t ownerUid)
+{
+    auto victim = taskStatus_.end();
+    for (auto it = taskStatus_.begin(); it != taskStatus_.end(); ++it) {
+        if (ownerUid >= 0 && it->second.ownerUid != ownerUid) {
+            continue;
+        }
+        if (!IsTerminalStatus(it->second.status)) {
+            continue;
+        }
+        if (victim == taskStatus_.end() || it->second.seq < victim->second.seq) {
+            victim = it;
+        }
+    }
+    if (victim == taskStatus_.end()) {
+        return false;
+    }
+    HiLog::Info(LABEL, "Task table evicted task=%{public}s owner=%{public}d status=%{public}s "
+        "seq=%{public}s (CR-018).", victim->first.c_str(), victim->second.ownerUid,
+        victim->second.status.c_str(), std::to_string(victim->second.seq).c_str());
+    taskStatus_.erase(victim);
+    return true;
 }
 
 int32_t LingtaiService::GetTaskStatus(const std::string& taskId, std::string& status)

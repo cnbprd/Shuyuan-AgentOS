@@ -427,6 +427,40 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     std::printf("[shuyuan-guard] task_status=%s ret=%d\n", status.c_str(), ret);
     Check("victim_state_intact", ret == SHUYUAN_OK && status == "done", 37);
 
+    // 10. CR-018：任务表必须有上界。原来任意 uid 循环 SubmitIntent 就能让灵台内存无界增长。
+    // guard 名下此时应有 5 条任务（1 条自己派发 + 4 条并发回归），其中 4 条已终态：
+    // 先靠“回收自己的终态”把 64 条配额填满（59 次准入），再回收 4 条终态历史（4 次准入），
+    // 第 64 次新请求因名下全是活任务被拒（-6）。
+    constexpr int kPriorOwnTasks = 5;
+    constexpr int kPerOwnerLimit = 64;
+    int32_t quotaAllowed = 0;
+    int32_t quotaDeniedAt = -1;
+    int32_t quotaUnexpected = 0;
+    for (int i = 0; i < 80; ++i) {
+        std::string probeTask;
+        const int32_t probeRet = lingtai->SubmitIntent("guard task quota probe", "guard", probeTask);
+        if (probeRet == SHUYUAN_OK) {
+            ++quotaAllowed;
+            continue;
+        }
+        if (probeRet == SHUYUAN_ERR_CONFLICT) {
+            quotaDeniedAt = i;
+            break;
+        }
+        quotaUnexpected = probeRet;
+        break;
+    }
+    std::printf("[shuyuan-guard] intent_quota_allowed=%d denied_at=%d unexpected=%d\n",
+        quotaAllowed, quotaDeniedAt, quotaUnexpected);
+    Check("intent_quota_denied",
+        quotaUnexpected == 0 && quotaDeniedAt == kPerOwnerLimit - kPriorOwnTasks + 4, 61);
+
+    // 表被一个属主压满后，别人的任务仍然可查：配额不能变成“一人刷表、全员失明”。
+    std::string postStatus;
+    ret = lingtai->GetTaskStatus(targetTask, postStatus);
+    std::printf("[shuyuan-guard] post_quota_status=%s ret=%d\n", postStatus.c_str(), ret);
+    Check("task_table_still_serves", ret == SHUYUAN_OK && postStatus == "done", 62);
+
     std::printf("[shuyuan-guard] result=%s\n", g_pass ? "PASS" : "FAIL");
     return g_pass ? 0 : g_failCode;
 }
