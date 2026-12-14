@@ -539,6 +539,32 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 上限（非特权侧被灵台配额间接限住，特权侧不受限）。证据 `evidence/2026-12-14-task-quota/`；
 > 说明见 `42-...md` §5.10、`14-...md` §29、`SECURITY_MODEL.md` INV-15。
 
+> **2026-12-14 关闭（CR-019）：代理注册表无属主、无条数、无长度，且可跨属主注销**
+>
+> 5.10 修的是任务表，同一个服务里还有一张表是裸的：
+>
+> ```cpp
+> agentRegistry_[agentId] = name + ":" + capabilities;   // 属主/条数/长度全无
+> ```
+>
+> 三个问题：① `capabilities` 由调用方控制且无长度上界，单次注册就能塞进几十 KB；② 条数无上界，
+> 循环注册让内存线性增长；③ `UnregisterAgent(agentId)` 不校验属主——**任何应用都能把别人的代理
+> 从路由表里摘掉**。利用成本与前两轮同级：任意 uid，不需要审批、不需要碰文件。
+>
+> 修法（`INV-16`）：`AgentRecord{name, capabilities, ownerUid}` 替换纯字符串；注册前校验长度
+> （名称 ≤64 B、能力串 ≤1024 B，超长 `-3`），再按属主 16 / 全局 256 配额拒绝（`-6`，属主优先，
+> 不能被全局余量掩盖）；注销要求属主或 root/system，跨属主 `-4`。
+>
+> 设备验证（`system_task_agent24.img`，10 产物，干净 userdata）：guard 35/35 `ok`、`guard_rc=0`，
+> 关键四条 `agent_oversized_capabilities_rejected`（2048 B → `-3`）、`agent_oversized_name_rejected`
+> （128 B → `-3`）、`agent_owner_quota_denied`（`allowed=16 denied_at=16`）、
+> `agent_cross_owner_delete_denied`（注销 demo 的 `A-1001` → `-4`，同时反证 demo 是首个注册者）。
+> 百工 20/20 `ok`，9 个 shuyuan 服务全 `exit 0`。host `24/24`。
+>
+> 残余边界：注册表无淘汰（256 满后只能靠注销腾位）；不限注册频率；注销不回滚在途任务；
+> 注册与注销都不进审计链，只有 HiLog，因此“谁摘掉了哪个代理”不是可验证证据。证据
+> `evidence/2026-12-14-agent-quota/`；说明见 `42-...md` §5.11、`14-...md` §30、`SECURITY_MODEL.md` INV-16。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

@@ -77,7 +77,11 @@
 
 | **INV-15** | 任何**由非特权调用方驱动的注册表**都必须有容量上界与回收规则：满时不得无界增长，也不得让终态历史永久占位 | `lingtai_task_capacity.h`（纯函数四态：`ADMIT` / `EVICT_OWN_THEN_ADMIT` / `EVICT_ANY_THEN_ADMIT` / `REJECT_OWNER_QUOTA` / `REJECT_TABLE_FULL`）；`LingtaiService::SubmitIntent` 先统计属主占用与可回收终态再准入；`TaskRecord::seq` 提供插入序；全局 4096、单属主 64；拒绝返回 `SHUYUAN_ERR_CONFLICT(-6)` | host `14/14`（四态、两个上界、自定义上界、边界值、枚举名完备）；QEMU `system_task_quota23.img`：guard 31/31 `ok`、`intent_quota_allowed=63 denied_at=63 unexpected=0`、`task_table_still_serves=ok`、`guard_rc=0`；百工 20/20 `ok` | **“任务表不再可被单属主无界撑爆”成立**；不声明公平：全局 4096 可被 64 个 uid 各占 64 条填满；回收只在插入时发生、无后台清理；只限条数不限单条大小；令终 `TaskLedger`/WAL 仍无上界（非特权侧被灵台配额间接限住，特权侧不受限） |
 
+| **INV-16** | 注册表类结构必须**有属主、有长度上界、有条数配额**；跨属主注销必须拒绝 | `LingtaiService::RegisterAgent` / `UnregisterAgent`；`AgentRecord{name, capabilities, ownerUid}`；`LingtaiCapacity::ValidateAgentPayload`（名称 ≤64 B、能力串 ≤1024 B → `-3`）与 `EvaluateAgentAdmission`（属主 16 / 全局 256 → `-6`）；注销校验属主或 root/system（跨属主 `-4`） | host `24/24`（长度边界、属主配额优先于全局余量、表满、枚举名完备）；QEMU `system_task_agent24.img`：guard 35/35 `ok`，`agent_oversize_ret=-3`、`agent_long_name_ret=-3`、`agent_quota_allowed=16 denied_at=16 unexpected=0`、`agent_cross_owner_ret=-4`；百工 20/20 `ok` | **“注册表不可被单属主无界撑爆、代理不可被跨属主摘除”成立**；不声明可审计：注册/注销不入审计链，只有 HiLog；注册表无淘汰（256 满后只能注销腾位）；不限注册频率；注销不回滚在途任务 |
+
 ### 3.1 不变量与代码的对应
+
+- `LingtaiService::RegisterAgent()` / `UnregisterAgent()`（INV-16）：注册前先校验名称与能力串长度（超长 `-3`），再在锁内统计该属主已注册条数，按“属主优先”的顺序判配额（`-6`）；每条记录带 `ownerUid`，注销时非属主且非 root/system 一律 `-4`。注册表没有终态概念，因此不做回收，只做上限。
 
 - `LingtaiService::SubmitIntent()` / `EvictOldestTerminalLocked()`（INV-15）：准入前在锁内统计 `taskStatus_` 的总数与调用方名下条数，并分别记录“名下是否有终态”“全表是否有终态”；判决由 `LingtaiCapacity::EvaluateTaskAdmission` 给出，属主配额优先于全局余量；需要回收时按 `TaskRecord::seq` 挑最旧终态删除，再插入新记录。拒绝一律 `SHUYUAN_ERR_CONFLICT(-6)`，不静默丢弃、不阻塞调用方。
 

@@ -535,3 +535,13 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 设备断言：guard 31/31 `ok`、`guard_rc=0`，关键是 `intent_quota_allowed=63 denied_at=63 unexpected=0`（进循环前已有 5 条、其中 4 条终态；若没有回收会在第 59 次就拒，第 63 次才拒说明 4 条终态各被回收一次）与 `task_table_still_serves=ok`（一个属主压满配额后，别人的任务仍可查）。百工 20/20 `ok`、`result=PASS`；9 个服务全 `exit 0`。
 - 证据 [`evidence/2026-12-14-task-quota/`](evidence/2026-12-14-task-quota/)。
 - 边界：只限条数不限单条大小（意图正文不入表）；全局 4096 仍可被 64 个 uid 各占 64 条填满；回收只在插入时发生，无后台清理；令终 `TaskLedger`/WAL 仍无条数上限，非特权侧被灵台配额间接限住，特权侧不受限。
+
+## 30. 代理注册表：属主、长度与条数配额（CR-019，2026-12-14）
+
+- 起因：第 29 节修的是任务表，同一个服务里的 `agentRegistry_` 仍是 `map[id] = name + ":" + capabilities`——没有属主、没有条数、没有长度；`UnregisterAgent` 不校验属主，任何应用都能注销别人的代理。
+- 产品改动：`AgentRecord{name, capabilities, ownerUid}` 替换纯字符串；`RegisterAgent` 先做长度校验（名称 ≤64 B、能力串 ≤1024 B，超长 `-3`），再按属主 16 / 全局 256 配额拒绝（`-6`）；`UnregisterAgent` 校验属主或 root/system（跨属主 `-4`）。策略仍是 `lingtai_capacity.h` 里的纯函数，主机可穷举。
+- host 测试：`result=PASS total=24 failed=0`（新增 10 项：长度边界、属主配额优先于全局余量、表满、枚举名完备）。
+- 镜像：`system_task_agent24.img` 104,857,600 B `5c29399d...`（`system_dispatch_verify15.img` + 10 产物，`10/10 match`）；`userdata_agent24.img` 运行前 `e34447cc...`，单次 285 s，`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：guard 35/35 `ok`、`guard_rc=0`——`agent_oversize_ret=-3`、`agent_long_name_ret=-3`、`agent_quota_allowed=16 denied_at=16 unexpected=0`、`agent_cross_owner_ret=-4`（注销 demo 的 `A-1001`）；百工 20/20 `ok`、`result=PASS`；9 个 shuyuan 服务全 `exit 0`。
+- 证据 [`evidence/2026-12-14-agent-quota/`](evidence/2026-12-14-agent-quota/)。
+- 边界：注册表无淘汰（256 满后只能注销腾位）；不限注册频率；注销不回滚在途任务；注册/注销不进审计链，只有 HiLog。

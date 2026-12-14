@@ -1,0 +1,32 @@
+[shuyuan-baigong] uid=0 probe start
+[shuyuan-baigong] baigong_sa_ready=ok
+[shuyuan-baigong] audit_boot_seq=2 tail=2 3c73a5e2a591cdb6 recorded untrusted uid:2000 pid:204 guard flood probe 1
+[shuyuan-baigong] baigong_audit_boot_read=ok ret=0
+[shuyuan-baigong] baigong_task_chain=ok task=T-1797251065458828-197-9 collab=C-3003
+[shuyuan-baigong] baigong_public_read_allow=ok ret=0 v=0 bytes=23 sha256:4a232819cd3743f1dc660bc47af6032ac5b4d8d242434fb9c741fa1a9d7bf9ff reason=public file read
+[shuyuan-baigong] baigong_undispatched_execute_denied=ok task=T-1797251066951606-197-10 ret=-7 stage=1
+[shuyuan-baigong] baigong_private_request_pending=ok approval=apr_7a1fc6f15494b0e8
+[shuyuan-baigong] baigong_unconfirmed_pending=ok
+[shuyuan-baigong] baigong_approve_ok=ok ret=0
+[shuyuan-baigong] baigong_wrong_collab_denied=ok ret=-7 stage=1
+[shuyuan-baigong] baigong_execute_allow=ok bytes=34 sha256:26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7
+[shuyuan-baigong] baigong_receipt_digest=ok
+[shuyuan-baigong] baigong_finish_done=ok ret=0 state=done
+[shuyuan-baigong] baigong_no_approval_pending=ok
+[shuyuan-baigong] baigong_replay_denied=ok
+[shuyuan-baigong] baigong_shell_denied=ok
+[shuyuan-baigong] baigong_mismatch_denied=ok
+[shuyuan-baigong] baigong_disguise_denied=ok
+[shuyuan-baigong] baigong_audit=ok ret=0
+[shuyuan-baigong] baigong_audit_stamped=ok ret=0 lines=8
+[shuyuan-baigong] baigong_audit_lane_routed=ok lane=trusted
+[shuyuan-baigong] audit_tail=32 07f3a512a50bed93 needs_approval trusted /data/shuyuan/baigong/private.txt
+33 dae6f2ba34123ef3 needs_approval trusted ipc:preauthorize
+34 0de132a8d661768e deny trusted /data/shuyuan/baigong/private.txt
+47 bb4c962fb60b7d25 recorded untrusted uid:2000 pid:204 guard flood probe 46
+48 eca0074b6bfe5a07 recorded untrusted uid:2000 pid:204 guard flood probe 47
+49 003b7fd8d8932c35 recorded untrusted uid:2000 pid:204 guard flood probe 48
+35 f2f9ec0274c3891c recorded trusted uid:0 pid:134 baigong probe task=T-1797251065458828-197-9 result=PASS
+50 277ed9657ab2eba1 recorded untrusted uid:2000 pid:204 guard flood probe 49
+[shuyuan-baigong] task=T-1797251065458828-197-9 collab=C-3003 uid=0 failed=0
+[shuyuan-baigong] result=PASS
