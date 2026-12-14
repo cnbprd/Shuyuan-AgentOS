@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 using namespace OHOS::Shuyuan::Security;
 
 namespace {
@@ -471,6 +473,117 @@ void TestApprovalFlow()
     Expect(bridge.VerifyAudit(reason), "approval_audit_chain_valid", reason);
 }
 
+void TestAuditPersistence()
+{
+    const std::string path = "/tmp/shuyuan_audit_test_" + std::to_string(::getpid()) + ".log";
+    std::remove(path.c_str());
+
+    auto makeBridge = [](LegacyPreAuthorizeBridge& bridge) {
+        bridge.SetTaskOwnerLookup([](const std::string&, int32_t& ownerUid) {
+            ownerUid = 1000;
+            return true;
+        });
+    };
+    auto allowPublicRead = [](LegacyPreAuthorizeBridge& bridge, const std::string& taskId) {
+        Verdict verdict = Verdict::DENY;
+        std::string issued;
+        std::string digest;
+        std::string reason;
+        const std::string args = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/public.txt");
+        return bridge.AuthorizeToolCall("baigong", taskId, "file.read",
+            "/data/shuyuan/baigong/public.txt", args, 0, 1000, "", verdict, issued, digest,
+            reason) && verdict == Verdict::ALLOW;
+    };
+
+    // 1) 全新设备：文件不存在 = 正常，链从 0 开始。
+    LegacyPreAuthorizeBridge first;
+    makeBridge(first);
+    std::string reason;
+    Expect(first.ConfigureAuditLog(path, reason) && first.AuditRecordCount() == 0,
+        "audit_log_fresh_device_ok", reason);
+
+    // 2) 产生若干记录（决策 + 旧文本审计），并确认真的落盘。
+    Expect(allowPublicRead(first, "T-persist-1"), "audit_persist_allow_ok");
+    Expect(first.Audit("persist probe one"), "audit_persist_text_ok");
+    const size_t writtenCount = first.AuditRecordCount();
+    Expect(writtenCount >= 2, "audit_persist_records_written",
+        "count=" + std::to_string(writtenCount));
+
+    std::vector<AuditRecord> onDisk;
+    std::string loadReason;
+    AuditLog reader;
+    Expect(reader.Open(path, loadReason) && reader.Load(onDisk, loadReason),
+        "audit_log_file_readable", loadReason);
+    Expect(onDisk.size() == writtenCount, "audit_log_lines_match_memory",
+        "disk=" + std::to_string(onDisk.size()) + " mem=" + std::to_string(writtenCount));
+    Expect(!onDisk.empty() && onDisk.back().resource == "persist probe one",
+        "audit_log_last_line_is_text_record");
+    reader.Close();
+
+    // 3) 模拟重启：新桥从同一文件恢复，记录数与链都接得上。
+    LegacyPreAuthorizeBridge second;
+    makeBridge(second);
+    Expect(second.ConfigureAuditLog(path, reason) && second.AuditRecordCount() == writtenCount,
+        "audit_log_restore_ok", reason);
+    std::string verifyReason;
+    Expect(second.VerifyAudit(verifyReason), "audit_log_restored_chain_valid", verifyReason);
+    Expect(allowPublicRead(second, "T-persist-2"), "audit_log_restored_still_authorizes");
+    Expect(second.AuditRecordCount() > writtenCount, "audit_log_appends_after_restore");
+
+    // 4) 篡改检测：改一个字节，重新加载必须失败，且授权一律 DENY。
+    {
+        std::FILE *file = std::fopen(path.c_str(), "r+b");
+        Expect(file != nullptr, "audit_tamper_file_open");
+        if (file != nullptr) {
+            std::fseek(file, 0, SEEK_SET);
+            const int ch = std::fgetc(file);
+            std::fseek(file, 0, SEEK_SET);
+            std::fputc(ch == 'a' ? 'b' : 'a', file);
+            std::fclose(file);
+        }
+    }
+    LegacyPreAuthorizeBridge tampered;
+    makeBridge(tampered);
+    const bool tamperedConfigured = tampered.ConfigureAuditLog(path, reason);
+    Expect(!tamperedConfigured && tampered.AuditFaulty(), "audit_tamper_detected", reason);
+    {
+        Verdict verdict = Verdict::ALLOW;
+        std::string issued;
+        std::string digest;
+        std::string denyReason;
+        const std::string args = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/public.txt");
+        const bool called = tampered.AuthorizeToolCall("baigong", "T-persist-3", "file.read",
+            "/data/shuyuan/baigong/public.txt", args, 0, 1000, "", verdict, issued, digest,
+            denyReason);
+        Expect(called && verdict == Verdict::DENY &&
+            denyReason == "audit log unavailable", "audit_tamper_denies_authorization",
+            denyReason);
+    }
+
+    // 5) 写失败同样 fail-closed：指向不可写路径，授权必须 DENY。
+    LegacyPreAuthorizeBridge unwritable;
+    makeBridge(unwritable);
+    const bool unwritableConfigured = unwritable.ConfigureAuditLog(
+        "/proc/shuyuan-audit/audit.log", reason);
+    Expect(!unwritableConfigured && unwritable.AuditFaulty(),
+        "audit_unwritable_detected", reason);
+    {
+        Verdict verdict = Verdict::ALLOW;
+        std::string issued;
+        std::string digest;
+        std::string denyReason;
+        const std::string args = "sha256:" + Sha256Hex("path:/data/shuyuan/baigong/public.txt");
+        const bool called = unwritable.AuthorizeToolCall("baigong", "T-persist-4", "file.read",
+            "/data/shuyuan/baigong/public.txt", args, 0, 1000, "", verdict, issued, digest,
+            denyReason);
+        Expect(called && verdict == Verdict::DENY &&
+            denyReason == "audit log unavailable", "audit_unwritable_denies_authorization",
+            denyReason);
+    }
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 int main()
@@ -485,6 +598,7 @@ int main()
     TestLegacyBridge();
     TestStructuredAuthorization();
     TestApprovalFlow();
+    TestAuditPersistence();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

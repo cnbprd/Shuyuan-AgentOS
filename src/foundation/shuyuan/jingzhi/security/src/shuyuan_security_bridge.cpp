@@ -4,6 +4,8 @@
  */
 #include "shuyuan_security_bridge.h"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <cctype>
 #include <ctime>
@@ -222,6 +224,64 @@ void LegacyPreAuthorizeBridge::AppendAudit(const ToolCallRequest& request,
     record.approvalId = decision.approval.has_value() ? decision.approval->approvalId : "";
     std::string hash;
     auditChain_.Append(std::move(record), hash);
+
+    // 落盘失败 = 这条决策没有可追责的记录。标记 faulty，后续授权一律 DENY（fail-closed）。
+    if (auditLog_.IsOpen() && !auditChain_.Records().empty()) {
+        std::string logReason;
+        if (!auditLog_.Append(auditChain_.Records().back(), logReason)) {
+            auditFaulty_ = true;
+        }
+    }
+}
+
+bool LegacyPreAuthorizeBridge::ConfigureAuditLog(const std::string& path, std::string& reason)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auditFaulty_ = false;
+    auditLog_.Close();
+
+    std::vector<AuditRecord> loaded;
+    AuditLog probe;
+    const bool exists = (::access(path.c_str(), F_OK) == 0);
+    if (exists) {
+        std::string loadReason;
+        // 先 Open 再 Load：AuditLog 用成员 path_ 记位置，未 Open 的实例读不了。
+        if (!probe.Open(path, loadReason) || !probe.Load(loaded, loadReason)) {
+            auditFaulty_ = true;
+            reason = "audit log unreadable: " + loadReason;
+            return false;
+        }
+        std::string restoreReason;
+        if (!auditChain_.Restore(loaded, restoreReason)) {
+            auditFaulty_ = true;
+            reason = "audit log tampered: " + restoreReason;
+            return false;
+        }
+    } else {
+        auditChain_.Clear();
+    }
+
+    std::string openReason;
+    if (!auditLog_.Open(path, openReason)) {
+        auditFaulty_ = true;
+        reason = openReason;
+        return false;
+    }
+    reason = exists ? ("audit log restored, records=" + std::to_string(auditChain_.Records().size()))
+                    : "audit log created, records=0";
+    return true;
+}
+
+bool LegacyPreAuthorizeBridge::AuditFaulty() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return auditFaulty_;
+}
+
+size_t LegacyPreAuthorizeBridge::AuditRecordCount() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return auditChain_.Records().size();
 }
 
 void LegacyPreAuthorizeBridge::SetTaskOwnerLookup(TaskOwnerLookup lookup)
@@ -240,6 +300,12 @@ bool LegacyPreAuthorizeBridge::PreAuthorize(const std::string& subject,
     }
     const std::string normalized = NormalizeAction(action);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (auditFaulty_) {
+        // 审计不可信就不放行动作：没有可追责的记录，授权本身也失去意义。
+        verdict = Verdict::DENY;
+        reason = "audit log unavailable";
+        return true;
+    }
     ToolCallRequest request = MakeRequest(subject, normalized, callerUid);
 
     PolicyDecision decision;
@@ -275,6 +341,11 @@ bool LegacyPreAuthorizeBridge::RequestApproval(const std::string& subject,
     }
     const std::string normalized = NormalizeAction(action);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (auditFaulty_) {
+        verdict = Verdict::DENY;
+        reason = "audit log unavailable";
+        return true;
+    }
     ToolCallRequest request = PrepareRequest(subject, normalized, callerUid);
 
     PolicyDecision decision;
@@ -346,6 +417,11 @@ bool LegacyPreAuthorizeBridge::PreAuthorizeWithApproval(const std::string& subje
     }
     const std::string normalized = NormalizeAction(action);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (auditFaulty_) {
+        verdict = Verdict::DENY;
+        reason = "audit log unavailable";
+        return true;
+    }
     ToolCallRequest request = PrepareRequest(subject, normalized, callerUid);
 
     auto reject = [&](const std::string& policyId, const std::string& why,
@@ -412,6 +488,11 @@ bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (auditFaulty_) {
+        verdict = Verdict::DENY;
+        reason = "audit log unavailable";
+        return true;
+    }
     ToolCallRequest request = MakeToolCallRequest(subject, taskId, action, resource,
         argsDigest, dataLabel, callerUid);
 
@@ -503,7 +584,17 @@ bool LegacyPreAuthorizeBridge::Audit(const std::string& record)
     audit.policyId = "legacy.audit";
     audit.approvalId = "";
     std::string hash;
-    return auditChain_.Append(std::move(audit), hash);
+    if (!auditChain_.Append(std::move(audit), hash)) {
+        return false;
+    }
+    if (auditLog_.IsOpen() && !auditChain_.Records().empty()) {
+        std::string logReason;
+        if (!auditLog_.Append(auditChain_.Records().back(), logReason)) {
+            auditFaulty_ = true;
+            return false;
+        }
+    }
+    return true;
 }
 
 bool LegacyPreAuthorizeBridge::VerifyAudit(std::string& reason) const
@@ -525,9 +616,11 @@ std::vector<std::string> LegacyPreAuthorizeBridge::AuditTail(size_t limit) const
     for (size_t i = begin; i < records.size(); ++i) {
         const AuditRecord& record = records[i];
         // 只给哈希前缀：完整哈希留给 VerifyAudit，尾读是取证概览而不是校验接口。
+        // 带上 seq：重启后 seq 是否接着上次，是“审计链真的落盘回放了”的直接证据。
         const std::string hashPrefix = record.hash.size() > 16 ? record.hash.substr(0, 16) :
             record.hash;
-        lines.push_back(hashPrefix + " " + record.decision + " " + record.resource);
+        lines.push_back(std::to_string(record.seq) + " " + hashPrefix + " " + record.decision +
+            " " + record.resource);
     }
     return lines;
 }

@@ -163,12 +163,41 @@ public:
     bool Verify(std::string& reason) const;
     static bool VerifyRecords(const std::vector<AuditRecord>& records, std::string& reason);
 
+    /** 从落盘记录恢复：先整体校验，校验通过才替换内存链；失败时不改动现有链。 */
+    bool Restore(const std::vector<AuditRecord>& records, std::string& reason);
+
     const std::vector<AuditRecord>& Records() const { return records_; }
     void Clear();
 
 private:
     std::vector<AuditRecord> records_;
 };
+
+/**
+ * 审计落盘。每条记录序列化成一行十六进制字段，`O_APPEND` 追加 + `fdatasync`。
+ *
+ * 它解决的是“重启即丢”，**不解决**“本地 root 可改”：没有 WORM、没有外部锚定，
+ * 改文件能发现，但不能阻止。加载时整体重算哈希链，任何一条被改都会失败。
+ */
+class AuditLog {
+public:
+    ~AuditLog();
+
+    bool Open(const std::string& path, std::string& reason);
+    bool Append(const AuditRecord& record, std::string& reason);
+    bool Load(std::vector<AuditRecord>& records, std::string& reason) const;
+    void Close();
+    bool IsOpen() const { return fd_ >= 0; }
+    const std::string& Path() const { return path_; }
+
+private:
+    int fd_ = -1;
+    std::string path_;
+};
+
+/** 一条记录 -> 单行文本（字段十六进制，避免分隔符与换行注入）。 */
+std::string SerializeAuditRecord(const AuditRecord& record);
+bool ParseAuditRecord(const std::string& line, AuditRecord& record);
 
 std::string CanonicalAuditRecord(const AuditRecord& record);
 std::string JoinStrings(const std::vector<std::string>& values, const std::string& sep);

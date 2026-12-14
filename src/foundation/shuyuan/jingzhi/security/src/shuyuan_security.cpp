@@ -4,8 +4,12 @@
  */
 #include "shuyuan_security.h"
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstring>
 #include <ctime>
 #include <iomanip>
@@ -595,6 +599,277 @@ bool AuditChain::VerifyRecords(const std::vector<AuditRecord>& records, std::str
 void AuditChain::Clear()
 {
     records_.clear();
+}
+
+bool AuditChain::Restore(const std::vector<AuditRecord>& records, std::string& reason)
+{
+    if (records.empty()) {
+        reason = "empty audit log";
+        return false;
+    }
+    if (!VerifyRecords(records, reason)) {
+        return false;
+    }
+    records_ = records;
+    reason = "audit chain restored";
+    return true;
+}
+
+namespace {
+
+char NibbleToHex(unsigned char value)
+{
+    return value < 10 ? static_cast<char>('0' + value) : static_cast<char>('a' + value - 10);
+}
+
+int HexToNibble(char ch)
+{
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'f') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'F') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
+std::string HexEncode(const std::string& raw)
+{
+    std::string out;
+    out.reserve(raw.size() * 2);
+    for (unsigned char ch : raw) {
+        out.push_back(NibbleToHex(ch >> 4));
+        out.push_back(NibbleToHex(ch & 0x0f));
+    }
+    return out;
+}
+
+bool HexDecode(const std::string& hex, std::string& out)
+{
+    if ((hex.size() % 2) != 0) {
+        return false;
+    }
+    out.clear();
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int hi = HexToNibble(hex[i]);
+        const int lo = HexToNibble(hex[i + 1]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        out.push_back(static_cast<char>((hi << 4) | lo));
+    }
+    return true;
+}
+
+std::vector<std::string> SplitTab(const std::string& line)
+{
+    std::vector<std::string> fields;
+    std::string current;
+    for (char ch : line) {
+        if (ch == '\t') {
+            fields.push_back(current);
+            current.clear();
+            continue;
+        }
+        current.push_back(ch);
+    }
+    fields.push_back(current);
+    return fields;
+}
+
+// 字段顺序即落盘格式，改顺序等于改磁盘格式，必须配迁移而不是悄悄改。
+constexpr size_t AUDIT_FIELD_COUNT = 14;
+
+} // namespace
+
+std::string SerializeAuditRecord(const AuditRecord& record)
+{
+    const std::string fields[AUDIT_FIELD_COUNT] = {
+        std::to_string(record.seq),
+        record.prevHash,
+        record.timestamp,
+        record.principal,
+        record.taskId,
+        record.action,
+        record.resource,
+        record.argsDigest,
+        record.provenance,
+        record.dataLabels,
+        record.decision,
+        record.policyId,
+        record.approvalId,
+        record.hash,
+    };
+    std::string line;
+    for (size_t i = 0; i < AUDIT_FIELD_COUNT; ++i) {
+        if (i != 0) {
+            line.push_back('\t');
+        }
+        line += HexEncode(fields[i]);
+    }
+    return line;
+}
+
+bool ParseAuditRecord(const std::string& line, AuditRecord& record)
+{
+    const std::vector<std::string> fields = SplitTab(line);
+    if (fields.size() != AUDIT_FIELD_COUNT) {
+        return false;
+    }
+    std::string decoded[AUDIT_FIELD_COUNT];
+    for (size_t i = 0; i < AUDIT_FIELD_COUNT; ++i) {
+        if (!HexDecode(fields[i], decoded[i])) {
+            return false;
+        }
+    }
+    long long seq = 0;
+    for (char ch : decoded[0]) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        seq = seq * 10 + (ch - '0');
+        if (seq > 0x7fffffffLL) {
+            return false;
+        }
+    }
+    if (decoded[0].empty()) {
+        return false;
+    }
+    record.seq = static_cast<uint64_t>(seq);
+    record.prevHash = decoded[1];
+    record.timestamp = decoded[2];
+    record.principal = decoded[3];
+    record.taskId = decoded[4];
+    record.action = decoded[5];
+    record.resource = decoded[6];
+    record.argsDigest = decoded[7];
+    record.provenance = decoded[8];
+    record.dataLabels = decoded[9];
+    record.decision = decoded[10];
+    record.policyId = decoded[11];
+    record.approvalId = decoded[12];
+    record.hash = decoded[13];
+    return true;
+}
+
+AuditLog::~AuditLog()
+{
+    Close();
+}
+
+bool AuditLog::Open(const std::string& path, std::string& reason)
+{
+    Close();
+    if (path.empty()) {
+        reason = "empty audit log path";
+        return false;
+    }
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        reason = std::string("open audit log failed: ") + std::strerror(errno);
+        return false;
+    }
+    fd_ = fd;
+    path_ = path;
+    reason = "audit log open";
+    return true;
+}
+
+void AuditLog::Close()
+{
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+}
+
+bool AuditLog::Append(const AuditRecord& record, std::string& reason)
+{
+    if (fd_ < 0) {
+        reason = "audit log not open";
+        return false;
+    }
+    const std::string line = SerializeAuditRecord(record) + "\n";
+    size_t written = 0;
+    while (written < line.size()) {
+        const ssize_t n = ::write(fd_, line.data() + written, line.size() - written);
+        if (n <= 0) {
+            reason = std::string("write audit log failed: ") + std::strerror(errno);
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    // 每条都落盘：审计不可信时宁可慢，也不能让“发生过的事”停在页缓存里。
+    if (::fdatasync(fd_) != 0) {
+        reason = std::string("sync audit log failed: ") + std::strerror(errno);
+        return false;
+    }
+    reason = "audit log appended";
+    return true;
+}
+
+bool AuditLog::Load(std::vector<AuditRecord>& records, std::string& reason) const
+{
+    records.clear();
+    if (path_.empty()) {
+        reason = "audit log path unknown";
+        return false;
+    }
+    const int fd = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        reason = std::string("open audit log for read failed: ") + std::strerror(errno);
+        return false;
+    }
+    std::string content;
+    char buffer[4096];
+    for (;;) {
+        const ssize_t n = ::read(fd, buffer, sizeof(buffer));
+        if (n < 0) {
+            reason = std::string("read audit log failed: ") + std::strerror(errno);
+            ::close(fd);
+            return false;
+        }
+        if (n == 0) {
+            break;
+        }
+        content.append(buffer, static_cast<size_t>(n));
+    }
+    ::close(fd);
+
+    if (content.empty()) {
+        reason = "empty audit log";
+        return false;
+    }
+    size_t begin = 0;
+    size_t lineNo = 0;
+    while (begin < content.size()) {
+        const size_t end = content.find('\n', begin);
+        if (end == std::string::npos) {
+            // 只允许“最后一行没有换行”这一种情况（掉电可能截断尾巴），其余视为损坏。
+            reason = "audit log truncated at line " + std::to_string(lineNo);
+            return false;
+        }
+        const std::string line = content.substr(begin, end - begin);
+        begin = end + 1;
+        AuditRecord record;
+        if (!ParseAuditRecord(line, record)) {
+            reason = "audit log parse failed at line " + std::to_string(lineNo);
+            records.clear();
+            return false;
+        }
+        records.push_back(std::move(record));
+        ++lineNo;
+    }
+    if (records.empty()) {
+        reason = "audit log has no records";
+        return false;
+    }
+    reason = "audit log loaded";
+    return true;
 }
 
 } // namespace Security

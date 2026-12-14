@@ -50,6 +50,7 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <string>
@@ -302,6 +303,18 @@ int RunProbe()
     }
     Check("baigong_sa_ready", true);
 
+    // 0) 审计链启动态：全新设备的 seq 从 0 开始；如果上一轮落盘的 audit.log 被回放，
+    // 这里读到的就是上次的最后一条 seq。它同时说明“加载 + 校验”这一步没把链判死
+    // （判死会让桥进入 faulty，后面所有授权一律 DENY，本探针会直接失败）。
+    std::string bootTail;
+    long long bootSeq = -1;
+    const int32_t bootTailRet = g_layers.jingzhi->GetAuditTail(1, bootTail);
+    if (bootTailRet == SHUYUAN_OK && !bootTail.empty()) {
+        bootSeq = std::strtoll(bootTail.c_str(), nullptr, 10);
+    }
+    Log("[shuyuan-baigong] audit_boot_seq=%lld tail=%s", bootSeq, bootTail.c_str());
+    Check("baigong_audit_boot_read", bootSeq >= 0, "ret=" + std::to_string(bootTailRet));
+
     std::string taskId;
     std::string collabId;
     if (!PrepareTask(taskId, collabId)) {
@@ -322,7 +335,9 @@ int RunProbe()
     Check("baigong_public_read_allow",
         publicRet == SHUYUAN_OK && publicOutcome.verdict == VERDICT_ALLOW &&
         publicOutcome.issuedApprovalId.empty() && !publicOutcome.content.empty(),
-        "bytes=" + std::to_string(publicOutcome.content.size()) + " " + publicOutcome.digest);
+        "ret=" + std::to_string(publicRet) + " v=" + std::to_string(publicOutcome.verdict) +
+        " bytes=" + std::to_string(publicOutcome.content.size()) + " " + publicOutcome.digest +
+        " reason=" + publicOutcome.reason);
 
     // 1b) 未派发的任务不可执行：这是“和鸣派发”那一段是否真的承重的直接证据。
     // 只立案 + 挂接、不派发，读公开文件也必须在第一道闸被拒。

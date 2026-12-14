@@ -91,6 +91,19 @@ public:
     /** 旧 Audit 文本入口：包装成结构化审计记录后进入哈希链。 */
     bool Audit(const std::string& record);
 
+    /**
+     * 打开审计落盘文件，并把已有记录校验后恢复进内存链。
+     * 文件不存在视为全新设备（正常）；文件存在但解析/校验失败视为被篡改或损坏，
+     * 标记 `AuditFaulty()`，此后所有授权请求一律 DENY——审计不可信就不放行动作。
+     */
+    bool ConfigureAuditLog(const std::string& path, std::string& reason);
+
+    /** 审计是否处于“不可信/不可写”状态。为真时授权一律 DENY。 */
+    bool AuditFaulty() const;
+
+    /** 当前内存链的记录条数（含启动时恢复的记录）。 */
+    size_t AuditRecordCount() const;
+
     /** 校验审计链完整性。 */
     bool VerifyAudit(std::string& reason) const;
 
@@ -133,6 +146,8 @@ private:
     PolicyEngine policy_;
     ApprovalStore approvalStore_;
     AuditChain auditChain_;
+    AuditLog auditLog_;
+    bool auditFaulty_ = false;
     std::unordered_map<std::string, PendingApproval> pendingApprovals_;
     TaskOwnerLookup taskOwnerLookup_;
     uint64_t requestSeq_ = 0;

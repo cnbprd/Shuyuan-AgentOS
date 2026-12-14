@@ -8,10 +8,12 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "lingtai_service_proxy.h"
+#include <sys/stat.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace OHOS {
@@ -20,6 +22,10 @@ namespace Shuyuan {
 
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001801, "ShuyuanJingzhi"};
+
+// 审计落盘位置。目录由 OnStart 创建；文件 0600，只追加。
+constexpr const char *AUDIT_LOG_DIR = "/data/shuyuan/jingzhi";
+constexpr const char *AUDIT_LOG_PATH = "/data/shuyuan/jingzhi/audit.log";
 
 // 把治理状态回写到灵台。PENDING 锁依赖这一步：申请进入审批时必须落
 // pending_approval，审批消费后才落 approved；和鸣在派发前会查这个状态。
@@ -97,6 +103,17 @@ void JingzhiService::OnStart()
     securityBridge_.SetTaskOwnerLookup([this](const std::string& taskId, int32_t& ownerUid) {
         return LookupTaskOwner(taskId, ownerUid);
     });
+
+    // 审计落盘：先建目录，再打开并回放既有链。文件存在但校验失败 = 篡改/损坏，
+    // 此时 ConfigureAuditLog 把桥标记为 faulty，此后一切授权 DENY（审计不可信就不放行）。
+    ::mkdir(AUDIT_LOG_DIR, 0700);
+    std::string auditReason;
+    if (!securityBridge_.ConfigureAuditLog(AUDIT_LOG_PATH, auditReason)) {
+        HiLog::Error(LABEL, "audit log unavailable: %{public}s", auditReason.c_str());
+    } else {
+        HiLog::Info(LABEL, "audit log ready: %{public}s", auditReason.c_str());
+    }
+
     bool ret = Publish(this);
     if (!ret) {
         HiLog::Error(LABEL, "JingzhiService Publish to samgr failed.");
