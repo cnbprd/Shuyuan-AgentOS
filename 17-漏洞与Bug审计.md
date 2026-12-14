@@ -481,6 +481,18 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 >
 > 残余边界（明确不声明）：无签名、无 WORM、无外部锚定，本地 root 可以把整条链按新内容重算重写——哈希链只防“改中间不改后面”，不防“整条重写”；`fdatasync` 不覆盖目录项，异常掉电可能截断最后一条（`Load` 只容忍最后一行无换行）；仍是 QEMU x86_64，未做真实掉电/内核崩溃。取证价值仍受 INV-5 限制。证据 `evidence/2026-12-14-audit-persistence/`；说明见 `42-...md` §5.7、`14-...md` §26。
 
+> **2026-12-14 关闭（CR-016）：审计写入无上界、无限速——任意 uid 可写满磁盘把治理面拖瘫，也可用噪声挤掉证据**
+>
+> 读源码确认：`JingzhiService::Audit` 只拒空串与 `uid:` 前缀（CR-014），桥接层 `MAX_LEGACY_AUDIT_SIZE = 512` 只限**单条**；`AuditLog` 没有总量上限、没有轮转、没有限流。于是存在一条不需要任何权限的可用性攻击：任意 uid（如 2000）循环追加 → userdata 写满 → `fdatasync` 失败 → `auditFaulty_` → `PreAuthorize`/`RequestApproval`/`PreAuthorizeWithApproval`/`AuthorizeToolCall` 全部 `DENY`。**一个普通进程就能让治理面整体瘫痪**，而且无需 root、无需删文件。即使不写满，高频噪声也能把真实证据挤出可视窗口。
+>
+> 修法（`INV-13`）：① `AuditLog` 加固段上限（默认 4 MiB，`Open` 用 `fstat` 取实长）、`Rotate()`（`unlink .1` → `rename` → 重开新段），磁盘上界 `2 × maxBytes`；单条超上限不轮转，避免活锁。② 跨轮转仍须是一条连续链：`LoadBoundary()` 读 `.1` 末 64 KiB 取末条，`AuditChain::RestoreFromBoundary` + `VerifySegment` 要求当前段首条 `seq == boundary.seq+1` 且 `prevHash` 衔接，边界只验自身哈希（不回溯 GENESIS）。③ `AuditRateLimiter`（8 桶、60 条/60 秒/uid，uid `0`/`1000` 豁免），超限 `Audit` 返回 false 且**不入链、不落盘**，服务层映射 `-4` + HiLog Warn（选 `-4` 是为了让调用方别当参数错去重试放大洪水）。④ `ConfigureAuditLog` 扩为四态（含“有 `.1`、当前段空”的刚轮转情形）。
+>
+> 设备验证（`system_audit_throttle21.img`，10 产物注入，干净 userdata）：guard（uid 2000）`flood_allowed=59 first_denied_at=59 unexpected=0`、`audit_flood_throttled=ok`、`audit_tail_ret=-4`、`result=PASS`、`guard_rc=0`；9 个服务全 `exit 0`；`/shuyuan/jingzhi/` 只有 `audit.log`（114 行、74,204 B），无 `.1`（80 条探针远达不到 4 MiB，不触发轮转本身就是断言）。host `115/115`。
+>
+> 残余边界（明确不声明）：轮转只在 host 触发过——设备上 4 MiB 需 6000+ 条，受 60 条/分钟限制要一个多小时，单次 QEMU 300 s 做不到；轮转后历史只剩“边界段末条 + 当前段”，取证窗口变短是刻意取舍；限流只能减缓证据稀释（非特权约 45 分钟仍可挤掉 4 MiB 窗口），每主体独立审计流与配额隔离未做。证据 `evidence/2026-12-14-audit-throttle/`；说明见 `42-...md` §5.8、`14-...md` §27、`SECURITY_MODEL.md` INV-13。
+>
+> 同轮另修两个“源码改对、设备没变”的工程坑：guard 单次读 `/data/shuyuan_demo_task.txt` 的启动竞态（改 `WaitTaskIdFromFile(90)`，此前 `guard_test` 无退出码就是它）；注入清单漏了 `shuyuan_closure_client`（设备由 `shuyuan_closure_delay.sh` `exec` 起），此前镜像里跑的是 2026-12-10 的旧二进制——这类“镜像里的不是本轮产物”的问题，靠 `qemu-verify-image.sh` 逐字节复核也发现不了，因为清单本身就漏了，只能靠“设备行为与源码不一致”反推。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

@@ -502,3 +502,15 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 三次运行的 QEMU 进程退出码均为 `124`（`timeout` 正常收尾），无 `Kernel panic`、无 `segfault`。
 - 证据 [`evidence/2026-12-14-audit-persistence/`](evidence/2026-12-14-audit-persistence/)（三轮 `qemu-*.log`、三份 `baigong-result.*.log`、两份 `audit.log`、`SHA256SUMS`）。
 - 边界：无签名、无 WORM、无外部锚定，本地 root 可整链重算重写（哈希链只防“改中间不改后面”，不防“整条重写”）；`fdatasync` 不覆盖目录项，异常掉电可能截断最后一条，`Load` 只容忍最后一行无换行；仍是 QEMU x86_64。
+
+## 27. 审计限流 + 有界日志 + 跨轮转校验（CR-016，2026-12-14）
+
+- 起因：第 26 节把审计落了盘，但**没给它上界**。`JingzhiService::Audit` 只拒空串与 `uid:` 前缀，桥接层只限单条 512 字节，`AuditLog` 没有总量上限、没有轮转、没有限流。任何 uid（如 2000）循环写就能把 userdata 写满 → `fdatasync` 失败 → `auditFaulty_` → 四个授权入口全 `DENY`：一个普通进程就能把治理面拖瘫，或者用高频噪声把真实证据挤出窗口。
+- 产品改动：`AuditLog` 增 `maxBytes`（默认 4 MiB，`fstat` 初始化实长）与 `Rotate()`（`unlink .1` → `rename` → 重开新段），磁盘上界 `2 × maxBytes`；`LoadBoundary()` 读 `.1` 末尾 64 KiB 取最后一条；`AuditChain::RestoreFromBoundary` + `VerifySegment` 让“跨轮转”仍是一条连续链；新增 `AuditRateLimiter`（8 桶，默认 60 条 / 60 秒 / uid，uid `0`/`1000` 豁免），超限由 `JingzhiService::Audit` 返回 `-4`（**不入链、不落盘**）；单条上限 512 → 1024。
+- host 测试：`result=PASS total=115 failed=0`（`TestAuditRotation` 15 项 + `TestAuditThrottle` 7 项）。
+- 镜像：`system_audit_throttle21.img` 104,857,600 B `eec8b754...`，由 `system_dispatch_verify15.img` + **10 个产物**注入，`qemu-verify-image.sh` `10/10 match`；userdata 从 `userdata_CR15_clean0.img` 重做为 `userdata_throttle21.img`（运行前 `3306794e...`），单次启动 285 s，`QEMU_RC=124`（超时收尾，正常）。
+- 设备断言（guard，uid 2000）：`flood_allowed=59 first_denied_at=59 unexpected=0`、`audit_flood_throttled=ok`、`audit_tail_ret=-4`、`result=PASS`、`guard_rc=0`。59 条洪水 + 前一条 `plain_audit_ret=0` 正好 60 条配额，第 61 条即 `-4`。
+- 同轮 9 个服务全部 `exit 0`（含此前无退出码的 `shuyuan_guard_test` 与 `exit 12` 的 `shuyuan_closure_test`）；`/shuyuan/jingzhi/` 只有 `audit.log`（114 行、74,204 B），无 `.1`——80 条探针远达不到 4 MiB，轮转不该触发。
+- 同轮修掉两个“源码改对、设备没变”的坑：① guard 单次读 `/data/shuyuan_demo_task.txt` 的启动竞态（改为 `WaitTaskIdFromFile(90)`），closure 的 `lingzhong SA null` 加 60 s `waitRemote` 重试；② 注入清单缺 `shuyuan_closure_client`（设备由 `shuyuan_closure_delay.sh` `exec` 它），此前镜像里一直跑 2026-12-10 的旧二进制，现补成 10 产物。
+- 证据 [`evidence/2026-12-14-audit-throttle/`](evidence/2026-12-14-audit-throttle/)。
+- 边界：轮转只在 host 触发过（设备 4 MiB 需 6000+ 条，60 条/分钟要跑一小时以上，单次 QEMU 300 s 做不到）；轮转后历史只剩“边界段末条 + 当前段”，是刻意有界，但取证窗口变短；限流只能减缓证据稀释（约 45 分钟仍可挤掉 4 MiB 窗口），每主体独立流未做。
