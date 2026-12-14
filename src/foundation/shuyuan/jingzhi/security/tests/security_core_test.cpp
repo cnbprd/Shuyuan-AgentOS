@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <unistd.h>
+#include <sys/stat.h>
 
 using namespace OHOS::Shuyuan::Security;
 
@@ -584,6 +585,168 @@ void TestAuditPersistence()
     std::remove(path.c_str());
 }
 
+void TestAuditRotation()
+{
+    const std::string path = "/tmp/shuyuan_audit_rotate_" + std::to_string(::getpid()) + ".log";
+    const std::string rotated = path + ".1";
+    std::remove(path.c_str());
+    std::remove(rotated.c_str());
+
+    // 1) 用小上限逼出轮转：记录约 1.5 KB，4 条左右就会跨段。
+    AuditLog log;
+    std::string reason;
+    log.SetMaxBytes(3000);
+    Expect(log.Open(path, reason), "audit_rotate_open_ok", reason);
+    AuditChain chain;
+    size_t appended = 0;
+    for (int i = 0; i < 20; ++i) {
+        AuditRecord record;
+        record.resource = "rotate probe " + std::to_string(i);
+        record.decision = "recorded";
+        std::string hash;
+        chain.Append(record, hash);
+        if (!log.Append(chain.Records().back(), reason)) {
+            break;
+        }
+        ++appended;
+    }
+    log.Close();
+    Expect(appended == 20, "audit_rotate_all_appended", "n=" + std::to_string(appended));
+    struct stat rotatedStat {};
+    struct stat currentStat {};
+    Expect(::stat(rotated.c_str(), &rotatedStat) == 0 && rotatedStat.st_size > 0,
+        "audit_rotate_segment_exists");
+    Expect(::stat(path.c_str(), &currentStat) == 0 &&
+        static_cast<size_t>(currentStat.st_size) <= 3000, "audit_rotate_current_bounded",
+        "size=" + std::to_string(currentStat.st_size));
+
+    // 2) 跨轮转回放：边界段末条 + 当前段，必须接得上并继续追加。
+    AuditLog probe;
+    AuditRecord boundary;
+    std::vector<AuditRecord> tail;
+    std::string boundaryReason;
+    std::string tailReason;
+    Expect(probe.Open(path, boundaryReason) && probe.LoadBoundary(boundary, boundaryReason),
+        "audit_rotate_boundary_loaded", boundaryReason);
+    Expect(probe.Load(tail, tailReason), "audit_rotate_tail_loaded", tailReason);
+    Expect(!tail.empty() && tail.front().seq == boundary.seq + 1 &&
+        tail.front().prevHash == boundary.hash, "audit_rotate_boundary_links");
+
+    AuditChain restored;
+    std::string restoreReason;
+    Expect(restored.RestoreFromBoundary(boundary, tail, restoreReason),
+        "audit_rotate_restore_ok", restoreReason);
+    std::string verifyReason;
+    Expect(restored.Verify(verifyReason), "audit_rotate_restored_chain_valid", verifyReason);
+    Expect(restored.Records().size() == tail.size() + 1, "audit_rotate_records_include_boundary",
+        "n=" + std::to_string(restored.Records().size()));
+    {
+        AuditRecord next;
+        next.resource = "after rotation";
+        std::string hash;
+        restored.Append(next, hash);
+        Expect(restored.Records().back().seq == boundary.seq + tail.size() + 1,
+            "audit_rotate_seq_continues",
+            "seq=" + std::to_string(restored.Records().back().seq));
+    }
+
+    // 3) 边界被改：边界记录自身哈希对不上，必须拒绝回放。
+    {
+        AuditRecord broken = boundary;
+        broken.hash = (broken.hash[0] == 'a') ? ("b" + broken.hash.substr(1)) : ("a" + broken.hash.substr(1));
+        AuditChain tampered;
+        std::string tamperReason;
+        Expect(!tampered.RestoreFromBoundary(broken, tail, tamperReason),
+            "audit_rotate_boundary_tamper_denied", tamperReason);
+    }
+
+    // 4) 段间不衔接（换了别段）：seq 对不上就拒绝，不能“看着像”就接。
+    {
+        std::vector<AuditRecord> shifted = tail;
+        if (!shifted.empty()) {
+            shifted.front().seq += 5;
+        }
+        AuditChain mismatched;
+        std::string mismatchReason;
+        Expect(!mismatched.RestoreFromBoundary(boundary, shifted, mismatchReason),
+            "audit_rotate_segment_mismatch_denied", mismatchReason);
+    }
+
+    // 5) 桥接层：轮转后重启必须恢复成功，而不是判成篡改。
+    {
+        std::remove(path.c_str());
+        std::remove(rotated.c_str());
+        LegacyPreAuthorizeBridge writer;
+        writer.SetTaskOwnerLookup([](const std::string&, int32_t& ownerUid) {
+            ownerUid = 1000;
+            return true;
+        });
+        std::string configureReason;
+        writer.ConfigureAuditLogMaxBytes(3000);   // 把轮转压到几条记录内
+        Expect(writer.ConfigureAuditLog(path, configureReason), "audit_rotate_bridge_fresh_ok",
+            configureReason);
+        for (int i = 0; i < 40; ++i) {
+            writer.Audit("rotation probe " + std::to_string(i));
+        }
+        const size_t beforeRotation = writer.AuditRecordCount();
+        Expect(::access(rotated.c_str(), F_OK) == 0, "audit_rotate_bridge_segment_exists");
+
+        LegacyPreAuthorizeBridge reader;
+        reader.SetTaskOwnerLookup([](const std::string&, int32_t& ownerUid) {
+            ownerUid = 1000;
+            return true;
+        });
+        const bool configured = reader.ConfigureAuditLog(path, configureReason);
+        Expect(configured && !reader.AuditFaulty(), "audit_rotate_bridge_restore_ok",
+            configureReason);
+        // 轮转只保留“边界段末条 + 当前段”，所以重启后的历史必然比运行期少：
+        // 这不是 bug，是磁盘有界的代价，必须被断言出来而不是含糊过去。
+        Expect(reader.AuditRecordCount() < beforeRotation && reader.AuditRecordCount() > 1,
+            "audit_rotate_bridge_partial_history",
+            "before=" + std::to_string(beforeRotation) +
+            " after=" + std::to_string(reader.AuditRecordCount()));
+        std::string bridgeVerifyReason;
+        Expect(reader.VerifyAudit(bridgeVerifyReason), "audit_rotate_bridge_chain_valid",
+            bridgeVerifyReason);
+    }
+
+    std::remove(path.c_str());
+    std::remove(rotated.c_str());
+}
+
+void TestAuditThrottle()
+{
+    LegacyPreAuthorizeBridge bridge;
+    // 窗口拉成长窗口，确保测试里不会跨窗重置。
+    bridge.ConfigureAuditRateLimit(3, 3600);
+
+    bool throttled = false;
+    Expect(bridge.Audit("uid:2000 pid:100 throttle 1", &throttled) && !throttled,
+        "audit_throttle_first_allowed");
+    Expect(bridge.Audit("uid:2000 pid:100 throttle 2"), "audit_throttle_second_allowed");
+    Expect(bridge.Audit("uid:2000 pid:100 throttle 3"), "audit_throttle_third_allowed");
+
+    throttled = false;
+    const bool fourth = bridge.Audit("uid:2000 pid:100 throttle 4", &throttled);
+    Expect(!fourth && throttled, "audit_throttle_denied_after_limit");
+    // 被限流的记录不能悄悄进链：条数必须停在 3。
+    Expect(bridge.AuditRecordCount() == 3, "audit_throttle_not_recorded",
+        "count=" + std::to_string(bridge.AuditRecordCount()));
+
+    // 受信面（root / system）不受限：审计本身不能把正常管理操作挡死。
+    bool privilegedThrottled = false;
+    bool privilegedOk = true;
+    for (int i = 0; i < 10; ++i) {
+        privilegedOk = privilegedOk &&
+            bridge.Audit("uid:0 pid:1 root probe " + std::to_string(i), &privilegedThrottled);
+    }
+    Expect(privilegedOk && !privilegedThrottled, "audit_throttle_privileged_exempt");
+    Expect(bridge.Audit("uid:1000 pid:1 system probe"), "audit_throttle_system_exempt");
+
+    // 另一个非特权 uid 有自己的桶，不会因为别人被限流而一起被挡。
+    Expect(bridge.Audit("uid:3000 pid:200 other uid probe"), "audit_throttle_per_uid_bucket");
+}
+
 } // namespace
 
 int main()
@@ -599,6 +762,8 @@ int main()
     TestStructuredAuthorization();
     TestApprovalFlow();
     TestAuditPersistence();
+    TestAuditRotation();
+    TestAuditThrottle();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

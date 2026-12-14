@@ -88,8 +88,11 @@ public:
         Verdict& verdict, std::string& issuedApprovalId, std::string& effectDigest,
         std::string& reason);
 
-    /** 旧 Audit 文本入口：包装成结构化审计记录后进入哈希链。 */
-    bool Audit(const std::string& record);
+    /**
+     * 旧 Audit 文本入口：包装成结构化审计记录后进入哈希链。
+     * `throttled` 为真表示被审计限流挡下（调用方应按“拒绝”处理，而不是按“参数错误”）。
+     */
+    bool Audit(const std::string& record, bool* throttled = nullptr);
 
     /**
      * 打开审计落盘文件，并把已有记录校验后恢复进内存链。
@@ -100,6 +103,12 @@ public:
 
     /** 审计是否处于“不可信/不可写”状态。为真时授权一律 DENY。 */
     bool AuditFaulty() const;
+
+    /** 审计限流参数（默认 60 条 / 60 秒 / 非特权 uid）。测试用来把窗口调到可触发。 */
+    void ConfigureAuditRateLimit(size_t limit, int64_t windowSeconds);
+
+    /** 审计段大小上限（默认 4 MiB）。测试用来把轮转压到几十条记录内触发。 */
+    void ConfigureAuditLogMaxBytes(size_t maxBytes);
 
     /** 当前内存链的记录条数（含启动时恢复的记录）。 */
     size_t AuditRecordCount() const;
@@ -147,6 +156,7 @@ private:
     ApprovalStore approvalStore_;
     AuditChain auditChain_;
     AuditLog auditLog_;
+    AuditRateLimiter auditLimiter_;
     bool auditFaulty_ = false;
     std::unordered_map<std::string, PendingApproval> pendingApprovals_;
     TaskOwnerLookup taskOwnerLookup_;

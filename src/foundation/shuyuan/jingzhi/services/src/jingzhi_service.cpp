@@ -473,7 +473,15 @@ int32_t JingzhiService::Audit(const std::string& record)
     }
     const std::string stamped = "uid:" + std::to_string(callerUid) + " pid:" +
         std::to_string(callerPid) + " " + record;
-    if (!securityBridge_.Audit(stamped)) {
+    bool throttled = false;
+    if (!securityBridge_.Audit(stamped, &throttled)) {
+        if (throttled) {
+            // 审计入口对任何 uid 开放，所以必须限流；被限流按“拒绝”返回，不按“参数错误”，
+            // 否则调用方会以为是自己参数写错而重试，反而放大洪水。
+            HiLog::Warn(LABEL, "Audit throttled: uid=%{public}d pid=%{public}d exceeds rate limit.",
+                callerUid, callerPid);
+            return SHUYUAN_ERR_PERMISSION_DENIED;
+        }
         HiLog::Error(LABEL, "Audit record rejected by security bridge.");
         return SHUYUAN_ERR_INVALID_PARAM;
     }

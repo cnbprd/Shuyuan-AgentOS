@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <ctime>
 #include <utility>
 
@@ -243,22 +244,50 @@ bool LegacyPreAuthorizeBridge::ConfigureAuditLog(const std::string& path, std::s
     std::vector<AuditRecord> loaded;
     AuditLog probe;
     const bool exists = (::access(path.c_str(), F_OK) == 0);
-    if (exists) {
-        std::string loadReason;
-        // 先 Open 再 Load：AuditLog 用成员 path_ 记位置，未 Open 的实例读不了。
-        if (!probe.Open(path, loadReason) || !probe.Load(loaded, loadReason)) {
-            auditFaulty_ = true;
-            reason = "audit log unreadable: " + loadReason;
-            return false;
+    const bool rotated = (::access((path + ".1").c_str(), F_OK) == 0);
+    if (!exists && !rotated) {
+        auditChain_.Clear();
+    } else {
+        AuditRecord boundary;
+        bool haveBoundary = false;
+        if (rotated) {
+            std::string boundaryReason;
+            if (!probe.Open(path, boundaryReason) || !probe.LoadBoundary(boundary, boundaryReason)) {
+                auditFaulty_ = true;
+                reason = "audit log unreadable: " + boundaryReason;
+                return false;
+            }
+            haveBoundary = true;
+        }
+        if (exists) {
+            std::string loadReason;
+            // 先 Open 再 Load：AuditLog 用成员 path_ 记位置，未 Open 的实例读不了。
+            if (!probe.Open(path, loadReason)) {
+                auditFaulty_ = true;
+                reason = "audit log unreadable: " + loadReason;
+                return false;
+            }
+            if (!probe.Load(loaded, loadReason)) {
+                // 轮转刚发生、当前段还是空文件，这是唯一允许的“空段”。
+                const bool emptyCurrent = (loadReason == "empty audit log");
+                if (!haveBoundary || !emptyCurrent) {
+                    auditFaulty_ = true;
+                    reason = "audit log unreadable: " + loadReason;
+                    return false;
+                }
+                loaded.clear();
+            }
         }
         std::string restoreReason;
-        if (!auditChain_.Restore(loaded, restoreReason)) {
+        const bool restored = haveBoundary
+            ? auditChain_.RestoreFromBoundary(boundary, loaded, restoreReason)
+            : auditChain_.Restore(loaded, restoreReason);
+        if (!restored) {
             auditFaulty_ = true;
-            reason = "audit log tampered: " + restoreReason;
+            reason = std::string(haveBoundary ? "audit log tampered: " : "audit log tampered: ") +
+                restoreReason;
             return false;
         }
-    } else {
-        auditChain_.Clear();
     }
 
     std::string openReason;
@@ -267,8 +296,14 @@ bool LegacyPreAuthorizeBridge::ConfigureAuditLog(const std::string& path, std::s
         reason = openReason;
         return false;
     }
-    reason = exists ? ("audit log restored, records=" + std::to_string(auditChain_.Records().size()))
-                    : "audit log created, records=0";
+    if (!exists && !rotated) {
+        reason = "audit log created, records=0";
+    } else if (rotated) {
+        reason = "audit log restored across rotation, records=" +
+            std::to_string(auditChain_.Records().size());
+    } else {
+        reason = "audit log restored, records=" + std::to_string(auditChain_.Records().size());
+    }
     return true;
 }
 
@@ -561,16 +596,32 @@ void LegacyPreAuthorizeBridge::PruneExpiredApprovalsLocked(int64_t now)
     }
 }
 
-bool LegacyPreAuthorizeBridge::Audit(const std::string& record)
+bool LegacyPreAuthorizeBridge::Audit(const std::string& record, bool* throttled)
 {
+    if (throttled != nullptr) {
+        *throttled = false;
+    }
     if (record.empty()) {
         return false;
     }
-    constexpr size_t MAX_LEGACY_AUDIT_SIZE = 512;
+    // 服务层已经把调用方身份钉成 "uid:<uid> pid:<pid> ..." 前缀。审计入口对任何 uid 开放
+    // （INV-11），所以必须在这里按主体限流：否则单个非特权进程就能把日志刷满，
+    // 既是磁盘可用性打击，也会把真正的证据挤出窗口。
+    int32_t callerUid = -1;
+    if (record.rfind("uid:", 0) == 0) {
+        callerUid = static_cast<int32_t>(std::strtol(record.c_str() + 4, nullptr, 10));
+    }
+    constexpr size_t MAX_LEGACY_AUDIT_SIZE = 1024;
     const std::string stored = record.size() > MAX_LEGACY_AUDIT_SIZE ?
         record.substr(0, MAX_LEGACY_AUDIT_SIZE) : record;
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!auditLimiter_.Allow(callerUid, static_cast<int64_t>(std::time(nullptr)))) {
+        if (throttled != nullptr) {
+            *throttled = true;
+        }
+        return false;
+    }
     AuditRecord audit;
     audit.timestamp = std::to_string(std::time(nullptr));
     audit.principal = "legacy.audit";
@@ -595,6 +646,18 @@ bool LegacyPreAuthorizeBridge::Audit(const std::string& record)
         }
     }
     return true;
+}
+
+void LegacyPreAuthorizeBridge::ConfigureAuditRateLimit(size_t limit, int64_t windowSeconds)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auditLimiter_.Configure(limit, windowSeconds);
+}
+
+void LegacyPreAuthorizeBridge::ConfigureAuditLogMaxBytes(size_t maxBytes)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    auditLog_.SetMaxBytes(maxBytes);
 }
 
 bool LegacyPreAuthorizeBridge::VerifyAudit(std::string& reason) const

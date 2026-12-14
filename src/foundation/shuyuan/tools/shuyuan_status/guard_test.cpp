@@ -174,15 +174,40 @@ std::string ReadTaskIdFromFile()
     return taskId;
 }
 
+/**
+ * 等 demo 把牺牲任务 ID 写出来。
+ *
+ * 为什么不能只读一次：init 按 cfg 顺序起进程，guard 和 demo 是并行的，demo 要跑完
+ * 整条闭环才写这个文件。早几年这一行只读一次，靠“恰好 demo 先跑完”过关；一旦
+ * demo 慢一点（比如审计多几次 fsync），guard 就回退到写死的 `T-2001` 白等 120 秒，
+ * 最后被 QEMU 超时杀掉——看起来像回归，其实是竞态。这里最多等 90 秒。
+ */
+std::string WaitTaskIdFromFile(int timeoutSec)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+    for (;;) {
+        std::string taskId = ReadTaskIdFromFile();
+        if (!taskId.empty()) {
+            return taskId;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return "";
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+}
+
 } // namespace
 
 int RunShuyuanGuardChecks(int argc, char **argv)
 {
     std::string targetTask = argc > 1 ? argv[1] : "";
     if (targetTask.empty()) {
-        targetTask = ReadTaskIdFromFile();
+        targetTask = WaitTaskIdFromFile(90);
     }
     if (targetTask.empty()) {
+        // 只有等满 90 秒还没写出来，才回退到旧写死 ID；那时基本可以确定 demo 这一轮失败了。
+        std::printf("[shuyuan-guard] demo task id never appeared, falling back to T-2001\n");
         targetTask = "T-2001";
     }
     const int32_t selfUid = static_cast<int32_t>(getuid());
@@ -261,6 +286,29 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     const int32_t plainAudit = jingzhi->Audit("guard audit probe");
     std::printf("[shuyuan-guard] plain_audit_ret=%d\n", plainAudit);
     Check("audit_write_allowed", plainAudit == SHUYUAN_OK, 58);
+
+    // 2c-1. 审计入口对任何 uid 开放（INV-11），所以必须限流：否则一个非特权进程
+    // 就能把 /data 写满，让审计失败 → 全系统授权 DENY，顺手把真正的证据挤出窗口。
+    // 期望：前 60 条（含上面那条 plain）被接受，之后返回 -4。
+    int32_t floodAllowed = 0;
+    int32_t floodFirstDeniedAt = -1;
+    int32_t floodUnexpected = 0;
+    for (int32_t i = 0; i < 80; ++i) {
+        const int32_t floodRet = jingzhi->Audit("guard flood probe " + std::to_string(i));
+        if (floodRet == SHUYUAN_OK) {
+            ++floodAllowed;
+        } else if (floodRet == SHUYUAN_ERR_PERMISSION_DENIED) {
+            floodFirstDeniedAt = i;
+            break;
+        } else {
+            floodUnexpected = floodRet;
+            break;
+        }
+    }
+    std::printf("[shuyuan-guard] flood_allowed=%d first_denied_at=%d unexpected=%d\n",
+        floodAllowed, floodFirstDeniedAt, floodUnexpected);
+    Check("audit_flood_throttled",
+        floodUnexpected == 0 && floodFirstDeniedAt >= 0 && floodAllowed >= 50, 60);
 
     std::string guardTail;
     const int32_t guardTailRet = jingzhi->GetAuditTail(4, guardTail);

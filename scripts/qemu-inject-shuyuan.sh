@@ -31,6 +31,9 @@ ARTIFACTS=(
     "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_status|/system/bin/shuyuan_status|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong|/system/bin/shuyuan_baigong|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client|/system/bin/shuyuan_closure_typed_client|0100755"
+    # 旧闭环客户端：设备内由 shuyuan_closure_delay.sh 以 exec /system/bin/shuyuan_closure_client 起。
+    # 之前漏了这一项，镜像里跑的一直是基版 2026-12-10 的旧二进制，源码改了也看不到效果。
+    "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_client|/system/bin/shuyuan_closure_client|0100755"
 )
 
 cp "${BASE_IMG}" "${OUT_IMG}"

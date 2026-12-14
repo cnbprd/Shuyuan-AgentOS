@@ -20,8 +20,10 @@
 #include "message_parcel.h"
 #include "message_option.h"
 
+#include <chrono>
 #include <cstdio>
 #include <string>
+#include <thread>
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -176,7 +178,20 @@ int32_t Attach(const sptr<IRemoteObject>& remote, const std::string& taskId)
 
 int main()
 {
-    auto lingtai = GetRemote(LINGTAI_SA_ID);
+    // SA 发现是启动竞态：init 并行拉起各进程，samgr 里还没注册好时 GetRemote 会返回 null。
+    // 这里最多等 60 秒再判失败，否则会出现“源码没改、偶尔 exit 12”的假回归。
+    auto waitRemote = [](int32_t saId) {
+        for (int i = 0; i < 120; ++i) {
+            auto remote = GetRemote(saId);
+            if (remote != nullptr) {
+                return remote;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+        return sptr<IRemoteObject>(nullptr);
+    };
+
+    auto lingtai = waitRemote(LINGTAI_SA_ID);
     if (lingtai == nullptr) {
         std::printf("[closure-test] lingtai SA null\n");
         return 10;
@@ -190,7 +205,7 @@ int main()
     }
     std::printf("[closure-test] task created: %s\n", taskId.c_str());
 
-    auto lingzhong = GetRemote(LINGZHONG_SA_ID);
+    auto lingzhong = waitRemote(LINGZHONG_SA_ID);
     if (lingzhong == nullptr) {
         std::printf("[closure-test] lingzhong SA null\n");
         return 12;

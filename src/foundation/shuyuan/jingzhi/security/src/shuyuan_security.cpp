@@ -5,6 +5,7 @@
 #include "shuyuan_security.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -568,7 +569,45 @@ bool AuditChain::Append(AuditRecord record, std::string& outHash)
 
 bool AuditChain::Verify(std::string& reason) const
 {
-    return VerifyRecords(records_, reason);
+    size_t start = 0;
+    std::string expectedPrev = "GENESIS";
+    uint64_t expectedSeq = 0;
+    if (hasBoundary_) {
+        if (records_.empty()) {
+            reason = "boundary record missing";
+            return false;
+        }
+        const AuditRecord& boundary = records_.front();
+        // 边界记录只能验自身一致性：它的 prevHash 指向前一段末条，而前一段已被覆盖。
+        if (boundary.hash != Sha256Hex(CanonicalAuditRecord(boundary))) {
+            reason = "boundary record hash mismatch";
+            return false;
+        }
+        start = 1;
+        expectedPrev = boundary.hash;
+        expectedSeq = boundary.seq + 1;
+    }
+    for (size_t i = start; i < records_.size(); ++i) {
+        const AuditRecord& record = records_[i];
+        if (record.seq != expectedSeq) {
+            reason = "record " + std::to_string(i) + ": unexpected seq " +
+                std::to_string(record.seq) + " (want " + std::to_string(expectedSeq) + ")";
+            return false;
+        }
+        if (record.prevHash != expectedPrev) {
+            reason = "record " + std::to_string(i) + ": prev hash mismatch";
+            return false;
+        }
+        const std::string expectedHash = Sha256Hex(CanonicalAuditRecord(record));
+        if (record.hash != expectedHash) {
+            reason = "record " + std::to_string(i) + ": hash mismatch";
+            return false;
+        }
+        expectedPrev = record.hash;
+        ++expectedSeq;
+    }
+    reason = "audit chain ok";
+    return true;
 }
 
 bool AuditChain::VerifyRecords(const std::vector<AuditRecord>& records, std::string& reason)
@@ -599,6 +638,7 @@ bool AuditChain::VerifyRecords(const std::vector<AuditRecord>& records, std::str
 void AuditChain::Clear()
 {
     records_.clear();
+    hasBoundary_ = false;
 }
 
 bool AuditChain::Restore(const std::vector<AuditRecord>& records, std::string& reason)
@@ -611,7 +651,130 @@ bool AuditChain::Restore(const std::vector<AuditRecord>& records, std::string& r
         return false;
     }
     records_ = records;
+    hasBoundary_ = false;
     reason = "audit chain restored";
+    return true;
+}
+
+bool AuditChain::RestoreFromBoundary(const AuditRecord& boundary,
+    const std::vector<AuditRecord>& tail, std::string& reason)
+{
+    if (boundary.hash != Sha256Hex(CanonicalAuditRecord(boundary))) {
+        reason = "boundary record hash mismatch";
+        return false;
+    }
+    if (!tail.empty()) {
+        // 跨轮转的衔接是这里唯一能证明“当前段接着前一段”的地方：seq 必须 +1，
+        // prevHash 必须等于前一段末条的 hash。缺一条就说明有人换过段。
+        if (tail.front().seq != boundary.seq + 1) {
+            reason = "rotated segment seq mismatch (boundary " + std::to_string(boundary.seq) +
+                ", first " + std::to_string(tail.front().seq) + ")";
+            return false;
+        }
+        if (tail.front().prevHash != boundary.hash) {
+            reason = "rotated segment prev hash mismatch";
+            return false;
+        }
+        std::vector<AuditRecord> rest(tail.begin() + 1, tail.end());
+        std::string restReason;
+        // 余下记录的起点是 tail 的第二条，不是边界之后的第一条（那条已经单独验过衔接）。
+        if (!VerifySegment(rest, tail.front().hash, tail.front().seq + 1, restReason)) {
+            reason = restReason;
+            return false;
+        }
+    }
+    records_.clear();
+    records_.push_back(boundary);
+    for (const auto& item : tail) {
+        records_.push_back(item);
+    }
+    hasBoundary_ = true;
+    reason = "audit chain restored across rotation, records=" + std::to_string(records_.size());
+    return true;
+}
+
+bool AuditChain::VerifySegment(const std::vector<AuditRecord>& records,
+    const std::string& expectedPrevHash, uint64_t expectedSeq, std::string& reason)
+{
+    std::string expectedPrev = expectedPrevHash;
+    uint64_t seq = expectedSeq;
+    for (size_t i = 0; i < records.size(); ++i) {
+        const AuditRecord& record = records[i];
+        if (record.seq != seq) {
+            reason = "record " + std::to_string(i) + ": unexpected seq " +
+                std::to_string(record.seq) + " (want " + std::to_string(seq) + ")";
+            return false;
+        }
+        if (record.prevHash != expectedPrev) {
+            reason = "record " + std::to_string(i) + ": prev hash mismatch";
+            return false;
+        }
+        const std::string expectedHash = Sha256Hex(CanonicalAuditRecord(record));
+        if (record.hash != expectedHash) {
+            reason = "record " + std::to_string(i) + ": hash mismatch";
+            return false;
+        }
+        expectedPrev = record.hash;
+        ++seq;
+    }
+    reason = "audit segment ok";
+    return true;
+}
+
+void AuditRateLimiter::Configure(size_t limit, int64_t windowSeconds)
+{
+    limit_ = (limit == 0) ? 1 : limit;
+    windowSeconds_ = (windowSeconds <= 0) ? 1 : windowSeconds;
+    Reset();
+}
+
+void AuditRateLimiter::Reset()
+{
+    for (auto& bucket : buckets_) {
+        bucket = Bucket{};
+    }
+}
+
+bool AuditRateLimiter::Allow(int32_t uid, int64_t nowSeconds)
+{
+    // 受信面（root / system）不限流：正常批量操作不该被审计自身挡住。
+    // 这里不引 shuyuan_common.h 的 IsPrivilegedUid，安全核心只依赖自己的头，
+    // 免得 host 测试被 innerkits 的头文件拖进来。
+    if (uid == 0 || uid == 1000) {
+        return true;
+    }
+    Bucket* slot = nullptr;
+    for (auto& bucket : buckets_) {
+        if (bucket.uid == uid) {
+            slot = &bucket;
+            break;
+        }
+    }
+    if (slot == nullptr) {
+        // 桶满时复用窗口最旧的一个：宁可让新 uid 从零计数，也不让表无限增长。
+        Bucket* oldest = &buckets_[0];
+        for (auto& bucket : buckets_) {
+            if (bucket.uid < 0) {
+                oldest = &bucket;
+                break;
+            }
+            if (bucket.windowStart < oldest->windowStart) {
+                oldest = &bucket;
+            }
+        }
+        oldest->uid = uid;
+        oldest->windowStart = nowSeconds;
+        oldest->count = 0;
+        slot = oldest;
+    }
+    if (nowSeconds - slot->windowStart >= windowSeconds_) {
+        slot->windowStart = nowSeconds;
+        slot->count = 0;
+    }
+    if (slot->count >= limit_) {
+        return false;
+    }
+    ++slot->count;
     return true;
 }
 
@@ -773,6 +936,8 @@ bool AuditLog::Open(const std::string& path, std::string& reason)
         reason = std::string("open audit log failed: ") + std::strerror(errno);
         return false;
     }
+    struct stat st {};
+    bytes_ = (::fstat(fd, &st) == 0 && st.st_size > 0) ? static_cast<size_t>(st.st_size) : 0;
     fd_ = fd;
     path_ = path;
     reason = "audit log open";
@@ -787,6 +952,34 @@ void AuditLog::Close()
     }
 }
 
+bool AuditLog::Rotate(std::string& reason)
+{
+    if (path_.empty()) {
+        reason = "audit log path unknown";
+        return false;
+    }
+    const std::string rotated = path_ + ".1";
+    Close();
+    // 只保留一段历史：先删旧段再 rename，避免 `.1` 变成 `.1.1` 无限繁殖。
+    ::unlink(rotated.c_str());
+    if (::rename(path_.c_str(), rotated.c_str()) != 0) {
+        reason = std::string("rotate audit log failed: ") + std::strerror(errno);
+        // 轮转失败时尽量把新段重新打开，别让整个审计停摆。
+        std::string reopenReason;
+        Open(path_, reopenReason);
+        return false;
+    }
+    const int fd = ::open(path_.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        reason = std::string("reopen audit log after rotate failed: ") + std::strerror(errno);
+        return false;
+    }
+    fd_ = fd;
+    bytes_ = 0;
+    reason = "audit log rotated";
+    return true;
+}
+
 bool AuditLog::Append(const AuditRecord& record, std::string& reason)
 {
     if (fd_ < 0) {
@@ -794,6 +987,13 @@ bool AuditLog::Append(const AuditRecord& record, std::string& reason)
         return false;
     }
     const std::string line = SerializeAuditRecord(record) + "\n";
+    // 单条就超过上限（正常不会发生，记录本身有上限）时不轮转，否则会无限循环。
+    if (maxBytes_ > 0 && bytes_ > 0 && line.size() <= maxBytes_ &&
+        bytes_ + line.size() > maxBytes_) {
+        if (!Rotate(reason)) {
+            return false;
+        }
+    }
     size_t written = 0;
     while (written < line.size()) {
         const ssize_t n = ::write(fd_, line.data() + written, line.size() - written);
@@ -803,12 +1003,62 @@ bool AuditLog::Append(const AuditRecord& record, std::string& reason)
         }
         written += static_cast<size_t>(n);
     }
+    bytes_ += line.size();
     // 每条都落盘：审计不可信时宁可慢，也不能让“发生过的事”停在页缓存里。
     if (::fdatasync(fd_) != 0) {
         reason = std::string("sync audit log failed: ") + std::strerror(errno);
         return false;
     }
     reason = "audit log appended";
+    return true;
+}
+
+bool AuditLog::HasRotatedSegment() const
+{
+    return !path_.empty() && ::access((path_ + ".1").c_str(), F_OK) == 0;
+}
+
+bool AuditLog::LoadBoundary(AuditRecord& record, std::string& reason) const
+{
+    if (path_.empty()) {
+        reason = "audit log path unknown";
+        return false;
+    }
+    const std::string rotated = path_ + ".1";
+    const int fd = ::open(rotated.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        reason = std::string("open rotated segment failed: ") + std::strerror(errno);
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
+        ::close(fd);
+        reason = "rotated segment empty or unreadable";
+        return false;
+    }
+    // 一条记录约 1.5 KB（resource 上限 512 B，十六进制翻倍），64 KiB 足够覆盖最后一条，
+    // 不必把整段读进内存。
+    const size_t window = 64u * 1024u;
+    const size_t size = static_cast<size_t>(st.st_size);
+    const size_t begin = size > window ? size - window : 0;
+    std::string tail(size - begin, '\0');
+    if (::pread(fd, tail.data(), tail.size(), static_cast<off_t>(begin)) !=
+        static_cast<ssize_t>(tail.size())) {
+        ::close(fd);
+        reason = "read rotated segment failed";
+        return false;
+    }
+    ::close(fd);
+    while (!tail.empty() && (tail.back() == '\n' || tail.back() == '\r')) {
+        tail.pop_back();
+    }
+    const size_t lastBreak = tail.rfind('\n');
+    const std::string lastLine = (lastBreak == std::string::npos) ? tail : tail.substr(lastBreak + 1);
+    if (!ParseAuditRecord(lastLine, record)) {
+        reason = "rotated segment boundary parse failed";
+        return false;
+    }
+    reason = "rotated boundary loaded";
     return true;
 }
 

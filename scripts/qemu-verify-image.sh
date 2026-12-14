@@ -60,10 +60,11 @@ check /system/lib64/libjingzhi_interfaces.z.so  "${BUILD_DIR}/shuyuan/jingzhi/li
 check /system/bin/shuyuan_status                "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_status"
 check /system/bin/shuyuan_baigong               "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong"
 check /system/bin/shuyuan_closure_typed_client  "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client"
+check /system/bin/shuyuan_closure_client        "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_client"
 
 if [[ "${fail}" -ne 0 ]]; then
     echo "image verification FAILED" >&2
     exit 1
 fi
 
-echo "image verification OK (9/9 match)"
+echo "image verification OK (10/10 match)"

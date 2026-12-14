@@ -162,15 +162,28 @@ public:
     bool Append(AuditRecord record, std::string& outHash);
     bool Verify(std::string& reason) const;
     static bool VerifyRecords(const std::vector<AuditRecord>& records, std::string& reason);
+    /** 校一段记录：从 expectedPrevHash / expectedSeq 开始逐条验 seq、prevHash、自身哈希。 */
+    static bool VerifySegment(const std::vector<AuditRecord>& records,
+        const std::string& expectedPrevHash, uint64_t expectedSeq, std::string& reason);
 
     /** 从落盘记录恢复：先整体校验，校验通过才替换内存链；失败时不改动现有链。 */
     bool Restore(const std::vector<AuditRecord>& records, std::string& reason);
 
+    /**
+     * 从“轮转边界”恢复。日志按段轮转后，当前段的第一条 `prevHash` 指向前一段的末条，
+     * 而前一段已经不完整了；所以边界记录只能校验它**自身**的哈希（内部一致性），
+     * 不能要求它可追溯到 GENESIS。边界之后的记录仍按 seq 连续 + prevHash 衔接逐条校验。
+     */
+    bool RestoreFromBoundary(const AuditRecord& boundary,
+        const std::vector<AuditRecord>& tail, std::string& reason);
+
+    bool HasBoundary() const { return hasBoundary_; }
     const std::vector<AuditRecord>& Records() const { return records_; }
     void Clear();
 
 private:
     std::vector<AuditRecord> records_;
+    bool hasBoundary_ = false;
 };
 
 /**
@@ -183,16 +196,57 @@ class AuditLog {
 public:
     ~AuditLog();
 
+    /** 单段上限：超过就轮转到 `<path>.1`（覆盖更早的段）。磁盘占用上界 = 2 × maxBytes。 */
+    static constexpr size_t kDefaultMaxBytes = 4u * 1024u * 1024u;
+
     bool Open(const std::string& path, std::string& reason);
     bool Append(const AuditRecord& record, std::string& reason);
     bool Load(std::vector<AuditRecord>& records, std::string& reason) const;
+    /** 读轮转段（`<path>.1`）的最后一条记录，作为当前段的边界锚；没有轮转段返回 false。 */
+    bool LoadBoundary(AuditRecord& record, std::string& reason) const;
+    bool HasRotatedSegment() const;
+    std::string RotatedPath() const { return path_.empty() ? std::string() : (path_ + ".1"); }
     void Close();
     bool IsOpen() const { return fd_ >= 0; }
     const std::string& Path() const { return path_; }
+    size_t MaxBytes() const { return maxBytes_; }
+    /** 只给测试用：调小上限以便在少量记录内触发轮转。0 表示不轮转。 */
+    void SetMaxBytes(size_t maxBytes) { maxBytes_ = maxBytes; }
 
 private:
+    bool Rotate(std::string& reason);
+
     int fd_ = -1;
     std::string path_;
+    size_t maxBytes_ = kDefaultMaxBytes;
+    size_t bytes_ = 0;   // 当前段已写字节数，Open/轮转时按实际文件大小重置
+};
+
+/**
+ * 审计写入限流：按主体分桶的滑动窗口。
+ *
+ * 为什么要在“审计”这种只该追加的地方限流：`Audit` 对任何 uid 开放（INV-11），
+ * 单个非特权进程就可以把日志刷满——既是磁盘可用性打击，也会把真正的证据挤出窗口。
+ * 限流不改变“谁能写”，只限制“多快能写”。
+ */
+class AuditRateLimiter {
+public:
+    void Configure(size_t limit, int64_t windowSeconds);
+    /** uid 0 / 1000 视为受信面，不限流。 */
+    bool Allow(int32_t uid, int64_t nowSeconds);
+    void Reset();
+
+private:
+    struct Bucket {
+        int32_t uid = -1;
+        int64_t windowStart = 0;
+        size_t count = 0;
+    };
+    static constexpr size_t kBucketCount = 8;
+
+    size_t limit_ = 60;
+    int64_t windowSeconds_ = 60;
+    Bucket buckets_[kBucketCount];
 };
 
 /** 一条记录 -> 单行文本（字段十六进制，避免分隔符与换行注入）。 */
