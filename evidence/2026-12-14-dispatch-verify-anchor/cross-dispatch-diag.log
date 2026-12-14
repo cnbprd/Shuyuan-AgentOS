@@ -1,0 +1,8 @@
+[cross-owner] script start uid=1000
+[cross-owner] waking uid=1000 tasks=T-1797241644901781-183-4
+T-1797241645803663-183-7
+T-1797241647326337-183-11
+T-1797241647330740-183-12
+[cross-owner] no_token_probe_rc=0
+[cross-owner] request_rc=0
+[cross-owner] consume_rc=0

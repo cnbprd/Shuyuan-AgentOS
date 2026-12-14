@@ -1,0 +1,42 @@
+[shuyuan-cross-owner] uid=1000 mode=request-approvals
+[shuyuan-v2] request action=dispatch:T-1797241644901781-183-4 ret=0 verdict=2 id=apr_8dc76e81b2c5c887
+[shuyuan-v2] request action=finish:T-1797241644901781-183-4 ret=0 verdict=2 id=apr_72efbbc5d8fccb67
+[shuyuan-v2] request action=attach:T-1797241647326337-183-11 ret=0 verdict=2 id=apr_45be2970fb35aba4
+[shuyuan-v2] request action=deadline:T-1797241644901781-183-4 ret=0 verdict=2 id=apr_01954224baa1b0b1
+[shuyuan-v2] request action=transition:T-1797241647326337-183-11 ret=0 verdict=2 id=apr_7175f424ade79e30
+[shuyuan-v2] request action=deadline:T-1797241647330740-183-12 ret=0 verdict=2 id=apr_2892cdc1a0cec668
+[shuyuan-v2] T1=T-1797241644901781-183-4 T2=T-1797241645803663-183-7 T3=T-1797241647326337-183-11 T4=T-1797241647330740-183-12 ids=apr_8dc76e81b2c5c887,apr_72efbbc5d8fccb67,apr_45be2970fb35aba4,apr_01954224baa1b0b1,apr_7175f424ade79e30,apr_2892cdc1a0cec668
+[shuyuan-cross-owner] uid=1000 mode=consume-approvals
+[shuyuan-v2] cr010 attach no-token ret=-4
+[shuyuan-cross-owner] cr010_attach_no_token_denied=ok
+[shuyuan-v2] cr010 attach-token on T2 deadline ret=-4
+[shuyuan-cross-owner] cr010_action_mismatch_denied=ok
+[shuyuan-v2] cr010 approved attach T3=T-1797241647326337-183-11 ret=0
+[shuyuan-cross-owner] cr010_attach_ok=ok
+[shuyuan-v2] cr010 replay attach ret=-4
+[shuyuan-cross-owner] cr010_attach_replay_denied=ok
+[shuyuan-v2] cr010 approved deadline T1 ret=0
+[shuyuan-cross-owner] cr010_deadline_ok=ok
+[shuyuan-v2] cr010 replay deadline ret=-4
+[shuyuan-cross-owner] cr010_deadline_replay_denied=ok
+[shuyuan-v2] cr010 transition no-token ret=-4
+[shuyuan-cross-owner] cr010_transition_no_token_denied=ok
+[shuyuan-v2] cr010 transition-token on T1 ret=-4
+[shuyuan-cross-owner] cr010_transition_mismatch_denied=ok
+[shuyuan-v2] cr010 approved transition T3=T-1797241647326337-183-11 ret=0 state=PLANNING
+[shuyuan-cross-owner] cr010_transition_ok=ok
+[shuyuan-v2] cr010 replay transition ret=-4
+[shuyuan-cross-owner] cr010_transition_replay_denied=ok
+[shuyuan-v2] mismatch dispatch T2=T-1797241645803663-183-7 ret=-4
+[shuyuan-cross-owner] v2_digest_mismatch_denied=ok
+[shuyuan-v2] approved dispatch T1=T-1797241644901781-183-4 ret=0 collab=C-3007
+[shuyuan-cross-owner] v2_dispatch_ok=ok
+[shuyuan-v2] replay dispatch ret=-4
+[shuyuan-cross-owner] v2_dispatch_replay_denied=ok
+[shuyuan-v2] approved finish T1=T-1797241644901781-183-4 ret=0 state=done
+[shuyuan-cross-owner] v2_finish_ok=ok
+[shuyuan-v2] replay finish ret=-4
+[shuyuan-cross-owner] v2_finish_replay_denied=ok
+[shuyuan-v2] result=PASS
+[shuyuan-cross-owner] uid=1000 mode=ttl-expiry-probe
+[shuyuan-ttl] target=T-1797241647330740-183-12 sleeping 320s before consuming

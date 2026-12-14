@@ -1,0 +1,24 @@
+[shuyuan-cross-owner] uid=1000 mode=structured-approver-consume
+[shuyuan-structured] system consume task=T-1797241642249107-183-1 ret=0 verdict=0 reason=approval consumed, approver uid=0
+[shuyuan-cross-owner] structured_cross_uid_approval_allow=ok
+[shuyuan-dispatch] reserve probe task=T-1797241642249107-183-1 ret=0
+[shuyuan-cross-owner] dispatch_reserve_ok=ok
+[shuyuan-dispatch] double reserve task=T-1797241642249107-183-1 ret=-7
+[shuyuan-cross-owner] dispatch_double_reserve_denied=ok
+[shuyuan-dispatch] wrong abort task=T-1797241642249107-183-1 ret=-7
+[shuyuan-cross-owner] dispatch_wrong_abort_denied=ok
+[shuyuan-dispatch] abort probe task=T-1797241642249107-183-1 ret=0
+[shuyuan-cross-owner] dispatch_abort_ok=ok
+[shuyuan-structured] approved dispatch task=T-1797241642249107-183-1 ret=0 collab=C-3004
+[shuyuan-cross-owner] structured_post_approval_dispatch_ok=ok
+[shuyuan-dispatch] verify dispatch task=T-1797241642249107-183-1 collab=C-3004 ret=0
+[shuyuan-cross-owner] dispatch_verify_ok=ok
+[shuyuan-dispatch] verify wrong collab task=T-1797241642249107-183-1 ret=-7
+[shuyuan-cross-owner] dispatch_verify_wrong_denied=ok
+[shuyuan-cross-owner] structured_cross_uid_read_ok=ok
+[shuyuan-structured] read bytes=34 digest=sha256:26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7
+[shuyuan-structured] redispatch task=T-1797241642249107-183-1 ret=-7 collab=
+[shuyuan-cross-owner] structured_redispatch_denied=ok
+[shuyuan-structured] replay ret=0 verdict=1 reason=unknown approval id
+[shuyuan-cross-owner] structured_cross_uid_replay_denied=ok
+[shuyuan-structured] result=PASS

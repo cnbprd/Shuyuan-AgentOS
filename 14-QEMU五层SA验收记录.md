@@ -461,3 +461,17 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 同轮回归：任务 `T-1797236774193692-182-1`、凭证 `apr_df49e21926817a9e`；读取 34 B、SHA-256 `26a0da88...`；`v2-probe` CR-010 十项 + V2 全部 `ok`；百工 `T-1797237127901443-182-4` / `C-3002` / `failed=0` / `result=PASS`；`shuyuan_baigong`、`owner-root`、`owner-system`、`approver`、`typed`、`guard`、`demo` 均 `exit 0`；无 `Kernel panic`。旧版 `shuyuan_closure_test`（uid 1100）`exit 10`，与上一轮基线一致，未计入通过项。
 - 证据 [`evidence/2026-12-14-lingtai-dispatch-reservation/`](evidence/2026-12-14-lingtai-dispatch-reservation/)（`qemu-dispatch-atomic.log`、三段式日志、`cross-owner-probe.log`、`v2-probe.log`、`baigong-result.log`、`guard.log`、`SHA256SUMS`）。
 - 边界：审批消费与派发预占仍是两次跨 SA 调用，无两阶段提交；预占失败只作废凭证、不误放行，但无事务回滚。`AbortDispatch` 仅被探针覆盖。任务表与预占状态在内存，重启清空。未申请审批的 `pending` 任务仍可派发。仍是 QEMU x86_64。
+
+## 24. 派发锚定：执行前校验派发归属（2026-12-14）
+
+- 起因：第 23 节关的是“派发资格怎么判”，没管“派发是否必须存在”。核对 `shuyuan_baigong` 发现 `PrepareTask` 把 `DispatchPlan` 返回的 `collabId` 丢掉了，执行路径只调知止——**和鸣派发对执行没有任何约束力**，拿到有效凭证即可跳过派发直接读。
+- 产品/架构：`system_dispatch_verify15.img` 由 `system_dispatch_atomic14.img` 复制，用 `scripts/qemu-inject-shuyuan.sh` 注入 7 个产物（写后 `dump` 回读 `cmp`）：`liblingtai_service.z.so` 59,152 B `f92c9b95...`、`liblingtai_interfaces.z.so` 28,296 B `c24dcc36...`、`libheming_service.z.so` 58,520 B `5294329c...`、`libheming_interfaces.z.so` 21,544 B `2be02360...`、`shuyuan_status` 97,656 B `8181869d...`、`shuyuan_baigong` 56,224 B `bb63ad3f...`、`shuyuan_closure_typed_client` 30,224 B `249853de...`。userdata `userdata_dispatch_verify21.img`（运行前 `77d487dd...`、运行后 `4557b611...`）由 `scripts/qemu-clean-userdata.sh` 从 `userdata_CR15_clean0.img` 生成。
+- 接口：`ILingtaiService` 尾部追加 `VERIFY_DISPATCH=11`，判定为“`dispatchCollab` 与入参一致且任务未进终态”；不存在 `-2`、`collabId` 空 `-3`、非特权 `-4`、不匹配或已收口 `-7`、匹配 `0`。
+- 实现陷阱：第一版按 `status == "dispatched"` 判，会在“先派发、后消费审批”的百工路径上把合法执行拒掉——知止消费后会把状态改写成 `approved`。改为看独立字段 `dispatchCollab` + 终态判断，**在构建前改掉，没有靠设备撞出来**。
+- 执行顺序：百工收敛到 `ExecuteRead`，固定为 `VerifyDispatch` → 知止授权 → 读取；错 `collabId` 在第一道闸返回（stage=1），不会消耗刚批准的凭证。
+- 设备断言（全部 `ok`）：`baigong_undispatched_execute_denied`（只立案+挂接不派发，`-7` stage=1，任务 `T-1797241646102687-183-8`）、`baigong_wrong_collab_denied`（`-7` stage=1）、`baigong_execute_allow`（随后仍读到 34 B、`26a0da88...`）、`dispatch_verify_ok`（`0`，`T-1797241642249107-183-1` / `C-3004`）、`dispatch_verify_wrong_denied`（`-7`）。
+- 同轮回归：百工 17 项全 `ok`、`failed=0`、`result=PASS`；`structured-consume` / `cross-owner-probe` / `v2-probe` 全 `ok`；`baigong`、`owner-root`、`owner-system`、`approver`、`typed`、`guard`、`demo`、`closure_test` 均 `exit 0`；无 `Kernel panic`。
+- 镜像完整性：另跑本地脚本把镜像内 7 个产物 `dump` 到临时目录与构建目录逐字节比对，7/7 `match`——不依赖注入脚本自己的打印。
+- 本轮未覆盖：QEMU 以 `timeout 285s` 截断，停在 `ttl-expiry-probe` 的 320 秒 `sleep` 上，**TTL 过期没有在本轮重跑**，沿用 `c05d9ca` 的 clean10 证据。
+- 证据 [`evidence/2026-12-14-dispatch-verify-anchor/`](evidence/2026-12-14-dispatch-verify-anchor/)（`qemu-dispatch-verify.log`、三段式日志、`cross-owner-probe.log`、`v2-probe.log`、`baigong-result.log`、`SHA256SUMS`）。
+- 边界：`VerifyDispatch` 只回答派发归属，不放行也不消费凭证；`collabId` 是 `C-30xx` 顺序值、可猜，动作门槛仍靠知止的 action+resource+digest 绑定；派发关系在内存；只覆盖百工这一个执行入口，新增执行器必须同样接入；`subject` 仍是自报值（CR-014）。仍是 QEMU x86_64。
