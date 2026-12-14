@@ -475,3 +475,16 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 本轮未覆盖：QEMU 以 `timeout 285s` 截断，停在 `ttl-expiry-probe` 的 320 秒 `sleep` 上，**TTL 过期没有在本轮重跑**，沿用 `c05d9ca` 的 clean10 证据。
 - 证据 [`evidence/2026-12-14-dispatch-verify-anchor/`](evidence/2026-12-14-dispatch-verify-anchor/)（`qemu-dispatch-verify.log`、三段式日志、`cross-owner-probe.log`、`v2-probe.log`、`baigong-result.log`、`SHA256SUMS`）。
 - 边界：`VerifyDispatch` 只回答派发归属，不放行也不消费凭证；`collabId` 是 `C-30xx` 顺序值、可猜，动作门槛仍靠知止的 action+resource+digest 绑定；派发关系在内存；只覆盖百工这一个执行入口，新增执行器必须同样接入；`subject` 仍是自报值（CR-014）。仍是 QEMU x86_64。
+
+## 25. 审计入口身份盖章 + 旧客户端 ABI 回归（2026-12-14）
+
+- 起因：核 CR-014 时读源码，发现上一版的结论是错的——`AuthorizeToolCall` 对非特权调用方直接 `VERDICT_DENY`（`reason="untrusted caller uid=..."`），**非特权根本走不到 `subject` 使用点**；真正没有门的是 `Audit(const std::string&)`，它只做空串检查，任何 uid 都能往哈希链追加任意文本，且不留调用方身份。
+- 产品改动：`JingzhiService::Audit` 拒绝 `uid:` 自报前缀（`-4`），再由服务端按 `IPCSkeleton::GetCallingUid/Pid` 盖章成 `uid:<uid> pid:<pid> <原文>`；`IJingzhiService` 尾部追加 `GET_AUDIT_TAIL = 8` / `GetAuditTail(limit, lines)`，只接受 root，`limit<=0` → `-3`，上限 64 条，返回 `<hash 前 16 位> <decision> <resource>` 按行拼接。
+- 注入脚本同步修正：`scripts/qemu-inject-shuyuan.sh` 与 `scripts/qemu-verify-image.sh` 原先都不含 `jingzhi` 两个产物——**知止的改动根本没进镜像**，只是靠上一版镜像里恰好是同期构建。本轮补进两份脚本，产物数 7 → 9。
+- 镜像：`system_audit_stamp17.img` 104,857,600 B `8ede3770...`（由 `system_dispatch_verify15.img` + 9 个产物注入，`qemu-verify-image.sh` 9/9 `match`）；`userdata_audit17.img` 运行前 `1e13a062...`。ABI 轮用 `system_abi_regress16.img` 104,857,600 B `f3d351b7...`（同上，仅把 `/system/bin/shuyuan_status` 换回 `system_dispatch_atomic14.img` 里的旧二进制 97,216 B `e7e847b1...`，写后 `dump` + `cmp` 校验一致）；`userdata_abi16.img` 运行前 `86d4532e...`。
+- 全量轮断言：`baigong_audit=ok`、`baigong_audit_stamped=ok ret=0 lines=8`；`audit_tail` 末行原文 `598b91b5412d2a9b recorded uid:0 pid:135 baigong probe task=T-1797243114383767-181-3 result=PASS`；百工其余 17 项全 `ok`、`failed=0`、`result=PASS`；`structured-consume` / `cross-owner-probe` / `v2-probe` 全 `ok`；`baigong`、`owner-root`、`owner-system`、`approver`、`typed`、`guard`、`demo`、`closure_test`、`wg3d-smoke` 均 `exit 0`；无 `segfault`、无 `Kernel panic`。
+- guard 侧：失败项按编号返回退出码，57 = `audit_forged_uid_denied`、58 = `audit_write_allowed`、59 = `audit_tail_non_root_denied`；`shuyuan_guard_test exit 0` 即三项全过（stdout 不进内核日志，故以退出码为准）。
+- ABI 轮（旧 10 槽客户端 + 新 11 槽库）：`structured` / `cross-owner` / `v2` 三份探针 `result=PASS`，`shuyuan_baigong`、`shuyuan_closure_typed_test`、`shuyuan_guard_test` 等七个进程 `exit 0`，无 `segfault`。这一轮补上了上一版明确标注“只按只追加规则推断、没做旧客户端回归”的空缺。
+- 构建侧备注（非本仓改动）：本次 `gn gen` 在 `out/qemu-x86_64-linux/toolchain.ninja` 里生成了一条自指 stamp 边（`build obj/base/security/access_token/.../permission_definition_check.stamp: stamp <自身>`），ninja 报 `multiple rules generate`。确认全图仅此一条、语义为空依赖后删掉该行再构建；源码与 BUILD.gn 未改。
+- 证据 [`evidence/2026-12-14-audit-identity/`](evidence/2026-12-14-audit-identity/)（`qemu-audit-stamp.log`、`qemu-abi-regress.log`、`baigong-result.log`、`abi-*.log`、`SHA256SUMS`）。
+- 边界：盖章解决“归属”不解决“内容真实”，调用方仍可写任意文本；审计链仍是内存实现，无 WORM/外部锚定；`GetAuditTail` 只对 root 开放，UI 侧取证入口未做；`subject` 仍自报（CR-014 已收窄，仅受信面内）。仍是 QEMU x86_64。

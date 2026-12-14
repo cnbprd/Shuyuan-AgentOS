@@ -456,7 +456,18 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 > **2026-12-14 执行端不校验派发归属（CR-013，已修复）**：这是把 A 的“五段闭环”当全称命题时最容易被放过的一处。`shuyuan_baigong` 的 `PrepareTask` 调完 `DispatchPlan` 就把 `collabId` 丢掉了，`RunProbe` 后续所有读取只问知止；换句话说，**和鸣派发这一段对执行没有任何约束力**——只要能拿到 `AuthorizeToolCall` 的 `ALLOW`，就可以跳过派发直接执行。CR-012 与 PENDING 锁封的是“派发要不要审批”，没封“派发是不是必须存在”。修复：`ILingtaiService` 尾部追加 `VerifyDispatch`（消息码 11，判定：不存在 `-2`、`collabId` 空 `-3`、非特权 `-4`、`dispatchCollab` 不匹配或已进终态 `-7`、匹配 `0`）；百工执行收敛到 `ExecuteRead`，顺序固定为 **`VerifyDispatch` → 知止授权 → 读文件**，错 `collabId` 在第一道闸就被拒、不会消耗刚批准的凭证。一个实现陷阱：第一版按 `status == "dispatched"` 判，会在“先派发、后消费审批”的百工路径上把合法执行拒掉——知止消费后会把状态改写成 `approved`，派发关系由独立字段 `dispatchCollab` 表达，最终改为“预占匹配 + 未进终态”。设备 `system_dispatch_verify15.img` + 干净 `userdata_dispatch_verify21.img`：`baigong_undispatched_execute_denied=ok`（只立案+挂接、不派发，读公开文件 `-7` stage=1）、`baigong_wrong_collab_denied=ok`（`-7` stage=1）、`baigong_execute_allow=ok`（错 collab 之后仍读到 34 B、`26a0da88...`，证明凭证未被误耗）、`dispatch_verify_ok=ok`、`dispatch_verify_wrong_denied=ok`（`-7`）；百工 17 项全 `ok`、v2/CR-010/结构化消费全 `ok`、各服务 `exit 0`、无 `Kernel panic`。残余边界：`VerifyDispatch` 只回答派发归属，不放行也不消费凭证；`collabId` 可猜，动作门槛仍靠知止的 action+resource+digest 绑定；派发关系在内存，重启清空。证据 `evidence/2026-12-14-dispatch-verify-anchor/`。
 
-> **2026-12-14 未关闭（CR-014）：`subject` 仍是调用方自报**：`AuthorizeToolCall` 的 `subject` 由调用方传入（百工传 `"baigong"`，探针传 `"uid:1000"`），服务端只校验 IPC 真实 UID 与任务属主，没有把 `subject` 与 UID/组件注册表绑定。后果不是“越权执行”（凭证仍绑定 subject + 动作 + 摘要，且需 root 批准），而是**审计可被污染**：任何进程都能以别人的名义申请，审计里会出现“uid:0 申请了 X”而实际是 uid 1100。本轮不改，因为它要连同“组件身份注册表 + 审批 UI 展示真实主体”一起设计，单改一处只会制造新的不一致。在关闭前，审计里的 `subject` 只能当“声明值”，不能当“身份”。
+> **2026-12-14 部分关闭（CR-014）：`subject` 仍是调用方自报，但入口有门；原来真正裸奔的是审计入口**
+>
+> **先更正上一版这条的错误写法。** 上一版写“任何进程都能以别人的名义申请，审计里会出现 `uid:0` 而实际是 uid 1100”——读源码后确认这是**夸大**。`JingzhiService::AuthorizeToolCall` 在第 389–396 行对 `!IsPrivilegedUid(callerUid)` 直接返回 `VERDICT_DENY`（`reason="untrusted caller uid=..."`）；`Approve` 只接受 uid 0；`RequestApproval` / `PreAuthorizeWithApproval` 都先过 `GateLegacyCaller`。**非特权进程根本走不到 `subject` 被使用的那一步**，设备侧 guard 的 `untrusted_uid_rejected` / `approval_request_untrusted_denied` / `approval_consume_untrusted_denied` 三项也一直为 `ok`。
+>
+> 收窄后真实的暴露面是两条：
+>
+> 1. **受信面内可以自称任何主体。** root / system 调用时 `subject` 仍是自报值，system(1000) 可以写 `subject="uid:0"`，审计里就会出现“uid:0 申请了 X”。这不是越权（凭证仍绑定 `subject + action + resource + argsDigest`，且要 root 批准），但它意味着**审计里的主体名只能当声明值，不能当身份**，属 INV-7 已接受风险的范畴。
+> 2. **审计入口原来完全没有身份。** `Audit(const std::string&)` 只做空串检查，任何 uid 都能往哈希链追加任意文本，连“是谁写的”都不记录——这才是本轮真正能打的那一处：伪造一条 `uid:0 已批准删除 /data` 就能污染事后取证。
+>
+> **本轮修的是第 2 条**：`Audit` 由服务端按 `IPCSkeleton::GetCallingUid/Pid` 盖章成 `uid:<uid> pid:<pid> <原文>`，调用方自带 `uid:` 前缀一律 `-4`（否则可以写一条看起来像盖章的假记录）；新增 `IJingzhiService::GetAuditTail`（消息码 8，追加在尾部）只允许 root 读回链尾，`<hash 前 16 位> <decision> <原文>`。设备 `system_audit_stamp17.img`：百工 `baigong_audit=ok`、`baigong_audit_stamped=ok ret=0 lines=8`，`audit_tail` 末行原文 `598b91b5412d2a9b recorded uid:0 pid:135 baigong probe task=T-...-181-3 result=PASS`；guard（uid 2000）`audit_forged_uid_denied` / `audit_write_allowed` / `audit_tail_non_root_denied` 三项按退出码 57/58/59 区分，`shuyuan_guard_test exit 0` 即三项全过。同轮用 `system_dispatch_atomic14.img` 里的旧 `shuyuan_status`（97,216 B，10 槽虚表）跑新库做 ABI 回归：`shuyuan_baigong` / `shuyuan_closure_typed_test` / `shuyuan_guard_test` 等七个进程 `exit 0`，无 `segfault`，`structured` / `cross-owner` / `v2` 三份探针 `result=PASS`。
+>
+> 残余边界：`subject` 与 UID 仍未绑定（需要组件身份注册表 + 审批 UI 展示真实主体，单改一处只会制造新的不一致）；`GetAuditTail` 是内存链的读取，不等于 WORM，也不等于可作司法证据（INV-5 仍标注“未成立”）；审计链仍在内存，重启即丢。证据 `evidence/2026-12-14-audit-identity/`。
 
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
