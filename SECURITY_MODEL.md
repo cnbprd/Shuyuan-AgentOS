@@ -81,6 +81,8 @@
 
 | **INV-17** | 审计的**受信面内部**也必须分道：root 与 system 的记录不得共用一条链/一个文件；一方洪水轮转不得删除另一方的证据；三道必须各自回放、校验并标道 | `LegacyPreAuthorizeBridge` 三道（`auditChain_/auditLog_`、`trustedChain_/trustedLog_`、`rootChain_/rootLog_`，路径 `<path>` / `<path>.trusted` / `<path>.root`）；`AuditLane{UNTRUSTED,SYSTEM,ROOT}` + `AuditLaneForUid`（0 / 1000 / 其余）；`AppendAudit`、`Audit`、`ConfigureAuditLog`、`VerifyAudit`、`AuditTail`（`lane` 三值）、`ConfigureAuditLogMaxBytes`、`AuditRecordCount`（三道求和）、`RootAuditRecordCount`；`Audit` 仅对 `UNTRUSTED` 走 `AuditRateLimiter` | host `175/175`（新增 `TestRootAuditLane` 30 项：system 洪水后 root 文件字节不变、root 道回放、轮转期不产生 `.root.1`、root 篡改即 `faulty`）；QEMU `system_audit_root25.img` 两次启动：boot1 guard 35/35 `ok`、百工 20/20 `ok`（`lane=root`）、三道 60/33/21；boot2 guard 35/35 `ok`、百工 20/20 `ok`、三道 120/48/42（三道回放+验链成功）；纯净性 11/11 `PASS` | **“system 洪水删不掉 root 证据”成立**；**不声明文件级隔离**：三道文件同为 `0600 uid 1000`，以 1000 运行的进程可绕过知止直接改写 `audit.log.root`；受信两道不限流（自伤轮转）；仍按身份类别而非每主体分道；磁盘上界 24 MiB；百工以 root 运行，其记录落 root 道 |
 
+| **INV-18** | 任务状态写入必须**闭集 + 权限分档 + 迁移表**：未知状态字符串不得落库；属主不得自批；终态不得迁出；非属主特权只能写审批态与终态 | `lingtai_status_policy.h`（`IsKnownTaskStatus` 11 态、`IsTerminalTaskStatus`、`IsLegalStatusTransition`、`EvaluateTaskStatusWrite`）；`LingtaiService::UpdateTaskStatus` 只做取状态与落库，判定顺序 权限`-4` → 闭集`-3` → 迁移表`-7` | host `24 + 32`（新增 `status_policy_test`：闭集、终态集合、属主不能自批、system 只能写审批态与终态、root 受状态机约束、关键迁移边）；QEMU `system_status_policy26.img`：guard 40/40 `ok`（`status_unknown_rejected=-3`、`status_self_approve_denied=-4`、`status_dispatched_to_running=0`、`status_running_to_done=0`、`status_terminal_reopen_denied=-7`）、百工 21/21 `ok`、配额 `allowed=64 denied_at=64` | **“任意字符串落库、属主自批、终态复活”三条闭合**；**不声明跨属主完整性**：system 非属主仍可把别人的任务标成终态（令终收口依赖 + uid 1000 共享身份）；两步伪造 `pending_approval→approved` 仍可绕过 PENDING 锁，但执行前仍要真实凭证；只覆盖灵台，令终 `TaskLedger` 状态机未合并；状态写入不入审计链 |
+
 ### 3.1 不变量与代码的对应
 
 - `LingtaiService::RegisterAgent()` / `UnregisterAgent()`（INV-16）：注册前先校验名称与能力串长度（超长 `-3`），再在锁内统计该属主已注册条数，按“属主优先”的顺序判配额（`-6`）；每条记录带 `ownerUid`，注销时非属主且非 root/system 一律 `-4`。注册表没有终态概念，因此不做回收，只做上限。
@@ -100,6 +102,8 @@
 - `LegacyPreAuthorizeBridge::ConfigureAuditLog` / `AppendAudit` / `Audit` / `AuditTail` / `VerifyAudit`（INV-14，CR-020 起扩展为 INV-17 的三道）：桥持三道，`ConfigureAuditLog(path)` 用同一个 `ConfigureAuditLane` 配 `path`（不受信）、`path + ".trusted"`（system）、`path + ".root"`（root），任一失败即 `auditFaulty_` 并关闭三道；`AppendAudit` 与 `Audit` 都按 `callerUid` 分道（0 → root，1000 → system，其余 → 不受信）；`AuditTail` 三道各取尾部按 `timestamp` 合并，行内加 `lane` 标记；`VerifyAudit` 三道分别 `Verify`，失败时在 reason 里标明道。`AuditRateLimiter` 64 桶，只回收窗口已过期的桶，全部有效时拒绝新 uid（旧实现复用最旧桶会让换身份的调用方重置配额），且只作用于不受信道。`Audit` 拒绝超过 1024 字节的记录，不再静默截断。
 
 - `LegacyPreAuthorizeBridge::AuditLaneForUid` / `RootAuditRecordCount` / `ConfigureAuditLogMaxBytes`（INV-17）：分道判据是 IPC 盖章后的 caller UID，不是调用方自报字段；`RootAuditRecordCount` 单独暴露 root 道条数，避免“总数为真但某一类为零”的假绿；`ConfigureAuditLogMaxBytes` 同时设置三道段上限，否则改小上限时只有一道生效、另两道仍可写到 4 MiB。
+
+- `LingtaiService::UpdateTaskStatus` + `lingtai_status_policy.h`（INV-18）：写前先把 `(callerUid, ownerUid, from, to)` 交给纯函数裁决，未知状态 `-3`、越权 `-4`、非法迁移 `-7`，只有 `ALLOW` 才落库；闭集与迁移表都在头文件里，主机可穷举，设备探针只需断言返回码。`system` 非属主的白名单包含终态，是因为 `LingzhongService::FinishTaskInternal` 以令终自己的 uid(1000) 回写 `done`——这是当前 uid 共享身份下的唯一可行边界，已写入 INV-18 的“不声明”。
 - `HemingService::DispatchPlan`：空 planId → `-3`；`steps` 超过 `HEMING_MAX_PLAN_STEPS_BYTES = 64 KiB` → `-3`；然后查灵台属主，任务不存在 → `-2`，非属主且非特权 → `-4`。
 - `TaskLedger::RestoreWalFile`：归档缺失/校验失败/空归档/复制/`link`/`rename`/父目录 `fsync` 失败均返回错误；失败时尽量保留旧主 WAL；调用方必须先停服务/关闭账本。
 

@@ -556,3 +556,15 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 事实暴露：百工以 root 运行，14 条记录落在 root 道；要让它进 system 道需把百工改成以 1000 运行（本轮未做）。
 - 证据 [`evidence/2026-12-14-audit-root-lane/`](evidence/2026-12-14-audit-root-lane/)。
 - 边界：分道是**服务层逻辑分道，不是文件权限隔离**——三个文件均为 `0600 uid 1000`（目录 `0700`），以 1000 运行的进程仍可绕过知止直接改写/删除 `audit.log.root`；受信两道不限流（可自伤轮转）；磁盘上界 24 MiB（三道 × 4 MiB 当前段 + 4 MiB 历史段）；仍按身份类别而非每主体分道；轮转隔离只在 host 触发。
+
+## 32. 灵台状态写入门禁：闭集、权限分档与迁移表（CR-021，2026-12-14）
+
+- 起因：`LingtaiService::UpdateTaskStatus` 只校验“属主或特权 uid”，状态字符串直写落库（注释自述“第一版只做状态字符串回写”）。任意 system(1000) 进程可把别人的任务改成 `done`（派发被终态拒绝，任务死在半路），或把 `pending_approval` 改成 `approved` 让 `BeginDispatch` 放行；任意字符串（如 `hacked`）也能落库。
+- 产品改动：新增纯函数头 `lingtai_status_policy.h`——`IsKnownTaskStatus`（11 个状态的闭集）、`IsLegalStatusTransition`（终态不可迁出，`dispatched/running → pending_approval` 保留 A 主线真实路径）、`EvaluateTaskStatusWrite(callerUid, ownerUid, from, to)`；判定顺序**权限(-4) → 闭集(-3) → 迁移表(-7)**。服务层只做取状态与落库，不再接受任意字符串。
+- 权限白名单：root 全部；属主执行态（不可写审批三态）；system 非属主 = 审批三态 + 终态；其他非属主一律拒绝。
+- host 测试：`lingtai` 从 24 项增到 24 + 32（新增 `status_policy_test`：闭集、终态集合、属主不能自批、system 只能写审批态与终态、root 受状态机约束、关键迁移边、枚举名完备）。
+- 镜像：`system_status_policy26.img` 104,857,600 B `7ea042e4...`（`system_dispatch_verify15.img` + 10 产物，`10/10 match`）；`userdata_status26.img` 运行前 `23f9fe4a...`，单次 285 s，`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：guard `40/40 ok`、`guard_rc=0`——新增 `status_unknown_rejected=-3`、`status_self_approve_denied=-4`、`status_dispatched_to_running=0`、`status_running_to_done=0`、`status_terminal_reopen_denied=-7`；既有 `update_denied=-4` 保持；配额 `intent_quota_prior=5 allowed=64 denied_at=64 unexpected=0`。百工 `21/21 ok`、`result=PASS`（新增 `baigong_negative_task_prepared`）。
+- 首跑两次失败（已修）：① 第一版白名单只放审批三态，令终以 uid 1000 回写 `done` 时被拒（`baigong_finish_done=-4`、`terminal_acquire_race=FAIL`、配额 `allowed=60`）→ 终态加入 system 白名单；② 终态收紧后百工三条审批负向用例复用已 `done` 的任务 → 改为新建任务，而非放宽终态。
+- 证据 [`evidence/2026-12-14-task-status-policy/`](evidence/2026-12-14-task-status-policy/)。
+- 边界：system 非属主仍可把别人的任务标成终态（令终依赖 + uid 1000 共享身份）；两步伪造（先 `pending_approval` 再 `approved`）仍可绕过 PENDING 锁，但百工执行前仍要真实凭证；只覆盖灵台，令终 `TaskLedger` 状态机未合并；状态写入不进审计链。

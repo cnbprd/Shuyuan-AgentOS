@@ -1,0 +1,10 @@
+# CR-021 状态写入门禁（设备侧）
+guard_ok=40 guard_fail=0 guard_rc=0
+baigong_ok=21 baigong_fail=0 result=PASS
+[shuyuan-guard] update_ret=-4
+[shuyuan-guard] status_unknown_ret=-3
+[shuyuan-guard] status_self_approve_ret=-4
+[shuyuan-guard] status_running_ret=0
+[shuyuan-guard] status_done_ret=0
+[shuyuan-guard] status_reopen_ret=-7
+[shuyuan-guard] intent_quota_prior=5 allowed=64 denied_at=64 unexpected=0

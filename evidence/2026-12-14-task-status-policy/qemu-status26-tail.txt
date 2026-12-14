@@ -1,0 +1,23 @@
+# 串口日志尾部
+[  209.506660][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:193556
+[  209.555508][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:193507
+[  209.605655][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:193457
+[  209.658460][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:193404
+[  232.076584][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_owner_root(pid 146) exit with code : 0
+[  232.144051][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_owner_root, SIGCHLD received, pid:146 uid:0 status:0.
+[  232.145179][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_owner_root pid 146.
+[  232.334817][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:170728
+[  232.408504][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:170654
+[  232.461617][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:170601
+[  232.527562][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:170535
+[  232.584373][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:170478
+[  248.314682][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_owner_system(pid 156) exit with code : 0
+[  248.358026][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_owner_system, SIGCHLD received, pid:156 uid:1000 status:0.
+[  248.358888][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_owner_system pid 156.
+[  248.524787][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:154538
+[  248.615669][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:154447
+[  248.672847][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:154390
+[  248.734814][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:154328
+qemu-system-x86_64: terminating on signal 15 from pid 332 (timeout)
+
+Kernel panic=0 segfault=0

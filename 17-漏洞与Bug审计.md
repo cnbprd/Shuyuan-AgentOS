@@ -597,6 +597,44 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 证据 `evidence/2026-12-14-audit-root-lane/`；说明见 `42-...md` §5.12、`14-...md` §31、
 > `SECURITY_MODEL.md` INV-17。
 
+> **2026-12-14 关闭（CR-021）：灵台状态写入无闭集、无状态机、system 可改写别人的任务**
+>
+> `LingtaiService::UpdateTaskStatus` 只校验“属主或特权 uid”，状态字符串直写落库——
+> 源码注释自己写着“第一版只做状态字符串回写”。三个可被利用的点：
+>
+> ① 任意字符串（`hacked`）落库，所有按字符串比对的判定同时失配；
+> ② 任何以 system(1000) 运行的进程可把**别人的**任务改成 `done`/`cancelled`，
+>    派发被终态拒绝，任务死在半路，不需要 root、不需要审批；
+> ③ 把 `pending_approval` 改成 `approved` 后，`BeginDispatch` 只看“不是 pending_approval、
+>    不是终态”，立刻放行派发——PENDING 锁形同虚设。
+>
+> 修法（`INV-18`）：新增纯函数头 `lingtai_status_policy.h`，把“能不能写”拆成
+> **权限 → 闭集 → 迁移表** 三问，服务层只做取状态与落库：未知状态 `-3`，
+> 非属主/属主越权 `-4`（属主不得写审批三态），非法迁移 `-7`（终态不可迁出）。
+> 判定顺序刻意把权限放最前，非属主先拿 `-4`，不泄露状态字符串是否合法。
+>
+> 设备首跑抓到一个真实依赖：`LingzhongService::FinishTaskInternal` 用**令终自己的 uid(1000)**
+> 回写 `done`，属主可能是 root/2000；第一版白名单只放审批三态，直接导致
+> `baigong_finish_done=-4`、`terminal_acquire_race=FAIL`、配额 `allowed=60`。终态加入
+> system 白名单后恢复。第二次失败暴露测试自身：百工三条审批负向用例复用已 `done` 的任务，
+> 终态收紧后拿不到 `pending_approval`——改为新建任务（`baigong_negative_task_prepared`），
+> 不是把终态重新放开。
+>
+> 设备验证（`system_status_policy26.img`，10 产物 `10/10 match`，干净 userdata
+> `23f9fe4a...`）：guard `40/40 ok`、`guard_rc=0`，新增五条 `status_unknown_rejected=-3`、
+> `status_self_approve_denied=-4`、`status_dispatched_to_running=0`、`status_running_to_done=0`、
+> `status_terminal_reopen_denied=-7`，既有 `update_denied=-4` 保持，配额
+> `intent_quota_prior=5 allowed=64 denied_at=64 unexpected=0`；百工 `21/21 ok`、`result=PASS`。
+> host `lingtai` 24 + 32（新增 `status_policy_test`）。
+>
+> 残余边界（明确不声明）：**system 非属主仍可把别人的任务标成终态**——令终收口依赖这条路径，
+> 而 uid 1000 是共享身份，灵台分不清“令终”和“另一个 system 进程”；能造成 DoS/状态不一致，
+> 但不能推进到 `dispatched/running`，也不能从非审批态伪造 `approved`。两步伪造
+> （先 `pending_approval` 再 `approved`）仍可绕过 PENDING 锁，但百工执行前仍要向知止出示
+> 真实凭证，读不到数据。只覆盖灵台；令终 `TaskLedger` 状态机未合并；状态写入不进审计链。
+> 证据 `evidence/2026-12-14-task-status-policy/`；说明见 `42-...md` §5.13、`14-...md` §32、
+> `SECURITY_MODEL.md` INV-18。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。
