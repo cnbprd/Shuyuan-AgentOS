@@ -91,6 +91,20 @@ int32_t LingtaiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             }
             return SHUYUAN_OK;
         }
+        case BEGIN_DISPATCH: {
+            std::string taskId = data.ReadString();
+            std::string collabId = data.ReadString();
+            int32_t err = BeginDispatch(taskId, collabId);
+            reply.WriteInt32(err);
+            return SHUYUAN_OK;
+        }
+        case ABORT_DISPATCH: {
+            std::string taskId = data.ReadString();
+            std::string collabId = data.ReadString();
+            int32_t err = AbortDispatch(taskId, collabId);
+            reply.WriteInt32(err);
+            return SHUYUAN_OK;
+        }
         default:
             return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
     }

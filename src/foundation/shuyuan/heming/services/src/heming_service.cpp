@@ -37,8 +37,10 @@ int32_t QueryTaskOwner(const std::string& taskId, int32_t& ownerUid)
     return proxy->GetTaskOwner(taskId, ownerUid);
 }
 
-// PENDING 锁：审批中的任务不允许被派发；状态查询失败同样 fail-closed。
-int32_t QueryTaskStatus(const std::string& taskId, std::string& status)
+// PENDING 锁与派发资格不再靠“先查状态、再派发”两次 IPC：改为调用灵台
+// BeginDispatch，把校验与置位压进灵台同一把锁内，消除 TOCTOU 窗口。
+// 任务不存在 / 审批中 / 终态 / 一任务双派发都由灵台在同一临界区内判定并返回。
+int32_t RequestDispatchReservation(const std::string& taskId, const std::string& collabId)
 {
     auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
     if (samgr == nullptr) {
@@ -52,7 +54,7 @@ int32_t QueryTaskStatus(const std::string& taskId, std::string& status)
     if (proxy == nullptr) {
         return SHUYUAN_ERR_IPC;
     }
-    return proxy->GetTaskStatus(taskId, status);
+    return proxy->BeginDispatch(taskId, collabId);
 }
 }
 
@@ -117,21 +119,8 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
             planId.c_str(), callerUid, ownerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
-    // PENDING 锁：审批中的任务没有派发资格；状态查询失败 fail-closed。
-    std::string taskStatus;
-    const int32_t statusRet = QueryTaskStatus(planId, taskStatus);
-    if (statusRet != SHUYUAN_OK) {
-        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s status lookup ret=%{public}d.",
-            planId.c_str(), statusRet);
-        return statusRet;
-    }
-    if (taskStatus == "pending_approval") {
-        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s status=%{public}s (PENDING lock).",
-            planId.c_str(), taskStatus.c_str());
-        return SHUYUAN_ERR_PERMISSION_DENIED;
-    }
     // CR-005 执行层收窄：特权身份代别人派发，是“越权动作”，不能像属主本人那样直接放行。
-    // 审批通道（DispatchPlanWithApproval）还没接，这里先 fail-closed，宁可拒绝也不静默放行。
+    // 审批通道见 DispatchPlanWithApproval；这里 fail-closed，宁可拒绝也不静默放行。
     if (IsPrivilegedUid(callerUid) && callerUid != ownerUid) {
         HiLog::Error(LABEL,
             "DispatchPlan denied: plan=%{public}s caller=%{public}d owner=%{public}d "
@@ -139,10 +128,29 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
             planId.c_str(), callerUid, ownerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    collabSeq_++;
-    collabId = "C-" + std::to_string(3000 + collabSeq_);
-    collabStatus_[collabId] = "dispatched";
+    // 先本地分配 collabId 占位，再向灵台做原子派发预占。预占失败就撤回占位，
+    // 不留下“有协作实例却没有派发资格”的孤儿记录。
+    std::string candidate;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        collabSeq_++;
+        candidate = "C-" + std::to_string(3000 + collabSeq_);
+        collabStatus_[candidate] = "reserving";
+    }
+    // 派发资格的唯一判定点：审批中 / 终态 / 已派发别的协作实例都在灵台锁内被拒。
+    const int32_t reserveRet = RequestDispatchReservation(planId, candidate);
+    if (reserveRet != SHUYUAN_OK) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        collabStatus_.erase(candidate);
+        HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s reserve ret=%{public}d.",
+            planId.c_str(), reserveRet);
+        return reserveRet;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        collabStatus_[candidate] = "dispatched";
+    }
+    collabId = candidate;
     HiLog::Info(LABEL,
         "Plan %{public}s accepted as collab %{public}s, caller uid=%{public}d owner=%{public}d steps_bytes=%{public}s.",
         planId.c_str(), collabId.c_str(), callerUid, ownerUid,
@@ -170,21 +178,8 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
     if (callerUid == ownerUid) {
         return DispatchPlan(planId, steps, collabId);
     }
-    // 跨属主代派发同样受 PENDING 锁约束，且先于凭证校验。
-    std::string taskStatus;
-    const int32_t statusRet = QueryTaskStatus(planId, taskStatus);
-    if (statusRet != SHUYUAN_OK) {
-        HiLog::Error(LABEL,
-            "DispatchPlanWithApproval denied: plan=%{public}s status lookup ret=%{public}d.",
-            planId.c_str(), statusRet);
-        return statusRet;
-    }
-    if (taskStatus == "pending_approval") {
-        HiLog::Error(LABEL,
-            "DispatchPlanWithApproval denied: plan=%{public}s status=%{public}s (PENDING lock).",
-            planId.c_str(), taskStatus.c_str());
-        return SHUYUAN_ERR_PERMISSION_DENIED;
-    }
+    // 跨属主代派发同样受 PENDING 锁约束；这里不再单独查状态，
+    // 由下面的灵台 BeginDispatch 在锁内一次性判定，避免查与派之间的窗口。
     // 只有特权身份可以“代别人派发”，且必须持凭证；非特权仍直接拒绝。
     if (!IsPrivilegedUid(callerUid) || approvalId.empty()) {
         HiLog::Error(LABEL,
@@ -221,10 +216,29 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    collabSeq_++;
-    collabId = "C-" + std::to_string(3000 + collabSeq_);
-    collabStatus_[collabId] = "dispatched";
+    // 凭证已消费（一次性），但派发资格仍要由灵台在锁内确认：预占失败就把刚消费的
+    // 凭证对应的派发作废——不回滚已消费凭证（那会变成重放窗口），只保证不派发。
+    std::string candidate;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        collabSeq_++;
+        candidate = "C-" + std::to_string(3000 + collabSeq_);
+        collabStatus_[candidate] = "reserving";
+    }
+    const int32_t reserveRet = RequestDispatchReservation(planId, candidate);
+    if (reserveRet != SHUYUAN_OK) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        collabStatus_.erase(candidate);
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval denied: plan=%{public}s approval=%{public}s reserve ret=%{public}d.",
+            planId.c_str(), approvalId.c_str(), reserveRet);
+        return reserveRet;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        collabStatus_[candidate] = "dispatched";
+    }
+    collabId = candidate;
     HiLog::Info(LABEL,
         "Plan %{public}s dispatched with approval %{public}s as collab %{public}s, caller uid=%{public}d "
         "owner=%{public}d.",

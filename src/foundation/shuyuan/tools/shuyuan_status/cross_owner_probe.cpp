@@ -756,6 +756,32 @@ int RunStructuredApproverConsume()
     CrossLog("[shuyuan-structured] read bytes=%zu digest=%s", content.size(),
         actualDigest.c_str());
 
+    // 派发预占的完整事务语义，在派发之前逐条钉死：
+    // 1) 预占成功后，同一任务换 collabId 再预占必须 -7（一任务双派发）；
+    // 2) 用不匹配的 collabId 回滚必须 -7（不能撤掉别人的预占）；
+    // 3) 用匹配的 collabId 回滚成功，任务回到可派发状态。
+    auto lingtai = WaitSa<ILingtaiService>(LINGTAI_SA_ID, "lingtai");
+    if (lingtai == nullptr) {
+        CrossLog("[shuyuan-dispatch] lingtai not reachable for reservation probe");
+        return 119;
+    }
+    const int32_t reserveProbe = lingtai->BeginDispatch(taskId, "C-rollback-probe");
+    CrossLog("[shuyuan-dispatch] reserve probe task=%s ret=%d", taskId.c_str(), reserveProbe);
+    CrossCheck("dispatch_reserve_ok", reserveProbe == SHUYUAN_OK, 119);
+
+    const int32_t doubleReserve = lingtai->BeginDispatch(taskId, "C-rollback-other");
+    CrossLog("[shuyuan-dispatch] double reserve task=%s ret=%d", taskId.c_str(), doubleReserve);
+    CrossCheck("dispatch_double_reserve_denied",
+        doubleReserve == SHUYUAN_ERR_STATE_INVALID, 120);
+
+    const int32_t wrongAbort = lingtai->AbortDispatch(taskId, "C-rollback-other");
+    CrossLog("[shuyuan-dispatch] wrong abort task=%s ret=%d", taskId.c_str(), wrongAbort);
+    CrossCheck("dispatch_wrong_abort_denied", wrongAbort == SHUYUAN_ERR_STATE_INVALID, 121);
+
+    const int32_t abortProbe = lingtai->AbortDispatch(taskId, "C-rollback-probe");
+    CrossLog("[shuyuan-dispatch] abort probe task=%s ret=%d", taskId.c_str(), abortProbe);
+    CrossCheck("dispatch_abort_ok", abortProbe == SHUYUAN_OK, 122);
+
     // 审批消费后 PENDING 锁应解除，属主可以派发。
     std::string approvedCollab;
     const int32_t approvedDispatch = heming->DispatchPlan(taskId,
@@ -765,6 +791,18 @@ int RunStructuredApproverConsume()
     CrossCheck("structured_post_approval_dispatch_ok",
         approvedDispatch == SHUYUAN_OK && !approvedCollab.empty(), 117);
 
+    // 派发预占落下后，同一任务不允许再派发到第二个协作实例：
+    // 这条断言是“预占真的记在灵台、不是和鸣自己记了一笔”的设备侧证据。
+    std::string redispatchCollab;
+    const int32_t redispatchRet = heming->DispatchPlan(taskId, "structured-redispatch",
+        redispatchCollab);
+    CrossLog("[shuyuan-structured] redispatch task=%s ret=%d collab=%s", taskId.c_str(),
+        redispatchRet, redispatchCollab.c_str());
+    CrossCheck("structured_redispatch_denied",
+        redispatchRet == SHUYUAN_ERR_STATE_INVALID && redispatchCollab.empty(), 118);
+
+    // 派发预占的完整事务语义已在上面逐条验证：预占成功、双派发被拒、
+    // 错配回滚被拒、匹配回滚成功。这里直接进入凭证重放负向。
     int32_t replay = VERDICT_ALLOW;
     std::string replayIssued;
     std::string replayEffect;

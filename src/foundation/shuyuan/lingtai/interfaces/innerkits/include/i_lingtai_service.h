@@ -32,6 +32,8 @@ public:
         GET_BOOT_STATUS = 6,
         UPDATE_TASK_STATUS = 7,
         GET_TASK_OWNER = 8,
+        BEGIN_DISPATCH = 9,
+        ABORT_DISPATCH = 10,
     };
 
     /**
@@ -77,6 +79,27 @@ public:
 
     /** 汇总枢元各层就绪状态（第一版返回中枢自身状态占位，跨层汇总后续接入）。 */
     virtual int32_t GetBootStatus(std::string& status) = 0;
+
+    /**
+     * 派发预占：把“检查任务可派发”与“标记已派发”压进灵台同一把锁，消除
+     * “先查状态、再派发”的 TOCTOU 窗口。仅供特权身份（root / system）代编排层调用。
+     * 判定规则（fail-closed）：
+     * - 任务不存在 → SHUYUAN_ERR_NOT_FOUND；
+     * - `pending_approval`（审批中） → SHUYUAN_ERR_PERMISSION_DENIED；
+     * - 终态（done / closed / failed / rejected / cancelled / expired） → SHUYUAN_ERR_STATE_INVALID；
+     * - 已派发给同一 collabId → SHUYUAN_OK（同一请求重试幂等）；
+     * - 已派发给其他 collabId → SHUYUAN_ERR_STATE_INVALID，禁止一任务双派发。
+     * @param taskId 任务标识。
+     * @param collabId 和鸣为本轮派发分配的协作实例标识。
+     */
+    virtual int32_t BeginDispatch(const std::string& taskId, const std::string& collabId) = 0;
+
+    /**
+     * 撤销派发预占：仅当当前派发预占的 collabId 与入参一致时回滚到预占前状态。
+     * 用于“预占成功后、后续步骤失败”的事务回滚，避免任务被永久卡在已派发。
+     * 仅供特权身份调用；不匹配或任务不存在返回错误，不做无差别回滚。
+     */
+    virtual int32_t AbortDispatch(const std::string& taskId, const std::string& collabId) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.ILingtaiService");
 };

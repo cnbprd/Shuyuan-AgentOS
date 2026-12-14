@@ -30,6 +30,8 @@ public:
     int32_t GetTaskOwner(const std::string& taskId, int32_t& ownerUid) override;
     int32_t IsReady(bool& ready) override;
     int32_t GetBootStatus(std::string& status) override;
+    int32_t BeginDispatch(const std::string& taskId, const std::string& collabId) override;
+    int32_t AbortDispatch(const std::string& taskId, const std::string& collabId) override;
 
 private:
     static inline BrokerDelegator<LingtaiServiceProxy> delegator_;

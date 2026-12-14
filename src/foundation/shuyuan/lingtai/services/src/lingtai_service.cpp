@@ -180,5 +180,91 @@ int32_t LingtaiService::GetBootStatus(std::string& status)
     return SHUYUAN_OK;
 }
 
+bool LingtaiService::IsTerminalStatus(const std::string& status)
+{
+    return status == "done" || status == "closed" || status == "failed" ||
+        status == "rejected" || status == "cancelled" || status == "expired";
+}
+
+int32_t LingtaiService::BeginDispatch(const std::string& taskId, const std::string& collabId)
+{
+    if (taskId.empty() || collabId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    // 派发预占是编排层动作：普通应用既不能替自己“先把状态改成已派发”，
+    // 也不能把别的任务预占掉。只认特权身份（root / system）。
+    if (!IsPrivilegedUid(callerUid)) {
+        HiLog::Error(LABEL, "BeginDispatch denied: task=%{public}s caller=%{public}d not privileged.",
+            taskId.c_str(), callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    // 关键：查状态与置位在同一把锁内完成，和鸣不再需要“先查后派”两次 IPC，
+    // 审批中途把任务置为 pending_approval 的动作无法插进这个窗口。
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = taskStatus_.find(taskId);
+    if (it == taskStatus_.end()) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    TaskRecord& rec = it->second;
+    if (rec.status == "pending_approval") {
+        HiLog::Error(LABEL, "BeginDispatch denied: task=%{public}s status=%{public}s (PENDING lock).",
+            taskId.c_str(), rec.status.c_str());
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    if (IsTerminalStatus(rec.status)) {
+        HiLog::Error(LABEL, "BeginDispatch denied: task=%{public}s terminal status=%{public}s.",
+            taskId.c_str(), rec.status.c_str());
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
+    if (!rec.dispatchCollab.empty()) {
+        // 同一 collabId 视为同一请求重试，幂等返回；换一个 collabId 就是一任务双派发，拒绝。
+        if (rec.dispatchCollab == collabId) {
+            return SHUYUAN_OK;
+        }
+        HiLog::Error(LABEL,
+            "BeginDispatch denied: task=%{public}s already dispatched to %{public}s, collab=%{public}s.",
+            taskId.c_str(), rec.dispatchCollab.c_str(), collabId.c_str());
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
+    rec.statusBeforeDispatch = rec.status;
+    rec.status = "dispatched";
+    rec.dispatchCollab = collabId;
+    HiLog::Info(LABEL, "BeginDispatch reserved: task=%{public}s collab=%{public}s from=%{public}s uid=%{public}d.",
+        taskId.c_str(), collabId.c_str(), rec.statusBeforeDispatch.c_str(), callerUid);
+    return SHUYUAN_OK;
+}
+
+int32_t LingtaiService::AbortDispatch(const std::string& taskId, const std::string& collabId)
+{
+    if (taskId.empty() || collabId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    if (!IsPrivilegedUid(callerUid)) {
+        HiLog::Error(LABEL, "AbortDispatch denied: task=%{public}s caller=%{public}d not privileged.",
+            taskId.c_str(), callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = taskStatus_.find(taskId);
+    if (it == taskStatus_.end()) {
+        return SHUYUAN_ERR_NOT_FOUND;
+    }
+    TaskRecord& rec = it->second;
+    // 只回滚自己那次预占，避免“拿旧 collabId 把别人的派发撤掉”。
+    if (rec.dispatchCollab != collabId) {
+        HiLog::Error(LABEL, "AbortDispatch denied: task=%{public}s reserved=%{public}s collab=%{public}s.",
+            taskId.c_str(), rec.dispatchCollab.c_str(), collabId.c_str());
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
+    rec.status = rec.statusBeforeDispatch.empty() ? "pending" : rec.statusBeforeDispatch;
+    rec.dispatchCollab.clear();
+    rec.statusBeforeDispatch.clear();
+    HiLog::Info(LABEL, "AbortDispatch rolled back: task=%{public}s collab=%{public}s to=%{public}s.",
+        taskId.c_str(), collabId.c_str(), rec.status.c_str());
+    return SHUYUAN_OK;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

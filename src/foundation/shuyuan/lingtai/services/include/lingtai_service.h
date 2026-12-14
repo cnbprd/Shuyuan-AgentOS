@@ -39,11 +39,19 @@ public:
     int32_t GetTaskOwner(const std::string& taskId, int32_t& ownerUid) override;
     int32_t IsReady(bool& ready) override;
     int32_t GetBootStatus(std::string& status) override;
+    int32_t BeginDispatch(const std::string& taskId, const std::string& collabId) override;
+    int32_t AbortDispatch(const std::string& taskId, const std::string& collabId) override;
 
 private:
+    // 判断是否为不可再派发的终态。终态任务不允许被预占派发。
+    static bool IsTerminalStatus(const std::string& status);
+
     struct TaskRecord {
         std::string status;
         int32_t ownerUid = -1;
+        // 派发预占：记录本轮派发绑定的协作实例，以及预占前的状态，便于事务回滚。
+        std::string dispatchCollab;
+        std::string statusBeforeDispatch;
     };
 
     std::mutex mutex_;
