@@ -392,6 +392,29 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     std::printf("[shuyuan-guard] own_dispatch_ret=%d collab=%s\n", ret, ownCollab.c_str());
     Check("owner_dispatch_allowed", ret == SHUYUAN_OK && !ownCollab.empty(), 41);
 
+    // 10b. CR-021：状态写入门禁。原来只校验“属主或特权”，状态字符串直写：
+    // 属主能自批 unlocked，system 能把别人的任务改成 done，任意字符串也能落库。
+    const std::string ownTaskId = ownTask;
+    int32_t statusRet = lingtai->UpdateTaskStatus(ownTaskId, "hacked");
+    std::printf("[shuyuan-guard] status_unknown_ret=%d\n", statusRet);
+    Check("status_unknown_rejected", statusRet == SHUYUAN_ERR_INVALID_PARAM, 67);
+
+    statusRet = lingtai->UpdateTaskStatus(ownTaskId, "approved");
+    std::printf("[shuyuan-guard] status_self_approve_ret=%d\n", statusRet);
+    Check("status_self_approve_denied", statusRet == SHUYUAN_ERR_PERMISSION_DENIED, 68);
+
+    statusRet = lingtai->UpdateTaskStatus(ownTaskId, "running");
+    std::printf("[shuyuan-guard] status_running_ret=%d\n", statusRet);
+    Check("status_dispatched_to_running", statusRet == SHUYUAN_OK, 69);
+
+    statusRet = lingtai->UpdateTaskStatus(ownTaskId, "done");
+    std::printf("[shuyuan-guard] status_done_ret=%d\n", statusRet);
+    Check("status_running_to_done", statusRet == SHUYUAN_OK, 70);
+
+    statusRet = lingtai->UpdateTaskStatus(ownTaskId, "running");
+    std::printf("[shuyuan-guard] status_reopen_ret=%d\n", statusRet);
+    Check("status_terminal_reopen_denied", statusRet == SHUYUAN_ERR_STATE_INVALID, 71);
+
     // 属主也不能把无界 steps 塞进协作实例：超限必须拒绝，且不能产生 collabId。
     std::string oversizedSteps(HEMING_MAX_PLAN_STEPS_BYTES + 1, 'x');
     std::string oversizedCollab;
@@ -428,9 +451,9 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     Check("victim_state_intact", ret == SHUYUAN_OK && status == "done", 37);
 
     // 10. CR-018：任务表必须有上界。原来任意 uid 循环 SubmitIntent 就能让灵台内存无界增长。
-    // guard 名下此时应有 5 条任务（1 条自己派发 + 4 条并发回归），其中 4 条已终态：
-    // 先靠“回收自己的终态”把 64 条配额填满（59 次准入），再回收 4 条终态历史（4 次准入），
-    // 第 64 次新请求因名下全是活任务被拒（-6）。
+    // CR-021 起本守卫名下的 5 条前置任务全部走到终态（自有任务 CR-021 断言里置 done，
+    // 4 条并发回归 FinishTask 成功），所以循环会先把 64 条配额占满（59 次准入），
+    // 再靠“回收自己的终态”放 5 次，第 64 次准入后名下全是活任务，第 65 次被拒（-6）。
     constexpr int kPriorOwnTasks = 5;
     constexpr int kPerOwnerLimit = 64;
     int32_t quotaAllowed = 0;
@@ -450,10 +473,13 @@ int RunShuyuanGuardChecks(int argc, char **argv)
         quotaUnexpected = probeRet;
         break;
     }
-    std::printf("[shuyuan-guard] intent_quota_allowed=%d denied_at=%d unexpected=%d\n",
-        quotaAllowed, quotaDeniedAt, quotaUnexpected);
+    std::printf("[shuyuan-guard] intent_quota_prior=%d allowed=%d denied_at=%d unexpected=%d\n",
+        kPriorOwnTasks, quotaAllowed, quotaDeniedAt, quotaUnexpected);
+    // 硬上界只有一条：单属主恰好 64 条，第 65 条被拒；前置任务数只影响“回收后能补几次”，
+    // 不应把 63 写死成断言（前置任务全终态时自然补到 64）。
     Check("intent_quota_denied",
-        quotaUnexpected == 0 && quotaDeniedAt == kPerOwnerLimit - kPriorOwnTasks + 4, 61);
+        quotaUnexpected == 0 && quotaAllowed == kPerOwnerLimit &&
+        quotaDeniedAt == kPerOwnerLimit, 61);
 
     // 表被一个属主压满后，别人的任务仍然可查：配额不能变成“一人刷表、全员失明”。
     std::string postStatus;

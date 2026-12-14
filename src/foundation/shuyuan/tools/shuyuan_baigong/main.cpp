@@ -419,9 +419,18 @@ int RunProbe()
     Check("baigong_finish_done", finishRet == SHUYUAN_OK && finalState == "done",
         "ret=" + std::to_string(finishRet) + " state=" + finalState);
 
+    // CR-021 起 `done` 是终态，不能再被拉回 `pending_approval`。后续三条负向
+    // （无凭证仍 PENDING、摘要错配、伪装）需要一条**新任务**，否则测的就不是
+    // 审批语义，而是“终态能不能复活”。
+    std::string negTask;
+    std::string negCollab;
+    const bool negPrepared = PrepareTask(negTask, negCollab);
+    Check("baigong_negative_task_prepared", negPrepared && !negTask.empty(),
+        "task=" + negTask);
+
     // 8) 负向：同一 task 再申请私有读，空凭证仍只能是 PENDING，不能直接放行。
     int32_t noApproval = VERDICT_DENY;
-    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, "", noApproval, issued,
+    if (!negPrepared || Authorize(negTask, "file.read", kPrivatePath, privateArgs, 2, "", noApproval, issued,
         effect, reason) != SHUYUAN_OK || noApproval != VERDICT_PENDING) {
         Check("baigong_no_approval_pending", false, reason);
     } else {
@@ -452,14 +461,14 @@ int RunProbe()
     const std::string argsB = ArgsDigest(pathB, 2);
     issued.clear();
     effect.clear();
-    if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, "", verdict, issued,
+    if (!negPrepared || Authorize(negTask, "file.read", kPrivatePath, privateArgs, 2, "", verdict, issued,
         effect, reason) != SHUYUAN_OK || verdict != VERDICT_PENDING || issued.empty()) {
         Check("baigong_mismatch_denied", false, "second approval request failed");
     } else {
         const std::string mismatchApproval = issued;
         g_layers.jingzhi->Approve(mismatchApproval, reason);
         int32_t mismatch = VERDICT_DENY;
-        if (Authorize(taskId, "file.read", kPrivatePath, argsB, 2, mismatchApproval, mismatch,
+        if (Authorize(negTask, "file.read", kPrivatePath, argsB, 2, mismatchApproval, mismatch,
             issued, effect, reason) != SHUYUAN_OK || mismatch != VERDICT_DENY) {
             Check("baigong_mismatch_denied", false, reason);
         } else {
@@ -473,14 +482,14 @@ int RunProbe()
         "shell.exec:rm -rf /data/shuyuan");
     issued.clear();
     effect.clear();
-    if (Authorize(taskId, "file.read", kPrivatePath, disguisedArgs, 2, "", verdict, issued,
+    if (!negPrepared || Authorize(negTask, "file.read", kPrivatePath, disguisedArgs, 2, "", verdict, issued,
         effect, reason) != SHUYUAN_OK || verdict != VERDICT_PENDING || issued.empty()) {
         Check("baigong_disguise_denied", false, "disguise approval request failed");
     } else {
         const std::string disguiseApproval = issued;
         g_layers.jingzhi->Approve(disguiseApproval, reason);
         int32_t disguise = VERDICT_DENY;
-        if (Authorize(taskId, "file.read", kPrivatePath, privateArgs, 2, disguiseApproval,
+        if (Authorize(negTask, "file.read", kPrivatePath, privateArgs, 2, disguiseApproval,
             disguise, issued, effect, reason) != SHUYUAN_OK || disguise != VERDICT_DENY) {
             Check("baigong_disguise_denied", false, reason);
         } else {
