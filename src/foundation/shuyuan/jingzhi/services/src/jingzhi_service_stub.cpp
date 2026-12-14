@@ -117,6 +117,11 @@ int32_t JingzhiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             }
             return SHUYUAN_OK;
         }
+        case CONFIGURE_APPROVAL_TTL: {
+            const int32_t seconds = data.ReadInt32();
+            reply.WriteInt32(ConfigureApprovalTtl(seconds));
+            return SHUYUAN_OK;
+        }
         default:
             return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
     }

@@ -568,3 +568,14 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 首跑两次失败（已修）：① 第一版白名单只放审批三态，令终以 uid 1000 回写 `done` 时被拒（`baigong_finish_done=-4`、`terminal_acquire_race=FAIL`、配额 `allowed=60`）→ 终态加入 system 白名单；② 终态收紧后百工三条审批负向用例复用已 `done` 的任务 → 改为新建任务，而非放宽终态。
 - 证据 [`evidence/2026-12-14-task-status-policy/`](evidence/2026-12-14-task-status-policy/)。
 - 边界：system 非属主仍可把别人的任务标成终态（令终依赖 + uid 1000 共享身份）；两步伪造（先 `pending_approval` 再 `approved`）仍可绕过 PENDING 锁，但百工执行前仍要真实凭证；只覆盖灵台，令终 `TaskLedger` 状态机未合并；状态写入不进审计链。
+
+## 33. 审批凭证 TTL 的设备级证伪与过期语义（CR-022，2026-12-15）
+
+- 起因：① 默认 TTL 300 秒装不进一次 QEMU 前台运行（单次约 285 秒），“过期即拒”此前只有 host 证据；② `IssueApprovalLocked` 签发前会 `PruneExpiredApprovalsLocked`，过期条目被直接 `erase`，之后拿同一凭证来消费只能命中 `unknown approval id`——审计里分不清“过期重放”和“伪造 ID”。
+- 产品改动：新增 `LegacyPreAuthorizeBridge::ConfigureApprovalTtl(seconds)`（夹到 `[1, 86400]`，只影响此后签发的凭证，`IssueApprovalLocked` 入表前改写 `ttlSeconds`）；新增过期墓碑 `expiredApprovals_`（`deque<pair<id, expiredAt>>`，上限 256），清理/过期判定先记墓碑，`ConsumeApprovalForRequest` 与 `Approve` 在查表失败后先查墓碑，命中返回 `policy.approval.expired` / `EXPIRED`；消费路径补显式 TTL 判定，过期优先命中 `policy.approval.expired`（此前混在 `consume_failed` 里）。IPC 在 `IJingzhiService` 尾部追加 `CONFIGURE_APPROVAL_TTL = 9`，只接受 `uid 0`，非 root `-4`、越界 `-3`。
+- host 测试：`security` `result=PASS total=188 failed=0`（较 CR-021 的 175 增 13 项，新增 `TestApprovalTtl`：1 秒 TTL 签发→等 2 秒→`DENY + "approval expired"`；过期后 `Approve=EXPIRED`；清理后再消费仍 `expired`；伪造 ID 仍 `unknown`；恢复 300 秒后批准并消费；`0` 夹到 1 秒、`1000000` 夹到 86400 秒；过期路线入链且 `VerifyAudit` 通过）。
+- 镜像：`system_approval_ttl27b.img` 104,857,600 B `63e7eae4...`（`system_status_policy26.img` + 10 产物，`10/10 match`）；干净 `userdata_ttl27b.img` 运行前 `f20155a4...`，单次 285 s、`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：guard `41/41 ok`、`guard_rc=0`，新增 `configure_ttl_non_root_denied`（`configure_ttl_ret=-4`，失败码 72）；百工 `25/25 ok`、`result=PASS`，新增 `baigong_ttl_configured`（`ret=0`）、`baigong_ttl_issued`（`verdict=2`）、`baigong_ttl_expired`（`v=1 reason=approval expired`）、`baigong_ttl_restored`（`ret=0`）。审计尾读仍为 root 道（`baigong_audit_lane_routed=ok lane=root`），本轮新增记录落 root 道。
+- 首跑失败（测试自身，已修）：`system_approval_ttl27.img`（`5cc7d8dc...`）上百工 24/25，唯一失败是 `baigong_audit_boot_read=FAIL ret=0`——旧断言要求 `bootSeq >= 0`，等价于“读尾之前已有别的进程写过审计”；本轮百工先到，读到空链。空链在首启是合法状态，断言改为“尾读接口可用”，链健康仍由后续授权能否 `ALLOW` 证明（`INV-12` 的 faulty 会一律 DENY，百工不可能全绿）。
+- 证据 [`evidence/2026-12-15-approval-ttl/`](evidence/2026-12-15-approval-ttl/)。
+- 边界：TTL 只约束新签发凭证（改小不追溯已批准，改大不延长已发出）；墓碑 256 条，超出后过期凭证重新退化为 `unknown`（有界内存优先）；`ConfigureApprovalTtl` 认 `uid 0`，root 可把 TTL 调到 1 秒制造审批饥饿（root 本就是审批人，既有信任假设）；降级伪造仍只有 `baigong_disguise_denied` 一项，未扩成矩阵。

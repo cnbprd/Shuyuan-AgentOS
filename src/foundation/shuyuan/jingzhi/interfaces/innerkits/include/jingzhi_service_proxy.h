@@ -31,6 +31,7 @@ public:
         int32_t dataLabel, const std::string& approvalId, int32_t& verdict,
         std::string& issuedApprovalId, std::string& effectDigest, std::string& reason) override;
     int32_t GetAuditTail(int32_t limit, std::string& lines) override;
+    int32_t ConfigureApprovalTtl(int32_t seconds) override;
 
 private:
     static inline BrokerDelegator<JingzhiServiceProxy> delegator_;

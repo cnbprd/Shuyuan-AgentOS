@@ -1,0 +1,23 @@
+# CR-022 审批凭证 TTL 设备证据汇总
+
+## 镜像
+- system_approval_ttl27b.img: 104857600 B  sha256=63e7eae48ddb2256daa931e9b0bb3404dac21effdb159bdbe7eb39baeff2876a
+- userdata_ttl27b.img 运行前: 104,857,600 B  sha256=f20155a4e3494ae01ae6d4c8dfbfd8ecfa8a2216bacd2d71c8aa54a28ba109eb
+- userdata_ttl27b.img 运行后: 104857600 B  sha256=f87f5dcfa79793833e090c004061a88d561ca7c0d80d584e765c66221e6b034c（QEMU 运行会改写 userdata，与运行前不同是预期）
+- 注入基版: system_status_policy26.img（104,857,600 B 7ea042e4…），10 产物 10/10 match
+
+## 运行
+- qemu-system-x86_64，-smp 4 -m 2048，timeout 285s，QEMU_RC=124（按设计超时收尾）
+- Kernel panic 0、segfault 0
+
+## 断言计数
+- guard: 41 ok / 0 FAIL；guard_rc=0
+- baigong: 25 ok / 0 FAIL；result=PASS
+
+## 关键行
+  guard-ttl27b.log:[shuyuan-guard] configure_ttl_ret=-4
+  guard-ttl27b.log:[shuyuan-guard] configure_ttl_non_root_denied=ok
+  baigong-ttl27b.log:[shuyuan-baigong] baigong_ttl_configured=ok ret=0 task=T-1797267368788013-170-8
+  baigong-ttl27b.log:[shuyuan-baigong] baigong_ttl_issued=ok verdict=2 reason=sensitive file read requires approval
+  baigong-ttl27b.log:[shuyuan-baigong] baigong_ttl_expired=ok ret=0 v=1 reason=approval expired
+  baigong-ttl27b.log:[shuyuan-baigong] baigong_ttl_restored=ok ret=0

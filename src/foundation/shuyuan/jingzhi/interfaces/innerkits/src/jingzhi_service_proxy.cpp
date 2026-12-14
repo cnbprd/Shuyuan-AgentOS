@@ -205,5 +205,22 @@ int32_t JingzhiServiceProxy::GetAuditTail(int32_t limit, std::string& lines)
     return err;
 }
 
+int32_t JingzhiServiceProxy::ConfigureApprovalTtl(int32_t seconds)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteInt32(seconds);
+
+    int32_t error = Remote()->SendRequest(CONFIGURE_APPROVAL_TTL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    return reply.ReadInt32();
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

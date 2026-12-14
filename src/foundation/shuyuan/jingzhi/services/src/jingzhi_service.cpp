@@ -521,6 +521,23 @@ int32_t JingzhiService::GetAuditTail(int32_t limit, std::string& lines)
     return SHUYUAN_OK;
 }
 
+int32_t JingzhiService::ConfigureApprovalTtl(int32_t seconds)
+{
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    if (callerUid != SHUYUAN_UID_ROOT) {
+        // TTL 是审批链的时间边界，只能由审批人（root）设置。
+        // system 能申请审批，若能改 TTL 就能把凭证窗口拉长到自己方便的时刻。
+        HiLog::Warn(LABEL, "ConfigureApprovalTtl denied caller uid=%{public}d.", callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    if (seconds < 1 || seconds > 86400) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    securityBridge_.ConfigureApprovalTtl(seconds);
+    HiLog::Info(LABEL, "ConfigureApprovalTtl seconds=%{public}d caller=root.", seconds);
+    return SHUYUAN_OK;
+}
+
 int32_t JingzhiService::IsReady(bool& ready)
 {
     std::lock_guard<std::mutex> lock(mutex_);

@@ -313,7 +313,12 @@ int RunProbe()
         bootSeq = std::strtoll(bootTail.c_str(), nullptr, 10);
     }
     Log("[shuyuan-baigong] audit_boot_seq=%lld tail=%s", bootSeq, bootTail.c_str());
-    Check("baigong_audit_boot_read", bootSeq >= 0, "ret=" + std::to_string(bootTailRet));
+    // 首启空链是合法状态：没有记录就没有 tail。CR-022 实测暴露了旧断言
+    // `bootSeq >= 0` 的时序竞态——同镜像两次启动，谁先写第一条审计记录取决于
+    // 客户端启动顺序，先到的探针会看到空链而误判。这里只断言“尾读接口可用”；
+    // 链是否健康由后续授权能否 ALLOW（而不是被 faulty 一律 DENY）来证明。
+    Check("baigong_audit_boot_read", bootTailRet == SHUYUAN_OK,
+        "ret=" + std::to_string(bootTailRet) + " seq=" + std::to_string(bootSeq));
 
     std::string taskId;
     std::string collabId;
@@ -496,6 +501,51 @@ int RunProbe()
             Check("baigong_disguise_denied", true);
         }
     }
+
+    // 12b) CR-022：凭证 TTL 必须能在设备上被证伪。默认 300 秒装不进一次 QEMU
+    // 前台运行（单次约 285 秒），于是先把此后签发的窗口压到 5 秒，签发后等 6 秒
+    // 再消费；结果必须是 `approval expired`，而不是 `unknown approval id`——
+    // 后者说明凭证只是被清掉了，审计里分不清“过期重放”和“凭空伪造”。
+    std::string ttlTask;
+    std::string ttlCollab;
+    const bool ttlPrepared = PrepareTask(ttlTask, ttlCollab);
+    const int32_t ttlSetRet = g_layers.jingzhi->ConfigureApprovalTtl(5);
+    Check("baigong_ttl_configured", ttlPrepared && ttlSetRet == SHUYUAN_OK,
+        "ret=" + std::to_string(ttlSetRet) + " task=" + ttlTask);
+
+    issued.clear();
+    effect.clear();
+    int32_t ttlVerdict = VERDICT_DENY;
+    const bool ttlIssued = ttlPrepared && ttlSetRet == SHUYUAN_OK &&
+        Authorize(ttlTask, "file.read", kPrivatePath, privateArgs, 2, "", ttlVerdict, issued,
+            effect, reason) == SHUYUAN_OK &&
+        ttlVerdict == VERDICT_PENDING && !issued.empty();
+    Check("baigong_ttl_issued", ttlIssued,
+        "verdict=" + std::to_string(ttlVerdict) + " reason=" + reason);
+
+    if (ttlIssued) {
+        const std::string ttlApproval = issued;
+        ::sleep(6);
+        int32_t expiredVerdict = VERDICT_ALLOW;
+        std::string expiredIssued;
+        std::string expiredEffect;
+        std::string expiredReason;
+        const int32_t expiredRet = Authorize(ttlTask, "file.read", kPrivatePath, privateArgs, 2,
+            ttlApproval, expiredVerdict, expiredIssued, expiredEffect, expiredReason);
+        Check("baigong_ttl_expired",
+            expiredRet == SHUYUAN_OK && expiredVerdict == VERDICT_DENY &&
+            expiredReason == "approval expired",
+            "ret=" + std::to_string(expiredRet) + " v=" + std::to_string(expiredVerdict) +
+            " reason=" + expiredReason);
+    } else {
+        Check("baigong_ttl_expired", false, "approval was not issued");
+    }
+
+    // 12c) 恢复默认窗口：TTL 是配置项，不是一次性开关。恢复失败会让后续所有
+    // 审批请求都挤在 5 秒里，必须在同一轮里证明恢复动作真的生效。
+    const int32_t ttlRestoreRet = g_layers.jingzhi->ConfigureApprovalTtl(300);
+    Check("baigong_ttl_restored", ttlRestoreRet == SHUYUAN_OK,
+        "ret=" + std::to_string(ttlRestoreRet));
 
     // 13) 审计入口：把本次探针摘要写入知止审计链（结构化授权本身已逐条入链）。
     const int32_t auditRet = g_layers.jingzhi->Audit("baigong probe task=" + taskId +

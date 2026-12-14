@@ -16,10 +16,12 @@
 #include "shuyuan_security.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace OHOS {
@@ -119,6 +121,15 @@ public:
     /** 审计段大小上限（默认 4 MiB）。测试用来把轮转压到几十条记录内触发。 */
     void ConfigureAuditLogMaxBytes(size_t maxBytes);
 
+    /**
+     * 审批凭证有效期（秒，默认 300）。CR-022：
+     * 只影响此后签发的凭证，已签发凭证保留签发时的 TTL。
+     * 存在的理由有两个：一是让“过期即拒”能在单次启动窗口内被设备证据覆盖
+     * （300 秒装不进一次 QEMU 前台运行）；二是把 TTL 从散落常量变成单一配置点。
+     * 服务层限定 root 才可改：TTL 变更只影响新的审批请求，不影响已批准凭证。
+     */
+    void ConfigureApprovalTtl(int64_t seconds);
+
     /** 当前内存链的记录条数（含启动时恢复的记录）。 */
     size_t AuditRecordCount() const;
 
@@ -149,6 +160,9 @@ private:
         Verdict& verdict, std::string& reason);
     void AppendAudit(const ToolCallRequest& request, const PolicyDecision& decision);
     void PruneExpiredApprovalsLocked(int64_t now);
+    // 过期墓碑：清理后的凭证再被消费时，必须报“已过期”而不是“未知 ID”。
+    void RecordExpiredLocked(const std::string& approvalId);
+    bool KnownExpiredLocked(const std::string& approvalId) const;
 
     struct PendingApproval {
         Approval approval;
@@ -159,6 +173,8 @@ private:
 
     // 待审批表上限：防止调用方刷 approvalId 把内存撑爆。
     static constexpr size_t kMaxPendingApprovals = 64;
+    // 过期墓碑上限：只用于把“过期重放”和“伪造 ID”区分开，不需要无限记忆。
+    static constexpr size_t kMaxExpiredTombstones = 256;
 
     mutable std::mutex mutex_;
     PolicyEngine policy_;
@@ -176,6 +192,9 @@ private:
     AuditRateLimiter auditLimiter_;
     bool auditFaulty_ = false;
     std::unordered_map<std::string, PendingApproval> pendingApprovals_;
+    // 过期墓碑（id + 过期时刻），用于把“凭证过期”与“伪造 ID”在取证上分开。
+    std::deque<std::pair<std::string, int64_t>> expiredApprovals_;
+    int64_t approvalTtlSeconds_ = 300;
     TaskOwnerLookup taskOwnerLookup_;
     uint64_t requestSeq_ = 0;
 };

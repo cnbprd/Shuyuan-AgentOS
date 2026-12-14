@@ -173,6 +173,9 @@ bool LegacyPreAuthorizeBridge::IssueApprovalLocked(const ToolCallRequest& reques
         return false;
     }
     approvalId = decision.approval->approvalId;
+    // 策略层默认 300 秒；CR-022 起由桥统一改写为可配置 TTL，
+    // 让“过期即拒”能在设备上一次启动内被证伪，而不是只在主机上声明。
+    decision.approval->ttlSeconds = static_cast<int32_t>(approvalTtlSeconds_);
     effectDigest = decision.approval->exactEffectDigest;
     PendingApproval pending;
     pending.approval = *decision.approval;
@@ -201,7 +204,18 @@ bool LegacyPreAuthorizeBridge::ConsumeApprovalForRequest(const ToolCallRequest& 
     }
     auto it = pendingApprovals_.find(approvalId);
     if (it == pendingApprovals_.end()) {
+        if (KnownExpiredLocked(approvalId)) {
+            // 过期被清理后再来消费：必须报“已过期”，不能退化成“未知 ID”，
+            // 否则审计里分不清“过期重放”和“凭空伪造凭证”。
+            return reject("policy.approval.expired", "approval expired", Verdict::DENY);
+        }
         return reject("policy.approval.unknown", "unknown approval id", Verdict::DENY);
+    }
+    const int64_t nowEpoch = static_cast<int64_t>(std::time(nullptr));
+    if (nowEpoch > it->second.approval.issuedAtEpoch + it->second.approval.ttlSeconds) {
+        RecordExpiredLocked(approvalId);
+        pendingApprovals_.erase(it);
+        return reject("policy.approval.expired", "approval expired", Verdict::DENY);
     }
     if (!it->second.approved) {
         return reject("policy.approval.unconfirmed", "approval not confirmed",
@@ -491,11 +505,16 @@ LegacyPreAuthorizeBridge::ApprovalOutcome LegacyPreAuthorizeBridge::Approve(
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = pendingApprovals_.find(approvalId);
     if (it == pendingApprovals_.end()) {
+        if (KnownExpiredLocked(approvalId)) {
+            reason = "approval expired";
+            return ApprovalOutcome::EXPIRED;
+        }
         reason = "unknown approval id";
         return ApprovalOutcome::NOT_FOUND;
     }
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
     if (now > it->second.approval.issuedAtEpoch + it->second.approval.ttlSeconds) {
+        RecordExpiredLocked(approvalId);
         pendingApprovals_.erase(it);
         reason = "approval expired";
         return ApprovalOutcome::EXPIRED;
@@ -665,11 +684,46 @@ void LegacyPreAuthorizeBridge::PruneExpiredApprovalsLocked(int64_t now)
 {
     for (auto it = pendingApprovals_.begin(); it != pendingApprovals_.end();) {
         if (now > it->second.approval.issuedAtEpoch + it->second.approval.ttlSeconds) {
+            RecordExpiredLocked(it->first);
             it = pendingApprovals_.erase(it);
         } else {
             ++it;
         }
     }
+}
+
+void LegacyPreAuthorizeBridge::RecordExpiredLocked(const std::string& approvalId)
+{
+    if (approvalId.empty()) {
+        return;
+    }
+    expiredApprovals_.emplace_back(approvalId, static_cast<int64_t>(std::time(nullptr)));
+    while (expiredApprovals_.size() > kMaxExpiredTombstones) {
+        expiredApprovals_.pop_front();
+    }
+}
+
+bool LegacyPreAuthorizeBridge::KnownExpiredLocked(const std::string& approvalId) const
+{
+    for (const auto& item : expiredApprovals_) {
+        if (item.first == approvalId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void LegacyPreAuthorizeBridge::ConfigureApprovalTtl(int64_t seconds)
+{
+    // 夹到 [1, 86400]：0 或负数会让新凭证立即过期（等于把审批功能关掉），
+    // 超过一天则让“一次性凭证”长期悬空，都不该由配置随手设出来。
+    if (seconds < 1) {
+        seconds = 1;
+    } else if (seconds > 86400) {
+        seconds = 86400;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    approvalTtlSeconds_ = seconds;
 }
 
 bool LegacyPreAuthorizeBridge::Audit(const std::string& record, bool* throttled)
@@ -824,6 +878,7 @@ void LegacyPreAuthorizeBridge::Reset()
     trustedChain_.Clear();
     rootChain_.Clear();
     pendingApprovals_.clear();
+    expiredApprovals_.clear();
     requestSeq_ = 0;
 }
 

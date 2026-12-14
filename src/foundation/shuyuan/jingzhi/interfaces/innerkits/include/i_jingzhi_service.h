@@ -39,6 +39,8 @@ public:
         AUTHORIZE_TOOL_CALL = 7,
         // 审计尾读（只允许 root）。同样追加在尾部。
         GET_AUDIT_TAIL = 8,
+        // 审批凭证 TTL 配置（只允许 root）。继续尾部追加，不打乱既有槽位。
+        CONFIGURE_APPROVAL_TTL = 9,
     };
 
     /**
@@ -112,6 +114,18 @@ public:
      * 注意边界：审计链是内存实现，可读 ≠ 不可篡改 ≠ 可作司法证据。
      */
     virtual int32_t GetAuditTail(int32_t limit, std::string& lines) = 0;
+
+    /**
+     * 设置此后签发的一次性凭证有效期（秒，1..86400）。只允许 root。
+     *
+     * 存在理由：默认 300 秒装不进一次 QEMU 前台验证窗口（单次运行约 285 秒），
+     * 于是“过期即拒”长期只有主机测试、没有设备证据。把它做成可配置项后，
+     * 设备上可以设 5 秒、等 6 秒、再用凭证，直接观察 `approval expired`。
+     *
+     * 边界：只影响新签发的凭证；已签发凭证保留自己的 TTL。
+     * 因此 root 改小 TTL 不会让“已批准的凭证”提前失效，也不会延长已发出的凭证。
+     */
+    virtual int32_t ConfigureApprovalTtl(int32_t seconds) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.IJingzhiService");
 };

@@ -635,6 +635,64 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 证据 `evidence/2026-12-14-task-status-policy/`；说明见 `42-...md` §5.13、`14-...md` §32、
 > `SECURITY_MODEL.md` INV-18。
 
+## CR-022（2026-12-15）：审批凭证 TTL 只有主机证据，过期被清理后退化成“未知 ID”
+
+> **2026-12-15 关闭（CR-022）：凭证 TTL 不可在设备上证伪，且过期语义会被清理动作抹掉**
+>
+> 两个问题同源，都出在“凭证过期”这条路径上：
+>
+> ① **TTL 只在主机证明过**。默认 300 秒，单次 QEMU 前台运行上限约 285 秒，`sleep 305` 装不进去；
+> 此前所有“过期即拒”的结论都来自 host 测试，设备上从未观察到 `approval expired`。
+> 也就是说，`Approval::ttlSeconds` 在真实镜像里只是一行常量，没有任何一次运行能证伪它。
+>
+> ② **过期记录被清理后，再消费只能报“未知 ID”**。`IssueApprovalLocked` 每次签发前调用
+> `PruneExpiredApprovalsLocked`，把过期条目直接 `erase`；之后再拿这张凭证来消费，
+> 走到的是 `pendingApprovals_.find() == end()` 分支，返回 `policy.approval.unknown`
+> / `unknown approval id`。后果不是“放行”，而是**取证失真**：审计里分不清
+> “凭证过期后被重放”和“凭空伪造了一个 ID”——前者是时间边界在起作用，后者是攻击行为，
+> 两者在日志里长得一模一样。
+>
+> 修法：
+> - 新增 `ConfigureApprovalTtl(seconds)`（`LegacyPreAuthorizeBridge`），夹到 `[1, 86400]`，
+>   **只影响此后签发的凭证**；`IssueApprovalLocked` 在入表前把 `decision.approval->ttlSeconds`
+>   改写为当前配置。IPC 侧在 `IJingzhiService` **尾部**追加 `CONFIGURE_APPROVAL_TTL = 9`，
+>   服务层只接受 `uid 0`（`IPCSkeleton::GetCallingUid()`），非 root `-4`，越界 `-3`。
+> - 新增**过期墓碑**（`expiredApprovals_`，`deque<pair<id, expiredAt>>`，上限 256 条）：
+>   清理与过期判定都先记墓碑；`ConsumeApprovalForRequest` / `Approve` 在 `find()` 失败后
+>   先查墓碑，命中返回 `policy.approval.expired` / `ApprovalOutcome::EXPIRED`。
+>   真伪造的 ID 仍返回 `unknown`——墓碑只负责区分，不负责放宽。
+> - 消费路径补显式 TTL 判定（此前依赖 `ApprovalStore::Consume` 的返回值，policyId 记成
+>   `consume_failed`，与“摘要错配”混在一起）：现在过期优先命中 `policy.approval.expired`。
+>
+> host 测试：`security` 由 `175` 增至 `188`（新增 `TestApprovalTtl` 13 项：1 秒 TTL 签发 →
+> 等 2 秒 → 消费 `DENY + "approval expired"`；过期后 `Approve` 返回 `EXPIRED`；
+> 清理后再消费仍报 `expired`；伪造 ID 仍是 `unknown`；恢复 300 秒后正常批准并消费；
+> `0` 夹到 1 秒、`1000000` 夹到 86400 秒；过期路线入链且链可校验）。
+>
+> 设备验证：`system_approval_ttl27b.img` 104,857,600 B `63e7eae4...`（`system_status_policy26.img`
+> + 10 产物，`10/10 match`）；干净 `userdata_ttl27b.img` 运行前 `f20155a4...`；单次 285 s、
+> `QEMU_RC=124`、`Kernel panic` 0、`segfault` 0。guard `41/41 ok`、`guard_rc=0`——
+> 新增 `configure_ttl_non_root_denied`（`configure_ttl_ret=-4`，失败码 72）；
+> 百工 `25/25 ok`、`result=PASS`——新增 `baigong_ttl_configured`（`ret=0`）、
+> `baigong_ttl_issued`（`verdict=2`）、`baigong_ttl_expired`（`v=1 reason=approval expired`）、
+> `baigong_ttl_restored`（`ret=0`）。
+>
+> 首跑还抓到一个**测试自身的时序竞态**：`baigong_audit_boot_read` 原先断言 `bootSeq >= 0`，
+> 依赖“读尾之前已有别的进程写过审计”。`system_approval_ttl27.img` 上百工先到，读到空链，
+> 25 项里只挂这一条、`result=FAIL`。空链在首启是合法状态（没有记录就没有 tail），
+> 断言改为“尾读接口可用”，链是否健康仍由后续授权能否 `ALLOW` 证明；这不是放宽安全断言，
+> 是把“就绪”和“有证据”分开。
+>
+> 残余边界（明确不声明）：TTL 只约束**新签发**的凭证，root 把窗口改小不会让已批准凭证
+> 提前失效，改大也不会延长已发出的；墓碑只有 256 条，超出后过期凭证会重新退化成 `unknown`
+> （内存有界优先于语义完备）；`ConfigureApprovalTtl` 只认 `uid 0`，system(1000) 拿 `-4`，
+> 但 root 本身可把 TTL 调到 1 秒来制造审批饥饿——root 已是审批人，这是既有信任假设，不是新增面。
+> 降级伪造（请求头 `file.read` + 实参 `shell.exec`）本轮没有扩成矩阵，仍只有
+> `baigong_disguise_denied` 一项。
+>
+> 证据 `evidence/2026-12-15-approval-ttl/`；说明见 `14-QEMU五层SA验收记录.md` §33、
+> `42-百工首个受治理能力闭环.md` §5.14、`SECURITY_MODEL.md` INV-19。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

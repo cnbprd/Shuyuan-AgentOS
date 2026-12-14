@@ -474,6 +474,70 @@ void TestApprovalFlow()
     Expect(bridge.VerifyAudit(reason), "approval_audit_chain_valid", reason);
 }
 
+// CR-022：TTL 必须能被证伪，而不是只写在常量里。
+// 这里用 1 秒 TTL + 2 秒等待把“过期”压到可执行窗口内；设备上同一语义用 5 秒窗口验证。
+void TestApprovalTtl()
+{
+    LegacyPreAuthorizeBridge bridge;
+    Verdict verdict = Verdict::DENY;
+    std::string approvalId;
+    std::string digest;
+    std::string reason;
+
+    // 1) 1 秒 TTL 签发 -> 等 2 秒 -> 消费必须 DENY，且原因是 expired
+    bridge.ConfigureApprovalTtl(1);
+    Expect(bridge.RequestApproval("lingtai", "dispatch", 1000, verdict, approvalId, digest, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty(),
+        "ttl_request_pending", reason);
+    ::sleep(2);
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000, verdict, reason) &&
+        verdict == Verdict::DENY && reason == "approval expired",
+        "ttl_consume_expired", reason);
+
+    // 2) 过期后再审批：EXPIRED，而不是 NOT_FOUND（墓碑必须保留语义）
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::EXPIRED, "ttl_approve_expired", reason);
+
+    // 3) 已清理的凭证再消费：仍然 expired，不退化成 unknown
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000, verdict, reason) &&
+        verdict == Verdict::DENY && reason == "approval expired",
+        "ttl_tombstone_expired", reason);
+
+    // 4) 真伪造 ID 仍必须是 unknown：墓碑不能把未知 ID 也说成过期
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", "apr_deadbeef00000000", 1000,
+        verdict, reason) && verdict == Verdict::DENY && reason == "unknown approval id",
+        "ttl_unknown_still_unknown", reason);
+
+    // 5) 恢复 300 秒：新凭证在窗口内正常批准并可消费
+    bridge.ConfigureApprovalTtl(300);
+    Expect(bridge.RequestApproval("lingtai", "dispatch", 1000, verdict, approvalId, digest, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty(),
+        "ttl_restore_request_pending", reason);
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::OK, "ttl_restore_approve_ok", reason);
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000, verdict, reason) &&
+        verdict == Verdict::ALLOW, "ttl_restore_consume_allow", reason);
+
+    // 6) 边界：0 夹到 1 秒（不是“立即过期”），超大值夹到 86400 秒
+    bridge.ConfigureApprovalTtl(0);
+    Expect(bridge.RequestApproval("lingtai", "dispatch", 1000, verdict, approvalId, digest, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty(),
+        "ttl_clamp_min_pending", reason);
+    ::sleep(2);
+    Expect(bridge.PreAuthorizeWithApproval("lingtai", "dispatch", approvalId, 1000, verdict, reason) &&
+        verdict == Verdict::DENY && reason == "approval expired",
+        "ttl_clamp_min_expired", reason);
+    bridge.ConfigureApprovalTtl(1000000);
+    Expect(bridge.RequestApproval("lingtai", "dispatch", 1000, verdict, approvalId, digest, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty(),
+        "ttl_clamp_max_pending", reason);
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::OK, "ttl_clamp_max_approve_ok", reason);
+
+    // 7) 过期路线也要进审计链，且链仍可校验
+    Expect(bridge.VerifyAudit(reason), "ttl_audit_chain_valid", reason);
+}
+
 void TestAuditPersistence()
 {
     const std::string path = "/tmp/shuyuan_audit_test_" + std::to_string(::getpid()) + ".log";
@@ -1026,6 +1090,7 @@ int main()
     TestLegacyBridge();
     TestStructuredAuthorization();
     TestApprovalFlow();
+    TestApprovalTtl();
     TestAuditPersistence();
     TestAuditRotation();
     TestAuditThrottle();

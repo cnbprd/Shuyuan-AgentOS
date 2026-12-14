@@ -277,6 +277,12 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     }
     Check("approval_consume_untrusted_denied", verdict == VERDICT_DENY, 56);
 
+    // 2b1) CR-022：审批 TTL 是审批链的时间边界，只有审批人（root）能改。
+    // 非特权进程若能改 TTL，就能把凭证窗口拉长到自己方便的时刻。
+    const int32_t ttlRet = jingzhi->ConfigureApprovalTtl(5);
+    std::printf("[shuyuan-guard] configure_ttl_ret=%d\n", ttlRet);
+    Check("configure_ttl_non_root_denied", ttlRet == SHUYUAN_ERR_PERMISSION_DENIED, 72);
+
     // 2c. 审计入口：调用方不得自带身份前缀（否则审计链里能出现假的 uid:0）；
     // 普通记录可以写，但身份只能由服务端盖；尾读是 root 的取证面，非特权不给。
     const int32_t forgedAudit = jingzhi->Audit("uid:0 forged audit probe");
