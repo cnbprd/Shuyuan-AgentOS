@@ -469,6 +469,18 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 >
 > 残余边界：`subject` 与 UID 仍未绑定（需要组件身份注册表 + 审批 UI 展示真实主体，单改一处只会制造新的不一致）；`GetAuditTail` 是内存链的读取，不等于 WORM，也不等于可作司法证据（INV-5 仍标注“未成立”）；审计链仍在内存，重启即丢。证据 `evidence/2026-12-14-audit-identity/`。
 
+> **2026-12-14 关闭（CR-015）：审计链在内存，重启即抹掉证据；且“审计写不下去”没有定义行为**
+>
+> 这不是一条越权漏洞，而是一条**证据销毁**路径：`AuditChain` 纯内存，重启后 `seq` 从 0 重新开始。攻击者不需要 root、不需要删文件、不需要留痕，`reboot` 一次，“谁在什么时候读过 `/data/shuyuan/baigong/private.txt`”的全部记录就没了。对一个把“可追责”写进五层闭环的系统，这等于审计这一层只在单次开机内成立。
+>
+> 第二半更隐蔽：一旦把审计落盘，“文件写不进去 / 读回来对不上”就必须有明确语义。常见错法是忽略写失败继续放行（fail-open），或者让服务进入异常状态（等于用可用性换安全）。这两种在安全工程里都算错。
+>
+> 修法（`INV-12`）：`AuditLog` 以 `O_APPEND|O_CREAT|O_WRONLY`、`0600` 追加写，每条 `fdatasync`；记录序列化为 14 字段、各自十六进制编码后 `\t` 分隔单行（十六进制让分隔符与换行进不了记录边界，否则一条带 `\t` 的原文就能把“一行一条”撑破）；`AuditChain::Restore` 先 `VerifyRecords`（seq 连续 + prevHash 衔接 + 逐条哈希）再替换内存链；`ConfigureAuditLog` 把“文件不存在=全新设备”与“存在但校验不过=`auditFaulty_`”分开，后者**不覆盖原文件**（保留现场），四个授权入口一律 `DENY reason="audit log unavailable"`。
+>
+> 设备验证（同一张 `system_audit_persist19.img`，三轮各自用重做的干净 userdata）：boot1 `audit_boot_seq=0`、百工 19/19 `ok`、落盘 55 行；boot2 回填 boot1 的 `audit.log` 后 `audit_boot_seq=55`（正好是 boot1 末条 54 的下一条）、19/19 `ok`、续到 110 行；boot3 改掉第 1 条 `resource` 首字符一位后 `audit_boot_seq=-1`、首条授权 `ret=-4 v=1 reason=audit log unavailable`、`result=FAIL`（预期），篡改文件 `sha256` 未变。
+>
+> 残余边界（明确不声明）：无签名、无 WORM、无外部锚定，本地 root 可以把整条链按新内容重算重写——哈希链只防“改中间不改后面”，不防“整条重写”；`fdatasync` 不覆盖目录项，异常掉电可能截断最后一条（`Load` 只容忍最后一行无换行）；仍是 QEMU x86_64，未做真实掉电/内核崩溃。取证价值仍受 INV-5 限制。证据 `evidence/2026-12-14-audit-persistence/`；说明见 `42-...md` §5.7、`14-...md` §26。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

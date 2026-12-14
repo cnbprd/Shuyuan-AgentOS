@@ -487,4 +487,18 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - ABI 轮（旧 10 槽客户端 + 新 11 槽库）：`structured` / `cross-owner` / `v2` 三份探针 `result=PASS`，`shuyuan_baigong`、`shuyuan_closure_typed_test`、`shuyuan_guard_test` 等七个进程 `exit 0`，无 `segfault`。这一轮补上了上一版明确标注“只按只追加规则推断、没做旧客户端回归”的空缺。
 - 构建侧备注（非本仓改动）：本次 `gn gen` 在 `out/qemu-x86_64-linux/toolchain.ninja` 里生成了一条自指 stamp 边（`build obj/base/security/access_token/.../permission_definition_check.stamp: stamp <自身>`），ninja 报 `multiple rules generate`。确认全图仅此一条、语义为空依赖后删掉该行再构建；源码与 BUILD.gn 未改。
 - 证据 [`evidence/2026-12-14-audit-identity/`](evidence/2026-12-14-audit-identity/)（`qemu-audit-stamp.log`、`qemu-abi-regress.log`、`baigong-result.log`、`abi-*.log`、`SHA256SUMS`）。
-- 边界：盖章解决“归属”不解决“内容真实”，调用方仍可写任意文本；审计链仍是内存实现，无 WORM/外部锚定；`GetAuditTail` 只对 root 开放，UI 侧取证入口未做；`subject` 仍自报（CR-014 已收窄，仅受信面内）。仍是 QEMU x86_64。
+- 边界：盖章解决“归属”不解决“内容真实”，调用方仍可写任意文本；审计链仍是内存实现，无 WORM/外部锚定（**落盘与启动回放已在第 26 节补上**）；`GetAuditTail` 只对 root 开放，UI 侧取证入口未做；`subject` 仍自报（CR-014 已收窄，仅受信面内）。仍是 QEMU x86_64。
+
+## 26. 审计链落盘 + 启动回放 + 篡改即拒（2026-12-14）
+
+- 起因：第 25 节之后还剩一条最容易被利用的边界——**审计链在内存，重启即归零**。攻击者不需要删任何文件，重启一次，“谁在什么时候读过私有文件”的记录自己就没了。本轮把它补成“落盘 + 启动校验回放 + 审计不可信即拒授权”。
+- 产品改动（`jingzhi/security/`）：`AuditLog`（`O_APPEND|O_CREAT|O_WRONLY`、`0600`、每条 `fdatasync`）；`SerializeAuditRecord` / `ParseAuditRecord`（14 字段各十六进制编码、`\t` 分隔单行，分隔符与换行进不了记录边界）；`AuditChain::Restore`（先 `VerifyRecords` 再替换内存链）；桥接层 `ConfigureAuditLog` / `AuditFaulty` / `AuditRecordCount`；服务 `OnStart` 建 `/data/shuyuan/jingzhi`（`0700`）并配置 `/data/shuyuan/jingzhi/audit.log`；`GetAuditTail` 行格式加 `seq`，变成 `<seq> <hash 前 16 位> <decision> <resource>`。
+- fail-closed 语义：文件不存在 = 全新设备（清链，正常）；文件存在但读不了或校验不过 = `auditFaulty_ = true`，**不覆盖原文件**，`PreAuthorize` / `RequestApproval` / `PreAuthorizeWithApproval` / `AuthorizeToolCall` 一律 `DENY reason="audit log unavailable"`。
+- host 测试：新增 `TestAuditPersistence` 15 项（落盘行数与内存一致、最后一行是原文记录、回放后链仍有效且仍可授权、回放后继续追加、篡改一字节即 `faulty` 且拒授权、路径不可写即 `faulty` 且拒授权），`result=PASS total=89 failed=0`。
+- 镜像：`system_audit_persist19.img` 104,857,600 B `51eea88c...`（由 `system_dispatch_verify15.img` + 9 个产物注入，`qemu-verify-image.sh` 9/9 `match`）；三次启动各自用一份从 `userdata_CR15_clean0.img` 重做的干净 userdata，绝不复用。
+- boot1（全新设备）：`userdata_persist19_boot1.img` 运行前 `de9d23df...`；`audit_boot_seq=0`、`baigong_audit_boot_read=ok`、百工 19 项全 `ok`、`result=PASS`；`/shuyuan/jingzhi/audit.log` 37,026 B、55 行（seq 0–54）。
+- boot2（原样回填 boot1 的 `audit.log`，uid/gid 1000、`0600`、写入后 `cat` 回读 `cmp` 字节一致）：`audit_boot_seq=55`、`baigong_audit_boot_read=ok`、百工 19 项全 `ok`、`result=PASS`；`audit.log` 续到 74,206 B、110 行。`55` 正好是 boot1 最后一条 54 的下一条，证明回放的是磁盘上那条链，而不是重启后又从 0 起一条。
+- boot3（把第 1 条 `resource` 字段首字符改掉一位，保持字段合法）：`audit_boot_seq=-1`、`baigong_audit_boot_read=FAIL`、首条授权 `baigong_public_read_allow=FAIL ret=-4 v=1 bytes=0 reason=audit log unavailable`、`baigong_private_request_pending=FAIL audit log unavailable`、`result=FAIL`——这轮的 `FAIL` 是**预期结果**，判定看那行 `reason` 而不是退出码；篡改文件 `sha256` 在 boot3 后未变（服务没有“顺手覆盖”掉现场）。
+- 三次运行的 QEMU 进程退出码均为 `124`（`timeout` 正常收尾），无 `Kernel panic`、无 `segfault`。
+- 证据 [`evidence/2026-12-14-audit-persistence/`](evidence/2026-12-14-audit-persistence/)（三轮 `qemu-*.log`、三份 `baigong-result.*.log`、两份 `audit.log`、`SHA256SUMS`）。
+- 边界：无签名、无 WORM、无外部锚定，本地 root 可整链重算重写（哈希链只防“改中间不改后面”，不防“整条重写”）；`fdatasync` 不覆盖目录项，异常掉电可能截断最后一条，`Load` 只容忍最后一行无换行；仍是 QEMU x86_64。

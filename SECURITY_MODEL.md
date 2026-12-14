@@ -58,7 +58,7 @@
 | **INV-2** | 任务级读与写都必须校验属主；属主查询失败即 fail-closed | `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` 走 `CheckTaskOwnership`；写动作（`AttachTask` / `SetTaskDeadline` / `TransitionTask` / `FinishTask` / 资源）统一走 `EnforceWriteOwnership` | guard 28 项（授权类 22 项 + 审批负向 3 项 + 审计入口 3 项）PASS；CR11 跨属主 `attach` / `deadline` 无凭证 `-4`、持凭证 `0`、重放 `-4` | **Lingzhong 任务读写与资源借入/查询/释放的属主负向已成立**；Lingtai 元数据读仍公开；灵台未登记任务对特权放行（见 INV-8 边界） |
 | **INV-3** | `task.*` 不得仅凭 UID 自动放行；跨 Agent 派发/收口必须走 `agent.delegate` 审批，审批绑定精确效果且一次性 | `PolicyEngine`：`task.dispatch` / `task.finish` → `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 负责签发/确认/消费；服务层审批人固定 root；执行层（和鸣 `DispatchPlan`、令终 `FinishTask`）对特权跨属主 fail-closed `-4`；带凭证入口见 INV-8 | 知止安全核心 56/56；guard 28 项；CR08 审批五项；CR09 跨属主三项；CR10 V2 六项 | **执行点已接（白名单式）**：和鸣/令终两处有凭证才放行；灵台状态机未接；非白名单动词仍不经过敬止 |
 | **INV-4** | 持久状态写入必须原子；半写/损坏必须 fail-closed；离线恢复必须停服务、备份旧主 WAL、不得静默覆盖 | `TaskLedger` / `ResourceLedger` WAL；`RestoreWalFile`：校验归档 → 临时文件复验 → 硬链接备份 → `rename` → 父目录 `fsync` | 主机 182/182、17 个 WAL 模式 138 项；`task_archive_restore_file` 20 项；恢复 API 导出 | **库级成立**；服务级自动恢复、真实掉电/崩溃恢复未做 |
-| **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）；当前无 WORM、无外部锚定、无轮转；入口按 IPC 调用方 UID 盖章（2026-12-14） | 知止安全核心 44/44；审计篡改可定位；QEMU：`baigong_audit_stamped=ok`，尾部读回 `uid:0 pid:135 ...` | **未成立**（可追责一项已成立、可持久一项仍不成立）：重启即丢，本地 root 可改；不得宣称“不可篡改” |
+| **INV-5** | 审计必须可验证、只追加、可追责；内存哈希链不能当持久证据 | `AuditChain`（SHA-256 前向哈希）+ `AuditLog` 落盘（2026-12-14，见 INV-12）；无 WORM、无外部锚定、无轮转；入口按 IPC 调用方 UID 盖章 | 知止安全核心 44/44；审计篡改可定位；QEMU：`baigong_audit_stamped=ok`，尾部读回 `uid:0 pid:135 ...`；三次启动回放：`audit_boot_seq` `0` → `55` → `-1`（篡改即拒） | **仍未成立**（可追责、可持久两项已成立；不可篡改/不可否认仍不成立）：无签名无 WORM，本地 root 可整链重写；不得宣称“不可篡改” |
 | **INV-6** | 外部暴露面不得裸奔；LAN/多租户必须经认证网关与租户隔离 | 当前仅 SAMGR 系统内访问；无网络监听；无 access token | 代码中无 LAN 服务；`GetTaskOwner` 等仅系统内 | **当前 system-local 成立**；LAN 目标未实现 |
 | **INV-7** | `root` / `system` 是受信管理面，不是租户边界；不得用“特权 UID 放行”冒充多租户隔离 | `IsPrivilegedUid()` 显式放行；文档标注 | guard 证明非特权被拒；未做 root 跨租户测试 | **已接受风险**；产品对外不得宣称租户隔离 |
 | **INV-8** | 特权代他人执行必须持凭证：凭证绑定 `subject=uid:<caller>` 与精确动作（`dispatch:<planId>` / `finish:<taskId>` / `attach:<taskId>` / `deadline:<taskId>` / `transition:<taskId>`），一次性、非属主才需要 | `LingzhongService::EnforceWriteOwnership(taskId, verb, approvalId)` 统一网关；和鸣 `DispatchPlanWithApproval`、令终 `FinishTaskWithApproval` / `AttachTaskWithApproval` / `SetTaskDeadlineWithApproval` / `TransitionTaskWithApproval` → 敬止 `PreAuthorizeWithApproval`；`Approval.singleUse`；`ComputeEffectDigest` 覆盖 action 串 | CR10：派发/收口六项；CR11：`attach` 无凭证 `-4`、拿 attach 凭证改 T2 截止时间 `-4`、`attach` 持凭证 `0`、重放 `-4`、`deadline` 持凭证 `0`、重放 `-4`；`transition` 空凭证 `-4`、拿 transition 凭证打 T1 `-4`、持凭证 `0`（`PLANNING`）、重放 `-4`；十项全 `ok`；V2 六项仍 `ok` | **五个任务写动作成立**：属主本人不需要凭证；资源借入/释放只有 fail-closed，没有 `*WithApproval` 变体；灵台未登记（NOT_FOUND）的纯本地任务对特权身份放行；灵台状态机宏观拦截未接；TTL 过期已在 clean10 设备验证（`-4`），降级伪造设备侧未跑；`taskId` 仍是 `legacy-task-<uid>` 占位，任务绑定靠 action 串 |
@@ -67,7 +67,9 @@
 
 | **INV-10** | 执行器在动资源前必须确认“本任务确实派发给了本协作实例”；派发关系与任务生命周期分开表达；已收口任务不得再执行 | `ILingtaiService::VerifyDispatch(taskId, collabId)`（`dispatchCollab` 匹配 + 未进终态）；`shuyuan_baigong::ExecuteRead` 固定顺序 `VerifyDispatch` → 知止授权 → 读取 | QEMU dispatch-verify：`baigong_undispatched_execute_denied`（`-7` stage=1）、`baigong_wrong_collab_denied`（`-7` stage=1）、`baigong_execute_allow`（错 collab 后仍读到 34 B `26a0da88...`）、`dispatch_verify_ok`（`0`）、`dispatch_verify_wrong_denied`（`-7`）全 `ok` | **百工这一个执行入口成立**；新增执行器必须同样接入，否则又是旁路；`collabId` 可猜，动作门槛仍靠知止；派发关系在内存 |
 
-| **INV-11** | 审计记录的身份必须由服务端按 IPC 调用方 UID 盖章，调用方不得自带身份前缀；审计读回只对 root 开放 | `JingzhiService::Audit`（`uid:<uid> pid:<pid> <原文>`，`uid:` 前缀 → `-4`）；`GetAuditTail`（`-4` if caller != root，上限 64 条）；`LegacyPreAuthorizeBridge::AuditTail` | QEMU audit-stamp：`baigong_audit_stamped=ok`（尾部 `uid:0 pid:135 ...`）；guard（uid 2000）`audit_forged_uid_denied`（`-4`）、`audit_write_allowed`（`0`）、`audit_tail_non_root_denied`（`-4`），退出码 57/58/59 未触发、`exit 0` | **写入归属成立**；原文仍是自由文本（调用方可写任意内容，只是盖了自己的章）；链在内存、无 WORM、无外部锚定，取证价值受 INV-5 限制 |
+| **INV-11** | 审计记录的身份必须由服务端按 IPC 调用方 UID 盖章，调用方不得自带身份前缀；审计读回只对 root 开放 | `JingzhiService::Audit`（`uid:<uid> pid:<pid> <原文>`，`uid:` 前缀 → `-4`）；`GetAuditTail`（`-4` if caller != root，上限 64 条）；`LegacyPreAuthorizeBridge::AuditTail` | QEMU audit-stamp：`baigong_audit_stamped=ok`（尾部 `uid:0 pid:135 ...`）；guard（uid 2000）`audit_forged_uid_denied`（`-4`）、`audit_write_allowed`（`0`）、`audit_tail_non_root_denied`（`-4`），退出码 57/58/59 未触发、`exit 0` | **写入归属成立**；原文仍是自由文本（调用方可写任意内容，只是盖了自己的章）；取证价值受 INV-5 限制 |
+
+| **INV-12** | 审计链必须落盘并在启动时校验回放；**审计不可信时授权必须 fail-closed**（宁可全拒，不可无记录地放行） | `AuditLog`（`O_APPEND|O_CREAT|O_WRONLY` 0600，每条 `fdatasync`）；`SerializeAuditRecord`/`ParseAuditRecord`（14 字段十六进制、`\t` 单行）；`AuditChain::Restore`（先 `VerifyRecords` 再替换）；`ConfigureAuditLog`（不存在=全新设备清链；校验失败=`auditFaulty_`，不覆盖原文件）；`auditFaulty_` → `PreAuthorize`/`RequestApproval`/`PreAuthorizeWithApproval`/`AuthorizeToolCall` 一律 `DENY reason="audit log unavailable"` | host `89/89`（含 `TestAuditPersistence` 15 项：落盘行数与内存一致、最后一行是原文记录、回放后链仍有效且仍可授权、回放后继续追加、篡改一个字节即 `faulty` 且拒授权、路径不可写即 `faulty` 且拒授权）；QEMU 三次启动（同一 `system_audit_persist19.img`）：boot1 `audit_boot_seq=0` + 百工 19/19 `ok` + 55 条落盘；boot2 回填 boot1 文件后 `audit_boot_seq=55` + 19/19 `ok` + 续到 110 条；boot3 改 1 字节后 `audit_boot_seq=-1`、首条授权 `ret=-4 v=1 reason=audit log unavailable`、`result=FAIL`（预期），且篡改文件 `sha256` 未变 | **重启不丢 + 不可信即拒成立**；**不声明不可伪造**：无签名、无 WORM、无外部锚定，本地 root 可整链重算重写；`fdatasync` 不覆盖目录项，异常掉电可能截断最后一条（`Load` 只容忍最后一行无换行） |
 
 ### 3.1 不变量与代码的对应
 
@@ -78,7 +80,8 @@
 - `PolicyEngine::Evaluate`：`task.dispatch` / `task.finish` 不再返回 ALLOW，改为 `NEEDS_APPROVAL`；`LegacyPreAuthorizeBridge` 把它映射为 `VERDICT_PENDING`，没有审批令牌就不执行。
 - `LingtaiService::VerifyDispatch`（INV-10）：空参 → `-3`；非特权 → `-4`；任务不存在 → `-2`；`dispatchCollab != collabId` 或状态为终态 → `-7`；否则 `0`。**不按 `status == "dispatched"` 判**：知止消费审批后回写 `approved`，派发关系由 `dispatchCollab` 独立表达。
 - `shuyuan_baigong::ExecuteRead`（INV-10）：先 `VerifyDispatch`，失败即返回（stage=1，不触碰凭证）；再 `AuthorizeToolCall`（stage=2）；最后 `ReadFile`（stage=3）。错误 collab 的尝试不会消耗已批准凭证。
-- `JingzhiService::Audit` / `GetAuditTail`（INV-11）：`Audit` 先拒 `uid:` 开头（防伪造章，`-4`），再把 `uid:<callerUid> pid:<callerPid> ` 前缀拼到原文前写入哈希链；任何 uid 都能写，但只能写“自己的”记录。`GetAuditTail(limit)` 只接受 root，`limit<=0` → `-3`，上限截到 64 条，返回 `<hash 前 16 位> <decision> <resource>` 按行拼接。两者都追加在 `IJingzhiService` 末尾（`GET_AUDIT_TAIL = 8`），不改既有槽位。
+- `JingzhiService::Audit` / `GetAuditTail`（INV-11）：`Audit` 先拒 `uid:` 开头（防伪造章，`-4`），再把 `uid:<callerUid> pid:<callerPid> ` 前缀拼到原文前写入哈希链；任何 uid 都能写，但只能写“自己的”记录。`GetAuditTail(limit)` 只接受 root，`limit<=0` → `-3`，上限截到 64 条，返回 `<seq> <hash 前 16 位> <decision> <resource>` 按行拼接。两者都追加在 `IJingzhiService` 末尾（`GET_AUDIT_TAIL = 8`），不改既有槽位。
+- `AuditLog` / `AuditChain::Restore` / `ConfigureAuditLog`（INV-12）：`AuditLog` 以 `O_APPEND|O_CREAT|O_WRONLY`、`0600` 追加写，每条 `fdatasync`；一条记录序列化为 14 个字段各做十六进制编码、`\t` 分隔单行（十六进制是为了让分隔符/换行/控制字符进不了记录边界）。`Load` 只允许最后一行没有换行（掉电截尾），其余视为损坏。`Restore` 先 `VerifyRecords`（seq 连续 + prevHash 衔接 + 逐条哈希）再替换内存链。`ConfigureAuditLog(path)` 三态：文件不存在=全新设备（清链）；读回且校验通过=回放；读不了或校验不过=`auditFaulty_ = true` 且**不覆盖原文件**。`auditFaulty_` 为真时四个授权入口一律 `DENY + reason="audit log unavailable"`，不抛异常，服务层照常回 `OK+DENY`。
 - `HemingService::DispatchPlan`：空 planId → `-3`；`steps` 超过 `HEMING_MAX_PLAN_STEPS_BYTES = 64 KiB` → `-3`；然后查灵台属主，任务不存在 → `-2`，非属主且非特权 → `-4`。
 - `TaskLedger::RestoreWalFile`：归档缺失/校验失败/空归档/复制/`link`/`rename`/父目录 `fsync` 失败均返回错误；失败时尽量保留旧主 WAL；调用方必须先停服务/关闭账本。
 
@@ -119,7 +122,7 @@
 
 ### 5.3 审计与 `/data/local/tmp`
 
-- 审计：当前是内存 `AuditChain`，有哈希链与篡改定位，但没有 WORM、没有外部锚定、没有轮转；重启即丢。**Unresolved：是否把审计落盘作为 P0 阻塞项，尚未拍板。**
+- 审计：`AuditChain` 有哈希链与篡改定位，2026-12-14 起已落盘并在启动时校验回放（`/data/shuyuan/jingzhi/audit.log`，每条 `fdatasync`，不可信即拒授权）；仍没有 WORM、没有签名、没有外部锚定、没有轮转，本地 root 可整链重写。**Unresolved：WORM/外部锚定/签名是否作为 P0 阻塞项，尚未拍板。**
 - `/data/local/tmp` WAL 回退：真实存在，`0600`，仅在主路径失败后使用。**Unresolved：是否允许作为产品回退路径，尚未拍板；当前只能标“最后回退”，不能标“已批准”。**
 
 ### 5.4 特权 UID
@@ -246,7 +249,9 @@ ABI 回归：首版把 `AuthorizeToolCall` 插在 `IsReady` 后，旧 `shuyuan_s
 
 审计身份盖章（2026-12-14）：核对 CR-014 时发现上一版写错了——非特权调用方在 `AuthorizeToolCall` 入口就被 `untrusted caller uid=` 拒掉，真正裸奔的是 `Audit(record)`：只做空串检查，任何 uid 都能往哈希链追加任意文本。本轮改为服务端按 `GetCallingUid/Pid` 盖章，拒 `uid:` 自报前缀（`-4`），并追加 root-only 的 `GetAuditTail`（消息码 8）。设备 `system_audit_stamp17.img` + 干净 `userdata_audit17.img`：`baigong_audit_stamped=ok ret=0 lines=8`，尾部末行 `598b91b5412d2a9b recorded uid:0 pid:135 baigong probe task=T-...-181-3 result=PASS`；guard（uid 2000）三项新断言走退出码 57/58/59，`exit 0` 即全过。同轮做**旧客户端 + 新库 ABI 回归**：`system_abi_regress16.img`（新库 + `atomic14` 里的旧 `shuyuan_status` 97,216 B / 10 槽虚表），七个客户端进程全 `exit 0`、无 `segfault`、`structured` / `cross-owner` / `v2` 三份探针 `result=PASS`。证据 `evidence/2026-12-14-audit-identity/`。
 
-边界：5.1 的百工探针仍是 root 单进程自批；5.2 已补 system 申请 / root 批准 / system 消费，但审批人仍只有 root 一个 UID，无多级审批、双人规则、审批 UI 与持久化/外部锚定；凭证仅内存；任务属主绑定不等于证书身份，`subject` 仍是自报值——但非特权在入口即被拒，自称只存在于 root/system 受信面内（CR-014 已收窄，不再是“任意进程可冒充”）；审计入口已按调用方 UID 盖章（INV-11），但仍是自由文本、内存链、无 WORM，取证价值受 INV-5 限制；百工只实现 `file.read`，回执是字符串而非 typed receipt；派发锚定只覆盖百工这一个执行入口；未做真实掉电/内核崩溃、3A6000 真机。完整说明见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md)。
+审计落盘与启动回放（2026-12-14）：INV-11 只解决了“谁写的”，没解决“重启还在不在”。此前审计链纯内存，攻击者重启一次就白拿。本轮 `AuditLog` 以 `0600` 追加写、每条 `fdatasync`，记录序列化成 14 个字段各做十六进制编码、`\t` 分隔单行（分隔符与换行都进不了记录边界）；`AuditChain::Restore` 先 `VerifyRecords` 再替换内存链；`ConfigureAuditLog` 把“文件不存在（全新设备，清链）”与“存在但校验不过（`auditFaulty_`，不覆盖原文件）”分开，后者让四个授权入口一律 `DENY reason="audit log unavailable"`。host `89/89`（`TestAuditPersistence` 15 项）。设备同一张 `system_audit_persist19.img` 跑三次：boot1 干净 userdata → `audit_boot_seq=0`、百工 19/19 `ok`、落盘 55 条（seq 0–54，37,026 B）；boot2 把这份 `audit.log` 原样回填新干净 userdata → `audit_boot_seq=55`、19/19 `ok`、续到 110 条（`55` 正好是 boot1 最后一条 54 的下一条，证明回放的是磁盘那条链而不是新起一条）；boot3 改掉第 1 条 `resource` 首字符一位 → `audit_boot_seq=-1`、首条授权 `ret=-4 v=1 reason=audit log unavailable`、`result=FAIL`（预期），篡改文件 `sha256` 未变（没被服务覆盖）。证据 `evidence/2026-12-14-audit-persistence/`。
+
+边界：5.1 的百工探针仍是 root 单进程自批；5.2 已补 system 申请 / root 批准 / system 消费，但审批人仍只有 root 一个 UID，无多级审批、双人规则、审批 UI 与持久化/外部锚定；凭证仅内存；任务属主绑定不等于证书身份，`subject` 仍是自报值——但非特权在入口即被拒，自称只存在于 root/system 受信面内（CR-014 已收窄，不再是“任意进程可冒充”）；审计已按调用方 UID 盖章（INV-11）并落盘回放（INV-12），但原文仍是自由文本、无签名/无 WORM/无外部锚定，本地 root 可整链重算重写，取证价值受 INV-5 限制；百工只实现 `file.read`，回执是字符串而非 typed receipt；派发锚定只覆盖百工这一个执行入口；未做真实掉电/内核崩溃、3A6000 真机。完整说明见 [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md)。
 
 ---
 
@@ -262,7 +267,7 @@ ABI 回归：首版把 `AuthorizeToolCall` 插在 `IsReady` 后，旧 `shuyuan_s
 
 **未决问题：**
 
-1. 审计落盘/WORM/外部锚定是否作为 P0 阻塞项；
+1. 审计 WORM/外部锚定/签名是否作为 P0 阻塞项（落盘与启动回放已于 2026-12-14 落地，见 INV-12）；
 2. `/data/local/tmp` WAL 回退是否保留；
 3. `task.*` 已 fail-closed 到 `NEEDS_APPROVAL`，签发/确认/一次性消费 IPC 已在代码中闭环，审批人工具已在 QEMU 上跑通 root 自批；CR10 已跑通跨 UID 三段式（system 申请 → root 审批 → system 持凭证）。仍待定：审批 UI、审批存储持久化、独立 approver UID（示例 1050）、审批超时/撤销策略；
 4. CR-004 的 QEMU 4 轮并发是否足够，是否补真机/多轮压力；
