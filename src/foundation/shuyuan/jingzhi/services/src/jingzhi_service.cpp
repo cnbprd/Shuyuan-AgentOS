@@ -12,6 +12,7 @@
 #include <cctype>
 #include <cstdint>
 #include <set>
+#include <vector>
 
 namespace OHOS {
 using HiviewDFX::HiLog;
@@ -443,9 +444,46 @@ int32_t JingzhiService::Audit(const std::string& record)
     if (record.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    if (!securityBridge_.Audit(record)) {
+    // 审计入口允许任何 uid 调用（未来 app 级 Agent 要自己留痕），但身份必须由
+    // 服务端按内核 UID 盖章，不能由调用方自报。否则任意进程都能往哈希链里写
+    // "uid:0 ..." 冒充 root，审计就退化成“谁都能写的记事本”。
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
+    if (record.rfind("uid:", 0) == 0) {
+        HiLog::Warn(LABEL, "Audit rejected: caller-supplied identity prefix uid=%{public}d "
+            "pid=%{public}d.", callerUid, callerPid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    const std::string stamped = "uid:" + std::to_string(callerUid) + " pid:" +
+        std::to_string(callerPid) + " " + record;
+    if (!securityBridge_.Audit(stamped)) {
         HiLog::Error(LABEL, "Audit record rejected by security bridge.");
         return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    return SHUYUAN_OK;
+}
+
+int32_t JingzhiService::GetAuditTail(int32_t limit, std::string& lines)
+{
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    if (callerUid != SHUYUAN_UID_ROOT) {
+        // 取证面只给 root：system 能写审计，但不该能整段读走别人的行为记录。
+        HiLog::Warn(LABEL, "GetAuditTail denied caller uid=%{public}d.", callerUid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    if (limit <= 0) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    constexpr size_t kMaxTail = 64;
+    const size_t capped = static_cast<size_t>(limit) > kMaxTail ? kMaxTail :
+        static_cast<size_t>(limit);
+    const std::vector<std::string> tail = securityBridge_.AuditTail(capped);
+    lines.clear();
+    for (size_t i = 0; i < tail.size(); ++i) {
+        if (i != 0) {
+            lines += "\n";
+        }
+        lines += tail[i];
     }
     return SHUYUAN_OK;
 }

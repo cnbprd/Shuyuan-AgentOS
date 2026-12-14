@@ -252,6 +252,22 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     }
     Check("approval_consume_untrusted_denied", verdict == VERDICT_DENY, 56);
 
+    // 2c. 审计入口：调用方不得自带身份前缀（否则审计链里能出现假的 uid:0）；
+    // 普通记录可以写，但身份只能由服务端盖；尾读是 root 的取证面，非特权不给。
+    const int32_t forgedAudit = jingzhi->Audit("uid:0 forged audit probe");
+    std::printf("[shuyuan-guard] forged_audit_ret=%d\n", forgedAudit);
+    Check("audit_forged_uid_denied", forgedAudit == SHUYUAN_ERR_PERMISSION_DENIED, 57);
+
+    const int32_t plainAudit = jingzhi->Audit("guard audit probe");
+    std::printf("[shuyuan-guard] plain_audit_ret=%d\n", plainAudit);
+    Check("audit_write_allowed", plainAudit == SHUYUAN_OK, 58);
+
+    std::string guardTail;
+    const int32_t guardTailRet = jingzhi->GetAuditTail(4, guardTail);
+    std::printf("[shuyuan-guard] audit_tail_ret=%d\n", guardTailRet);
+    Check("audit_tail_non_root_denied",
+        guardTailRet == SHUYUAN_ERR_PERMISSION_DENIED, 59);
+
     // 3. 找到 demo 的任务并确认属主不是自己。
     int32_t owner = -1;
     if (!WaitVictimReady(lingtai, targetTask, 120, owner)) {

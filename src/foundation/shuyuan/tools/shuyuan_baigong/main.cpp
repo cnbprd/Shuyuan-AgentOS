@@ -45,6 +45,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
@@ -476,6 +477,19 @@ int RunProbe()
     const int32_t auditRet = g_layers.jingzhi->Audit("baigong probe task=" + taskId +
         " result=" + std::string(g_failed == 0 ? "PASS" : "FAIL"));
     Check("baigong_audit", auditRet == SHUYUAN_OK, "ret=" + std::to_string(auditRet));
+
+    // 13b) 审计盖章：root 读回尾部，必须看到服务端按内核 UID 盖的章，
+    // 且本条记录就是刚才那次写入（原文里有本任务的 taskId）。
+    std::string auditTail;
+    const int32_t tailRet = g_layers.jingzhi->GetAuditTail(8, auditTail);
+    const std::string expectStamp = "uid:" + std::to_string(getuid()) + " pid:";
+    const bool stampOk = tailRet == SHUYUAN_OK && !auditTail.empty() &&
+        auditTail.find(expectStamp) != std::string::npos &&
+        auditTail.rfind("baigong probe task=" + taskId) != std::string::npos;
+    Check("baigong_audit_stamped", stampOk, "ret=" + std::to_string(tailRet) +
+        " lines=" + std::to_string(std::count(auditTail.begin(), auditTail.end(), '\n') + 1));
+
+    Log("[shuyuan-baigong] audit_tail=%s", auditTail.c_str());
 
     Log("[shuyuan-baigong] task=%s collab=%s uid=%d failed=%d", taskId.c_str(),
         collabId.c_str(), static_cast<int>(getuid()), g_failed);

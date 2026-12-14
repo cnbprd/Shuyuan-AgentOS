@@ -37,6 +37,8 @@ public:
         PRE_AUTHORIZE_WITH_APPROVAL = 6,
         // 结构化工具调用授权。追加在尾部，避免打乱既有虚表槽位。
         AUTHORIZE_TOOL_CALL = 7,
+        // 审计尾读（只允许 root）。同样追加在尾部。
+        GET_AUDIT_TAIL = 8,
     };
 
     /**
@@ -98,6 +100,18 @@ public:
         const std::string& action, const std::string& resource, const std::string& argsDigest,
         int32_t dataLabel, const std::string& approvalId, int32_t& verdict,
         std::string& issuedApprovalId, std::string& effectDigest, std::string& reason) = 0;
+
+    /**
+     * 读审计链尾部（只允许 root）。`lines` 为按行拼接的文本，每行
+     * `<hash 前 16 位> <decision> <原文>`，最后一行是最新记录。
+     *
+     * 存在理由有两个：一是让“审计可查”不只是一句声明；二是让审计入口
+     * 的调用方盖章（见 Audit）有可验证的落点——root 能读回 `uid:<uid> pid:<pid>`
+     * 前缀，非特权调用方无法伪造这个前缀。
+     *
+     * 注意边界：审计链是内存实现，可读 ≠ 不可篡改 ≠ 可作司法证据。
+     */
+    virtual int32_t GetAuditTail(int32_t limit, std::string& lines) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.IJingzhiService");
 };

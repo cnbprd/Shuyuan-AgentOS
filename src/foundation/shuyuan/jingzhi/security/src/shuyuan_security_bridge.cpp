@@ -512,6 +512,26 @@ bool LegacyPreAuthorizeBridge::VerifyAudit(std::string& reason) const
     return auditChain_.Verify(reason);
 }
 
+std::vector<std::string> LegacyPreAuthorizeBridge::AuditTail(size_t limit) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> lines;
+    if (limit == 0) {
+        return lines;
+    }
+    const auto& records = auditChain_.Records();
+    const size_t begin = records.size() > limit ? records.size() - limit : 0;
+    lines.reserve(records.size() - begin);
+    for (size_t i = begin; i < records.size(); ++i) {
+        const AuditRecord& record = records[i];
+        // 只给哈希前缀：完整哈希留给 VerifyAudit，尾读是取证概览而不是校验接口。
+        const std::string hashPrefix = record.hash.size() > 16 ? record.hash.substr(0, 16) :
+            record.hash;
+        lines.push_back(hashPrefix + " " + record.decision + " " + record.resource);
+    }
+    return lines;
+}
+
 void LegacyPreAuthorizeBridge::Reset()
 {
     std::lock_guard<std::mutex> lock(mutex_);

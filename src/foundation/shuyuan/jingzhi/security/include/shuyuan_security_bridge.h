@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace OHOS {
 namespace Shuyuan {
@@ -92,6 +93,13 @@ public:
 
     /** 校验审计链完整性。 */
     bool VerifyAudit(std::string& reason) const;
+
+    /**
+     * 读审计链尾部，供 root 取证与 UI 展示。每行格式：
+     * `<hash 前 16 位> <decision> <原文>`。哈希链本身是内存实现，
+     * 可读不等于可作司法证据（见 SECURITY_MODEL 的 INV-5 边界）。
+     */
+    std::vector<std::string> AuditTail(size_t limit) const;
 
     /** 测试/OnStop 用：清空任务污点、审批和审计链。 */
     void Reset();

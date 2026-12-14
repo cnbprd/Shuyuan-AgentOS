@@ -30,6 +30,7 @@ public:
         const std::string& action, const std::string& resource, const std::string& argsDigest,
         int32_t dataLabel, const std::string& approvalId, int32_t& verdict,
         std::string& issuedApprovalId, std::string& effectDigest, std::string& reason) override;
+    int32_t GetAuditTail(int32_t limit, std::string& lines) override;
 
 private:
     static inline BrokerDelegator<JingzhiServiceProxy> delegator_;

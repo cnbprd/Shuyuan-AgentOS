@@ -107,6 +107,16 @@ int32_t JingzhiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             }
             return SHUYUAN_OK;
         }
+        case GET_AUDIT_TAIL: {
+            int32_t limit = data.ReadInt32();
+            std::string lines;
+            int32_t err = GetAuditTail(limit, lines);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteString(lines);
+            }
+            return SHUYUAN_OK;
+        }
         default:
             return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
     }

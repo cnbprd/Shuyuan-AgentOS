@@ -26,6 +26,8 @@ ARTIFACTS=(
     "${BUILD_DIR}/shuyuan/lingtai/liblingtai_interfaces.z.so|/system/lib64/liblingtai_interfaces.z.so|0100755"
     "${BUILD_DIR}/shuyuan/heming/libheming_service.z.so|/system/lib64/libheming_service.z.so|0100644"
     "${BUILD_DIR}/shuyuan/heming/libheming_interfaces.z.so|/system/lib64/libheming_interfaces.z.so|0100755"
+    "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_service.z.so|/system/lib64/libjingzhi_service.z.so|0100644"
+    "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_interfaces.z.so|/system/lib64/libjingzhi_interfaces.z.so|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_status|/system/bin/shuyuan_status|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong|/system/bin/shuyuan_baigong|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client|/system/bin/shuyuan_closure_typed_client|0100755"

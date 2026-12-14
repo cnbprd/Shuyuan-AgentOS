@@ -184,5 +184,26 @@ int32_t JingzhiServiceProxy::AuthorizeToolCall(const std::string& subject,
     return err;
 }
 
+int32_t JingzhiServiceProxy::GetAuditTail(int32_t limit, std::string& lines)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteInt32(limit);
+
+    int32_t error = Remote()->SendRequest(GET_AUDIT_TAIL, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        lines = reply.ReadString();
+    }
+    return err;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

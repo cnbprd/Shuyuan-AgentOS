@@ -55,6 +55,8 @@ check /system/lib64/liblingtai_service.z.so     "${BUILD_DIR}/shuyuan/lingtai/li
 check /system/lib64/liblingtai_interfaces.z.so  "${BUILD_DIR}/shuyuan/lingtai/liblingtai_interfaces.z.so"
 check /system/lib64/libheming_service.z.so      "${BUILD_DIR}/shuyuan/heming/libheming_service.z.so"
 check /system/lib64/libheming_interfaces.z.so   "${BUILD_DIR}/shuyuan/heming/libheming_interfaces.z.so"
+check /system/lib64/libjingzhi_service.z.so     "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_service.z.so"
+check /system/lib64/libjingzhi_interfaces.z.so  "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_interfaces.z.so"
 check /system/bin/shuyuan_status                "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_status"
 check /system/bin/shuyuan_baigong               "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong"
 check /system/bin/shuyuan_closure_typed_client  "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client"
@@ -64,4 +66,4 @@ if [[ "${fail}" -ne 0 ]]; then
     exit 1
 fi
 
-echo "image verification OK (7/7 match)"
+echo "image verification OK (9/9 match)"
