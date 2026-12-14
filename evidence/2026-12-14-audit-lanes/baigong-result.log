@@ -1,0 +1,32 @@
+[shuyuan-baigong] uid=0 probe start
+[shuyuan-baigong] baigong_sa_ready=ok
+[shuyuan-baigong] audit_boot_seq=0 tail=0 28cca023662f8bbf needs_approval trusted /data/shuyuan/baigong/private.txt
+[shuyuan-baigong] baigong_audit_boot_read=ok ret=0
+[shuyuan-baigong] baigong_task_chain=ok task=T-1797248938927972-183-4 collab=C-3003
+[shuyuan-baigong] baigong_public_read_allow=ok ret=0 v=0 bytes=23 sha256:4a232819cd3743f1dc660bc47af6032ac5b4d8d242434fb9c741fa1a9d7bf9ff reason=public file read
+[shuyuan-baigong] baigong_undispatched_execute_denied=ok task=T-1797248940003972-183-7 ret=-7 stage=1
+[shuyuan-baigong] baigong_private_request_pending=ok approval=apr_292eaed9344890a4
+[shuyuan-baigong] baigong_unconfirmed_pending=ok
+[shuyuan-baigong] baigong_approve_ok=ok ret=0
+[shuyuan-baigong] baigong_wrong_collab_denied=ok ret=-7 stage=1
+[shuyuan-baigong] baigong_execute_allow=ok bytes=34 sha256:26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7
+[shuyuan-baigong] baigong_receipt_digest=ok
+[shuyuan-baigong] baigong_finish_done=ok ret=0 state=done
+[shuyuan-baigong] baigong_no_approval_pending=ok
+[shuyuan-baigong] baigong_replay_denied=ok
+[shuyuan-baigong] baigong_shell_denied=ok
+[shuyuan-baigong] baigong_mismatch_denied=ok
+[shuyuan-baigong] baigong_disguise_denied=ok
+[shuyuan-baigong] baigong_audit=ok ret=0
+[shuyuan-baigong] baigong_audit_stamped=ok ret=0 lines=8
+[shuyuan-baigong] baigong_audit_lane_routed=ok lane=trusted
+[shuyuan-baigong] audit_tail=10 9abe4c17ddb4917c deny trusted rm -rf /data/shuyuan
+11 7ff3898714af0102 needs_approval trusted /data/shuyuan/baigong/private.txt
+12 7f8c080b31680428 needs_approval trusted /data/shuyuan/baigong/private.txt
+13 ebb0b279bf27b969 deny trusted /data/shuyuan/baigong/private.txt
+14 26726812ea2b18b9 needs_approval trusted /data/shuyuan/baigong/private.txt
+15 12c3d9c12efe49c5 needs_approval trusted /data/shuyuan/baigong/private.txt
+16 0f5b7ead1c32adeb deny trusted /data/shuyuan/baigong/private.txt
+17 08797916191c3d93 recorded trusted uid:0 pid:134 baigong probe task=T-1797248938927972-183-4 result=PASS
+[shuyuan-baigong] task=T-1797248938927972-183-4 collab=C-3003 uid=0 failed=0
+[shuyuan-baigong] result=PASS

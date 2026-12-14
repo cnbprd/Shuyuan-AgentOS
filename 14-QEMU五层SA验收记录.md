@@ -514,3 +514,14 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 同轮修掉两个“源码改对、设备没变”的坑：① guard 单次读 `/data/shuyuan_demo_task.txt` 的启动竞态（改为 `WaitTaskIdFromFile(90)`），closure 的 `lingzhong SA null` 加 60 s `waitRemote` 重试；② 注入清单缺 `shuyuan_closure_client`（设备由 `shuyuan_closure_delay.sh` `exec` 它），此前镜像里一直跑 2026-12-10 的旧二进制，现补成 10 产物。
 - 证据 [`evidence/2026-12-14-audit-throttle/`](evidence/2026-12-14-audit-throttle/)。
 - 边界：轮转只在 host 触发过（设备 4 MiB 需 6000+ 条，60 条/分钟要跑一小时以上，单次 QEMU 300 s 做不到）；轮转后历史只剩“边界段末条 + 当前段”，是刻意有界，但取证窗口变短；限流只能减缓证据稀释（约 45 分钟仍可挤掉 4 MiB 窗口），每主体独立流未做。
+
+## 28. 审计分道：受信证据与非特权洪水物理隔离（CR-017，2026-12-14）
+
+- 起因：第 27 节的日志上界是**所有主体共用一个窗口**。非特权进程只要肯花约 45 分钟就能把 `audit.log` 推满、触发轮转，把 root 的证据一起删掉；限流只是减速，没有改变“谁都能挤掉谁”。另外限流表只有 8 个桶且“复用最旧桶”，换 8 个 uid 轮一圈就能把已限流 uid 的配额清零。
+- 产品改动：`LegacyPreAuthorizeBridge` 拆成两条道——`auditChain_/auditLog_`（不受信）与 `trustedChain_/trustedLog_`（受信，路径 `<path>.trusted`），按调用方 UID（0/1000 → 受信）路由；`ConfigureAuditLog` 一次配置两道、各自回放/轮转/校验；`ToolCallRequest` 增 `callerUid`（只用于分道，不进效果摘要）；`AuditTail` 两道合并输出，行格式加 `lane`；`VerifyAudit` 双道校验；限流桶 8 → 64 且只回收过期桶、满则拒绝新 uid；超长记录由静默截断改为拒绝（服务层 `-3`）。
+- host 测试：`result=PASS total=145 failed=0`（`TestAuditLanes` + 桶表满两项 + 超长拒绝两项）。
+- 镜像：`system_audit_lane22.img` 104,857,600 B `85ad7118...`（`system_dispatch_verify15.img` + 10 产物，`qemu-verify-image.sh` `10/10 match`）；`userdata_lane22.img` 运行前 `e040a4c6...`（由 `userdata_CR15_clean0.img` 重做），单次 285 s，`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：百工 20/20 `ok`，含 `baigong_audit_lane_routed=ok lane=trusted`；guard 29/29 `ok`，`flood_allowed=59 first_denied_at=59 unexpected=0`、`guard_rc=0`；9 个服务全 `exit 0`。
+- 落盘结果（`debugfs` 取出后离线解码）：`audit.log` 37,640 B / 60 条（seq 0–59）/ 59 条洪水，全部 `uid:2000`；`audit.log.trusted` 36,402 B / 54 条 / **0 条洪水**，主体为 `uid:1000` 31、`baigong` 14、`approver` 5、`legacy.audit` 2、`A-1001` 1。
+- 证据 [`evidence/2026-12-14-audit-lanes/`](evidence/2026-12-14-audit-lanes/)。
+- 边界：只有两条道，非特权之间仍互相淹没；受信文件仍可被 root 改写、无 WORM；空文件与被删不可区分；轮转仍未在设备触发；磁盘上界变为 16 MiB（两道各 4 MiB × 当前段+历史段）。
