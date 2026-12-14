@@ -451,3 +451,13 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 百工同一轮：`shuyuan_baigong exit code : 0`、`result=PASS`、`failed=0`、`baigong_shell_denied=ok`、`baigong_disguise_denied=ok`；`shuyuan_closure_typed_test exit code : 0`、`shuyuan_guard_test exit code : 0`、`owner-root/owner-system rc=0`；无 `Kernel panic`。
 - 证据 [`evidence/2026-12-14-lingtai-pending-lock/`](evidence/2026-12-14-lingtai-pending-lock/)（`qemu-owner11.log`、`baigong-result.log`、三段式日志、`guard.log`、`SHA256SUMS`）。
 - 边界：第一版只封 `pending_approval`；未申请审批的 `pending` 普通任务仍可派发，公开 `file.read` 的 `ALLOW` 不落 `approved`，完整能力声明/白名单未做；root/system 特权管理面仍可置 `approved`；审批人仍只有 root 一个 UID；状态查询与派发是两次独立 IPC，存在 TOCTOU 窗口；无多级审批、双人规则、审批 UI、持久化/外部锚定。另修了两处测试启动时序（百工就绪 60 秒重试、typed 等待 SA 60 秒），不是安全策略变更。
+
+## 23. 灵台派发预占：TOCTOU 收口（2026-12-14）
+
+- 产品/架构：`system_dispatch_atomic14.img` 由 `system_pending_lock12.img` 复制，用 `scripts/qemu-inject-shuyuan.sh` 注入 7 个产物（写后 `dump` 回读 `cmp` 逐字节校验）：`liblingtai_service.z.so` 57,560 B `ac972922...`、`liblingtai_interfaces.z.so` 27,336 B `f2457ca9...`、`libheming_service.z.so` 58,520 B `4bfd8275...`、`libheming_interfaces.z.so` 21,544 B `2be02360...`、`shuyuan_status` 97,216 B `e7e847b1...`、`shuyuan_baigong` 51,816 B `66d144f6...`、`shuyuan_closure_typed_client` 30,224 B `fb61757b...`。userdata `userdata_dispatch_atomic20.img`（运行前 `cc44db6e...`、运行后 `aa223d50...`）由 `scripts/qemu-clean-userdata.sh` 从 `userdata_CR15_clean0.img` 生成。
+- 接口：`ILingtaiService` 尾部追加 `BEGIN_DISPATCH=9` / `ABORT_DISPATCH=10`，不改既有槽位；两个方法只对 root / system 开放。灵台在同一 `mutex_` 内完成“校验 + 置 `dispatched` + 记 `collabId` + 记预占前状态”，`AbortDispatch` 按 `collabId` 精确回滚。
+- 判定：任务不存在 `-2`；`pending_approval` `-4`；终态 `-7`；同一 `collabId` 重试 `0`；不同 `collabId` `-7`。和鸣删除状态预检，改为“本地占位 → 原子预占 → 失败撤回”，派发资格的唯一判定点变成灵台；带审批路径先消费凭证再预占，预占失败即作废该凭证且不派发。
+- 设备断言（全部 `ok`）：`structured_pending_dispatch_denied`（`-4`）、`dispatch_reserve_ok`（`0`）、`dispatch_double_reserve_denied`（`-7`）、`dispatch_wrong_abort_denied`（`-7`）、`dispatch_abort_ok`（`0`）、`structured_post_approval_dispatch_ok`（`0` / `C-3005`）、`structured_redispatch_denied`（`-7`）。
+- 同轮回归：任务 `T-1797236774193692-182-1`、凭证 `apr_df49e21926817a9e`；读取 34 B、SHA-256 `26a0da88...`；`v2-probe` CR-010 十项 + V2 全部 `ok`；百工 `T-1797237127901443-182-4` / `C-3002` / `failed=0` / `result=PASS`；`shuyuan_baigong`、`owner-root`、`owner-system`、`approver`、`typed`、`guard`、`demo` 均 `exit 0`；无 `Kernel panic`。旧版 `shuyuan_closure_test`（uid 1100）`exit 10`，与上一轮基线一致，未计入通过项。
+- 证据 [`evidence/2026-12-14-lingtai-dispatch-reservation/`](evidence/2026-12-14-lingtai-dispatch-reservation/)（`qemu-dispatch-atomic.log`、三段式日志、`cross-owner-probe.log`、`v2-probe.log`、`baigong-result.log`、`guard.log`、`SHA256SUMS`）。
+- 边界：审批消费与派发预占仍是两次跨 SA 调用，无两阶段提交；预占失败只作废凭证、不误放行，但无事务回滚。`AbortDispatch` 仅被探针覆盖。任务表与预占状态在内存，重启清空。未申请审批的 `pending` 任务仍可派发。仍是 QEMU x86_64。

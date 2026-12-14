@@ -1,0 +1,14 @@
+[shuyuan-guard] uid=2000 target=T-2001
+[shuyuan-guard] verdict1=1 reason=verb not in server allowlist: rm-rf
+[shuyuan-guard] allow_prefix_rejected=ok
+[shuyuan-guard] verdict2=1 reason=untrusted caller uid=2000
+[shuyuan-guard] untrusted_uid_rejected=ok
+[shuyuan-guard] approval_request verdict=1 id= reason=untrusted caller uid=2000
+[shuyuan-guard] approval_request_untrusted_denied=ok
+[shuyuan-guard] approve_ret=-4 reason=
+[shuyuan-guard] approval_approve_non_root_denied=ok
+[shuyuan-guard] approval_consume_untrusted_denied=ok
+[shuyuan-guard] wait victim timeout, ret=-2
+[shuyuan-guard] victim task not ready or owner invalid: -1
+[shuyuan-guard] result=FAIL
+guard_rc=27
