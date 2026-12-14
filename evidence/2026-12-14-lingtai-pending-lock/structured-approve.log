@@ -1,0 +1,6 @@
+[shuyuan-cross-owner] uid=0 mode=structured-approver-approve
+[shuyuan-structured] root approve id=apr_1c54bb38e70f498e ret=0 reason=confirmed by approver uid=0
+[shuyuan-cross-owner] structured_root_approve_ok=ok
+[shuyuan-structured] root consume other-owner task=T-1797210957637052-182-1 ret=0 verdict=1 reason=task owner mismatch
+[shuyuan-cross-owner] structured_root_cannot_consume_other_task=ok
+[shuyuan-structured] result=PASS

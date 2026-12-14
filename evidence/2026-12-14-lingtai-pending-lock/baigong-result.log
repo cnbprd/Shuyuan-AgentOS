@@ -1,0 +1,18 @@
+[shuyuan-baigong] uid=0 probe start
+[shuyuan-baigong] baigong_sa_ready=ok
+[shuyuan-baigong] baigong_task_chain=ok task=T-1797210960092945-182-3 collab=C-3001
+[shuyuan-baigong] baigong_public_read_allow=ok digest=sha256:4a232819cd3743f1dc660bc47af6032ac5b4d8d242434fb9c741fa1a9d7bf9ff
+[shuyuan-baigong] baigong_private_request_pending=ok approval=apr_d6da482c3ade1c71
+[shuyuan-baigong] baigong_unconfirmed_pending=ok
+[shuyuan-baigong] baigong_approve_ok=ok ret=0
+[shuyuan-baigong] baigong_execute_allow=ok bytes=34 sha256:26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7
+[shuyuan-baigong] baigong_receipt_digest=ok
+[shuyuan-baigong] baigong_finish_done=ok ret=0 state=done
+[shuyuan-baigong] baigong_no_approval_pending=ok
+[shuyuan-baigong] baigong_replay_denied=ok
+[shuyuan-baigong] baigong_shell_denied=ok
+[shuyuan-baigong] baigong_mismatch_denied=ok
+[shuyuan-baigong] baigong_disguise_denied=ok
+[shuyuan-baigong] baigong_audit=ok ret=0
+[shuyuan-baigong] task=T-1797210960092945-182-3 collab=C-3001 uid=0 failed=0
+[shuyuan-baigong] result=PASS

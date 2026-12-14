@@ -450,6 +450,8 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 
 > **2026-12-14 CR-012 补强：审批人分离**：新增 `--structured-approver-request/approve/consume` 设备探针，证明 system(1000) 只能申请、不能自批（`Approve` 返回 `-4`）；root(0) 独立审批后，root 用自己的 UID 消费 system 的凭证仍被 `task owner mismatch` 拒绝；system 最终消费 `verdict=ALLOW reason=approval consumed, approver uid=0`，读取私有文件 34 B、SHA-256 `26a0da88...`，重放 `DENY`。这补上了“root 单进程自批”的证明缺口，但审批人仍只有 root 一个 UID，未证明多级/双人审批、UI、持久化。干净 `userdata_baigong_owner10.img`（`scripts/qemu-clean-userdata.sh` 删除旧 WAL/marker）同一轮复跑百工：`shuyuan_baigong result=PASS`、`baigong_shell_denied=ok`、`baigong_disguise_denied=ok`，typed `exit 0`。镜像 `system_baigong8.img`（`fcf766ae...`）+ `userdata_baigong_owner10.img`（运行前 `c75bbc5f...`、运行后 `0357b223...`）；证据 `evidence/2026-12-14-structured-approver-separation/`。
 
+> **2026-12-14 CR-012 补强：灵台 PENDING 锁**：此前 `LingtaiService::UpdateTaskStatus` 接受任意非空状态，`HemingService::DispatchPlan` 只查任务属主，知止 PENDING/ALLOW 不回写灵台，导致“审批中”任务仍可被属主派发。本轮补第一版状态锁：知止 PENDING 回写 `pending_approval`，只有持凭证消费后的 ALLOW 回写 `approved`（公开 `file.read` 的 ALLOW 不落 `approved`），回写失败 fail-closed；和鸣派发前查任务状态，`pending_approval` 返回 `-4`；灵台对 `pending_approval` 加锁，只允许转 `approved` 或终止态，重复置 `pending_approval` 幂等。设备 `system_pending_lock12.img` + 干净 `userdata_pending_lock16.img`：system 申请后 `structured_pending_dispatch_denied=ok`（`-4`），root 批准、system 消费后 `structured_post_approval_dispatch_ok=ok`（`0`/`C-3003`），百工 `result=PASS`、`failed=0`，typed/guard 均 `exit 0`，无 `Kernel panic`。边界：只封 `pending_approval`，未申请审批的 `pending` 任务仍可派发；root/system 特权管理面仍可置 `approved`，审批人仍只有 root 一个 UID；状态查询与派发是两次独立 IPC，存在 TOCTOU 窗口。证据 `evidence/2026-12-14-lingtai-pending-lock/`。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

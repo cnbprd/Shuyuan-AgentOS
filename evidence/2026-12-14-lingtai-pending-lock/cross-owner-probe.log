@@ -1,0 +1,22 @@
+[shuyuan-cross-owner] uid=1000 mode=cross-owner-probe
+[shuyuan-cross-owner] cross dispatch task=T-1797168021753870-151-3 ret=-4 collab=
+[shuyuan-cross-owner] cross_owner_dispatch_denied=ok
+[shuyuan-cross-owner] cross finish task=T-1797168021753870-151-3 ret=-4 state=
+[shuyuan-cross-owner] cross_owner_finish_denied=ok
+[shuyuan-cross-owner] result=PASS
+[shuyuan-cross-owner] uid=1000 mode=cross-owner-probe
+[shuyuan-cross-owner] uid=1000 mode=cross-owner-probe
+[shuyuan-cross-owner] cross dispatch task=T-1797210960680591-182-5 ret=-4 collab=
+[shuyuan-cross-owner] cross_owner_dispatch_denied=ok
+[shuyuan-cross-owner] cross finish task=T-1797210960680591-182-5 ret=-4 state=
+[shuyuan-cross-owner] cross_owner_finish_denied=ok
+[shuyuan-cross-owner] structured owner task=T-1797210960680591-182-5 ret=0 verdict=1 reason=task owner mismatch
+[shuyuan-cross-owner] structured_cross_owner_denied=ok
+[shuyuan-cross-owner] result=PASS
+[shuyuan-cross-owner] cross dispatch task=T-1797210960680591-182-5 ret=-4 collab=
+[shuyuan-cross-owner] cross_owner_dispatch_denied=ok
+[shuyuan-cross-owner] cross finish task=T-1797210960680591-182-5 ret=-4 state=
+[shuyuan-cross-owner] cross_owner_finish_denied=ok
+[shuyuan-cross-owner] structured owner task=T-1797210960680591-182-5 ret=0 verdict=1 reason=task owner mismatch
+[shuyuan-cross-owner] structured_cross_owner_denied=ok
+[shuyuan-cross-owner] result=PASS

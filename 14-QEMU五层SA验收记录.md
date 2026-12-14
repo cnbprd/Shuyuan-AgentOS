@@ -442,3 +442,12 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 证据 [`evidence/2026-12-14-structured-approver-separation/`](evidence/2026-12-14-structured-approver-separation/)（`qemu-owner10.log`、`baigong-result.log`、三段式日志、`SHA256SUMS`）。
 - CI：`compliance` #175（run `49149636679`）success；`host-tests` 未因本提交触发（workflow 路径不含 `jingzhi/security/**`），本地 `73/73`。
 - 边界：只证明 system 申请 / root 批准 / system 消费；未证明多级审批、双人规则、审批 UI、持久化/外部锚定，root 仍是唯一审批 UID。
+
+## 22. 灵台 PENDING 锁（2026-12-14）
+
+- 产品/架构：`system_pending_lock12.img` 从 `system_pending_lock11.img` 复制，替换 `liblingtai_service.z.so`（51,968 B，SHA-256 `ced66555...`）、`shuyuan_baigong`（51,816 B，`ddc2d355...`）、`shuyuan_closure_typed_client`（30,224 B，`7d5f6d7e...`）、`libjingzhi_service.z.so`（135,024 B，`34735fd6...`）；`libheming_service.z.so` 57,520 B、`e5c442e0...`；`shuyuan_status` 95,576 B、`bdb11981...`。
+- 状态锁：知止 `AuthorizeToolCall` 在 `PENDING` 时回写灵台 `pending_approval`；只有“持凭证消费后的 `ALLOW`”回写 `approved`，公开 `file.read` 的 `ALLOW` 不落 `approved`，不会清掉其他待批申请的锁；回写失败 fail-closed。和鸣 `DispatchPlan` / `DispatchPlanWithApproval` 在属主校验后查询任务状态，`pending_approval` 返回 `-4`，查询失败也拒绝；灵台 `UpdateTaskStatus` 对 `pending_approval` 加锁，只允许转为 `approved` 或终止态，重复置 `pending_approval` 幂等。
+- 正向/负向：system(1000) 申请 `file.read` 得到 `PENDING` + `apr_1c54bb38e70f498e`；system 自批 `-4`；此时 `DispatchPlan` 返回 `-4`（`structured_pending_dispatch_denied=ok`）；root 批准 `0`、root 消费 `DENY task owner mismatch`；system 消费 `ALLOW` 后读取 34 B、SHA-256 `26a0da88...`，`DispatchPlan` 返回 `0` / `collab=C-3003`（`structured_post_approval_dispatch_ok=ok`）；重放 `DENY unknown approval id`。
+- 百工同一轮：`shuyuan_baigong exit code : 0`、`result=PASS`、`failed=0`、`baigong_shell_denied=ok`、`baigong_disguise_denied=ok`；`shuyuan_closure_typed_test exit code : 0`、`shuyuan_guard_test exit code : 0`、`owner-root/owner-system rc=0`；无 `Kernel panic`。
+- 证据 [`evidence/2026-12-14-lingtai-pending-lock/`](evidence/2026-12-14-lingtai-pending-lock/)（`qemu-owner11.log`、`baigong-result.log`、三段式日志、`guard.log`、`SHA256SUMS`）。
+- 边界：第一版只封 `pending_approval`；未申请审批的 `pending` 普通任务仍可派发，公开 `file.read` 的 `ALLOW` 不落 `approved`，完整能力声明/白名单未做；root/system 特权管理面仍可置 `approved`；审批人仍只有 root 一个 UID；状态查询与派发是两次独立 IPC，存在 TOCTOU 窗口；无多级审批、双人规则、审批 UI、持久化/外部锚定。另修了两处测试启动时序（百工就绪 60 秒重试、typed 等待 SA 60 秒），不是安全策略变更。

@@ -1,0 +1,9 @@
+[shuyuan-cross-owner] uid=1000 mode=structured-approver-request
+[shuyuan-structured] request task=T-1797210957637052-182-1 ret=0 verdict=2 id=apr_1c54bb38e70f498e reason=sensitive file read requires approval
+[shuyuan-cross-owner] structured_request_pending=ok
+[shuyuan-structured] system self-approve id=apr_1c54bb38e70f498e ret=-4 reason=sensitive file read requires approval
+[shuyuan-cross-owner] structured_system_self_approve_denied=ok
+[shuyuan-structured] pending dispatch task=T-1797210957637052-182-1 ret=-4 collab=
+[shuyuan-cross-owner] structured_pending_dispatch_denied=ok
+[shuyuan-structured] request written task=T-1797210957637052-182-1 id=apr_1c54bb38e70f498e
+[shuyuan-structured] result=PASS
