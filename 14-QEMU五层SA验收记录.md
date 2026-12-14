@@ -525,3 +525,13 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 落盘结果（`debugfs` 取出后离线解码）：`audit.log` 37,640 B / 60 条（seq 0–59）/ 59 条洪水，全部 `uid:2000`；`audit.log.trusted` 36,402 B / 54 条 / **0 条洪水**，主体为 `uid:1000` 31、`baigong` 14、`approver` 5、`legacy.audit` 2、`A-1001` 1。
 - 证据 [`evidence/2026-12-14-audit-lanes/`](evidence/2026-12-14-audit-lanes/)。
 - 边界：只有两条道，非特权之间仍互相淹没；受信文件仍可被 root 改写、无 WORM；空文件与被删不可区分；轮转仍未在设备触发；磁盘上界变为 16 MiB（两道各 4 MiB × 当前段+历史段）。
+
+## 29. 任务表上界：任意应用无界建任务的拒绝服务（CR-018，2026-12-14）
+
+- 起因：第 28 节把**审计**这条写入路径上了界，但灵台的 `SubmitIntent` 仍然对任何 uid 无条件插入，任务表没有上界。任意应用循环提交就能让 9901 的内存无界增长，不需要 root、不需要审批。
+- 产品改动：新增纯函数准入策略 `lingtai_task_capacity.h`（四态：准入 / 回收自己的终态 / 回收全表最旧终态 / 拒绝），`SubmitIntent` 先统计属主占用与可回收终态再决定；`TaskRecord` 增插入序 `seq`，回收按最旧终态挑；上界全局 4096、单属主 64；拒绝返回 `SHUYUAN_ERR_CONFLICT(-6)`。
+- host 测试：新增 `lingtai` 作业与 `task_capacity_test`，`result=PASS total=14 failed=0`（四态、两个上界、自定义上界、边界值、枚举名完备）。既有 `security` `145/145` 与 `closure` 仍全绿。
+- 镜像：`system_task_quota23.img` 104,857,600 B `6561b9b1...`（`system_dispatch_verify15.img` + 10 产物，`qemu-verify-image.sh` `10/10 match`）；`userdata_quota23.img` 运行前 `8ead49fb...`（由 `userdata_CR15_clean0.img` 重做），单次 285 s，`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：guard 31/31 `ok`、`guard_rc=0`，关键是 `intent_quota_allowed=63 denied_at=63 unexpected=0`（进循环前已有 5 条、其中 4 条终态；若没有回收会在第 59 次就拒，第 63 次才拒说明 4 条终态各被回收一次）与 `task_table_still_serves=ok`（一个属主压满配额后，别人的任务仍可查）。百工 20/20 `ok`、`result=PASS`；9 个服务全 `exit 0`。
+- 证据 [`evidence/2026-12-14-task-quota/`](evidence/2026-12-14-task-quota/)。
+- 边界：只限条数不限单条大小（意图正文不入表）；全局 4096 仍可被 64 个 uid 各占 64 条填满；回收只在插入时发生，无后台清理；令终 `TaskLedger`/WAL 仍无条数上限，非特权侧被灵台配额间接限住，特权侧不受限。

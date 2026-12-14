@@ -75,7 +75,11 @@
 
 | **INV-14** | 审计必须**分道**：受信主体（root/system）与非受信主体的记录物理隔离、各自独立哈希链与轮转；非特权洪水不得改变受信证据；限流表不得因身份轮换而重置配额；超长记录不得静默截断 | `LegacyPreAuthorizeBridge` 双道（`auditChain_/auditLog_` 与 `trustedChain_/trustedLog_`，受信路径 `<path>.trusted`）；`IsTrustedAuditUid`（0/1000）；`ToolCallRequest::callerUid`（只用于分道，不进效果摘要）；`AuditTail` 合并双道并标注 `lane`；`VerifyAudit` 双道校验；`AuditRateLimiter` 64 桶、只回收过期窗口、满则拒绝新 uid；`Audit` 拒绝 >1024 字节记录；`JingzhiService::Audit` 超长 → `-3` | host `145/145`（`TestAuditLanes` 15 项：两文件创建、受信写入路由、洪水后受信文件字节数不变、双道回放、双道链校验、尾读带 lane、受信道篡改 fail-closed、不受信轮转不动受信文件；桶表满拒绝新 uid 且保留已限流配额；超长记录拒绝且不入链）；QEMU `system_audit_lane22.img`：百工 20/20 `ok`（`baigong_audit_lane_routed=ok lane=trusted`）、guard 29/29 `ok`、`guard_rc=0`；`audit.log` 60 条含 59 条洪水，`audit.log.trusted` 54 条、**0 条洪水** | **“受信证据不被非特权洪水淹没”成立**；**不声明每主体隔离**：所有非特权 uid 仍共用一条道，一个 uid 仍可淹没其他非特权主体的证据；受信文件仍可被 root 改写、无 WORM；空文件与被删不可区分；磁盘上界变为 16 MiB（两道各 4 MiB × 当前段+历史段） |
 
+| **INV-15** | 任何**由非特权调用方驱动的注册表**都必须有容量上界与回收规则：满时不得无界增长，也不得让终态历史永久占位 | `lingtai_task_capacity.h`（纯函数四态：`ADMIT` / `EVICT_OWN_THEN_ADMIT` / `EVICT_ANY_THEN_ADMIT` / `REJECT_OWNER_QUOTA` / `REJECT_TABLE_FULL`）；`LingtaiService::SubmitIntent` 先统计属主占用与可回收终态再准入；`TaskRecord::seq` 提供插入序；全局 4096、单属主 64；拒绝返回 `SHUYUAN_ERR_CONFLICT(-6)` | host `14/14`（四态、两个上界、自定义上界、边界值、枚举名完备）；QEMU `system_task_quota23.img`：guard 31/31 `ok`、`intent_quota_allowed=63 denied_at=63 unexpected=0`、`task_table_still_serves=ok`、`guard_rc=0`；百工 20/20 `ok` | **“任务表不再可被单属主无界撑爆”成立**；不声明公平：全局 4096 可被 64 个 uid 各占 64 条填满；回收只在插入时发生、无后台清理；只限条数不限单条大小；令终 `TaskLedger`/WAL 仍无上界（非特权侧被灵台配额间接限住，特权侧不受限） |
+
 ### 3.1 不变量与代码的对应
+
+- `LingtaiService::SubmitIntent()` / `EvictOldestTerminalLocked()`（INV-15）：准入前在锁内统计 `taskStatus_` 的总数与调用方名下条数，并分别记录“名下是否有终态”“全表是否有终态”；判决由 `LingtaiCapacity::EvaluateTaskAdmission` 给出，属主配额优先于全局余量；需要回收时按 `TaskRecord::seq` 挑最旧终态删除，再插入新记录。拒绝一律 `SHUYUAN_ERR_CONFLICT(-6)`，不静默丢弃、不阻塞调用方。
 
 - `CheckTaskOwnership()`：先取调用方 UID；特权 UID 直接放行；否则向灵台查 `ownerUid`，查询失败原样返回，属主不匹配返回 `SHUYUAN_ERR_PERMISSION_DENIED`（-4）。
 - `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState`：空 taskId → `-3`；属主校验失败 → 原错误码；通过后才读账本。

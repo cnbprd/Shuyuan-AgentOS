@@ -1,0 +1,61 @@
+[shuyuan-guard] uid=2000 target=T-1797250083547823-185-6
+[shuyuan-guard] verdict1=1 reason=verb not in server allowlist: rm-rf
+[shuyuan-guard] allow_prefix_rejected=ok
+[shuyuan-guard] verdict2=1 reason=untrusted caller uid=2000
+[shuyuan-guard] untrusted_uid_rejected=ok
+[shuyuan-guard] approval_request verdict=1 id= reason=untrusted caller uid=2000
+[shuyuan-guard] approval_request_untrusted_denied=ok
+[shuyuan-guard] approve_ret=-4 reason=
+[shuyuan-guard] approval_approve_non_root_denied=ok
+[shuyuan-guard] approval_consume_untrusted_denied=ok
+[shuyuan-guard] forged_audit_ret=-4
+[shuyuan-guard] audit_forged_uid_denied=ok
+[shuyuan-guard] plain_audit_ret=0
+[shuyuan-guard] audit_write_allowed=ok
+[shuyuan-guard] flood_allowed=59 first_denied_at=59 unexpected=0
+[shuyuan-guard] audit_flood_throttled=ok
+[shuyuan-guard] audit_tail_ret=-4
+[shuyuan-guard] audit_tail_non_root_denied=ok
+[shuyuan-guard] victim_owner=1000
+[shuyuan-guard] victim_owner_not_self=ok
+[shuyuan-guard] read_result_ret=-4
+[shuyuan-guard] read_result_denied=ok
+[shuyuan-guard] read_version_ret=-4
+[shuyuan-guard] read_version_denied=ok
+[shuyuan-guard] read_state_ret=-4
+[shuyuan-guard] read_state_denied=ok
+[shuyuan-guard] update_ret=-4
+[shuyuan-guard] update_denied=ok
+[shuyuan-guard] attach_ret=-4
+[shuyuan-guard] attach_denied=ok
+[shuyuan-guard] finish_ret=-4
+[shuyuan-guard] finish_denied=ok
+[shuyuan-guard] resource_acquire_ret=-4
+[shuyuan-guard] resource_acquire_denied=ok
+[shuyuan-guard] resource_units_ret=-4
+[shuyuan-guard] resource_units_denied=ok
+[shuyuan-guard] resource_release_ret=-4
+[shuyuan-guard] resource_release_denied=ok
+[shuyuan-guard] dispatch_ret=-4
+[shuyuan-guard] dispatch_denied=ok
+[shuyuan-guard] dispatch_missing_ret=-2
+[shuyuan-guard] dispatch_missing_rejected=ok
+[shuyuan-guard] own_task_ret=0 task=T-1797250106228301-185-18
+[shuyuan-guard] own_task_created=ok
+[shuyuan-guard] own_dispatch_ret=0 collab=C-3006
+[shuyuan-guard] owner_dispatch_allowed=ok
+[shuyuan-guard] oversized_dispatch_ret=-3
+[shuyuan-guard] oversized_steps_rejected=ok
+[shuyuan-guard] own_collab_ret=0 status=dispatched
+[shuyuan-guard] owner_collab_dispatched=ok
+[shuyuan-guard] race_task_setup=ok
+[shuyuan-guard] terminal_acquire_race=ok
+[shuyuan-guard] terminal_race_units_zero=ok
+[shuyuan-guard] task_status=done ret=0
+[shuyuan-guard] victim_state_intact=ok
+[shuyuan-guard] intent_quota_allowed=63 denied_at=63 unexpected=0
+[shuyuan-guard] intent_quota_denied=ok
+[shuyuan-guard] post_quota_status=done ret=0
+[shuyuan-guard] task_table_still_serves=ok
+[shuyuan-guard] result=PASS
+guard_rc=0
