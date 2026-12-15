@@ -433,6 +433,17 @@ int RunProbe()
     Check("baigong_negative_task_prepared", negPrepared && !negTask.empty(),
         "task=" + negTask);
 
+    // CR-024 之后令终以 root 运行，持久化字符串必须有上界（CR-025）。
+    // 结果摘要会原样进 TaskRecord 与 WAL，这里用**尚未收口**的 negTask 验证：
+    // 失败必须发生在写账本之前，否则后面的审批负向会改测“终态复活”。
+    std::string oversizeState;
+    const std::string oversizeResult(64 * 1024 + 1, 'x');
+    const int32_t oversizeResultRet =
+        g_layers.lingzhong->FinishTask(negTask, oversizeResult, oversizeState);
+    Check("baigong_result_oversize_denied",
+        negPrepared && oversizeResultRet == SHUYUAN_ERR_INVALID_PARAM && oversizeState.empty(),
+        "ret=" + std::to_string(oversizeResultRet));
+
     // 8) 负向：同一 task 再申请私有读，空凭证仍只能是 PENDING，不能直接放行。
     int32_t noApproval = VERDICT_DENY;
     if (!negPrepared || Authorize(negTask, "file.read", kPrivatePath, privateArgs, 2, "", noApproval, issued,

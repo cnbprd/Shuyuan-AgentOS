@@ -28,6 +28,10 @@ ARTIFACTS=(
     "${BUILD_DIR}/shuyuan/heming/libheming_interfaces.z.so|/system/lib64/libheming_interfaces.z.so|0100755"
     "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_service.z.so|/system/lib64/libjingzhi_service.z.so|0100644"
     "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_interfaces.z.so|/system/lib64/libjingzhi_interfaces.z.so|0100755"
+    # CR-025：令终库此前不在注入清单里，设备一直跑基版里的旧服务；
+    # 只改源码不换库，任何入参上界都不会生效。服务与接口库必须一起进镜像。
+    "${BUILD_DIR}/shuyuan/lingzhong/liblingzhong_service.z.so|/system/lib64/liblingzhong_service.z.so|0100644"
+    "${BUILD_DIR}/shuyuan/lingzhong/liblingzhong_interfaces.z.so|/system/lib64/liblingzhong_interfaces.z.so|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_status|/system/bin/shuyuan_status|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong|/system/bin/shuyuan_baigong|0100755"
     "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client|/system/bin/shuyuan_closure_typed_client|0100755"

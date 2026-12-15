@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "lingzhong_service.h"
+#include "lingzhong_input_policy.h"
 #include "lingtai_service_proxy.h"
 #include "i_jingzhi_service.h"
 #include "jingzhi_service_proxy.h"
@@ -23,6 +24,42 @@ namespace Shuyuan {
 
 namespace {
 constexpr OHOS::HiviewDFX::HiLogLabel LABEL = {LOG_CORE, 0xD001804, "ShuyuanLingzhong"};
+
+// CR-025：令终是 root 服务，所有会被持久化或当表键的字符串先在入口卡上界。
+// 判决顺序在属主校验之前：长度与空值不泄露任务是否存在。
+int32_t CheckTaskIdInput(const char *operation, const std::string &taskId)
+{
+    const LingzhongInput::InputDecision decision = LingzhongInput::EvaluateTaskId(taskId);
+    if (decision == LingzhongInput::InputDecision::ALLOW) {
+        return SHUYUAN_OK;
+    }
+    HiLog::Warn(LABEL, "%{public}s denies taskId len=%{public}zu reason=%{public}s.",
+        operation, taskId.size(), LingzhongInput::ToString(decision));
+    return SHUYUAN_ERR_INVALID_PARAM;
+}
+
+int32_t CheckResultSummaryInput(const char *operation, const std::string &resultSummary)
+{
+    const LingzhongInput::InputDecision decision =
+        LingzhongInput::EvaluateResultSummary(resultSummary);
+    if (decision == LingzhongInput::InputDecision::ALLOW) {
+        return SHUYUAN_OK;
+    }
+    HiLog::Warn(LABEL, "%{public}s denies result len=%{public}zu reason=%{public}s.",
+        operation, resultSummary.size(), LingzhongInput::ToString(decision));
+    return SHUYUAN_ERR_INVALID_PARAM;
+}
+
+int32_t CheckResourceIdInput(const char *operation, const std::string &resourceId)
+{
+    const LingzhongInput::InputDecision decision = LingzhongInput::EvaluateResourceId(resourceId);
+    if (decision == LingzhongInput::InputDecision::ALLOW) {
+        return SHUYUAN_OK;
+    }
+    HiLog::Warn(LABEL, "%{public}s denies resourceId len=%{public}zu reason=%{public}s.",
+        operation, resourceId.size(), LingzhongInput::ToString(decision));
+    return SHUYUAN_ERR_INVALID_PARAM;
+}
 
 // P0 默认 TTL：任务从挂接起最多存活 5 分钟，到期由扫描线程收口到 EXPIRED。
 // 后续可从配置中心/参数系统读取，不在任务路径上硬编码业务时限。
@@ -349,8 +386,9 @@ void LingzhongService::ReconcileResourceLeases(const char* phase)
 
 int32_t LingzhongService::AttachTask(const std::string& taskId)
 {
-    if (taskId.empty()) {
-        return SHUYUAN_ERR_INVALID_PARAM;
+    const int32_t inputCheck = CheckTaskIdInput("AttachTask", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
     }
     const int32_t check = EnforceWriteOwnership(taskId, "attach", std::string());
     if (check != SHUYUAN_OK) {
@@ -362,8 +400,9 @@ int32_t LingzhongService::AttachTask(const std::string& taskId)
 int32_t LingzhongService::AttachTaskWithApproval(const std::string& taskId,
     const std::string& approvalId)
 {
-    if (taskId.empty()) {
-        return SHUYUAN_ERR_INVALID_PARAM;
+    const int32_t inputCheck = CheckTaskIdInput("AttachTaskWithApproval", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
     }
     const int32_t check = EnforceWriteOwnership(taskId, "attach", approvalId);
     if (check != SHUYUAN_OK) {
@@ -398,8 +437,13 @@ int32_t LingzhongService::AttachTaskInternal(const std::string& taskId)
 int32_t LingzhongService::FinishTask(const std::string& taskId, const std::string& result,
     std::string& finalState)
 {
-    if (taskId.empty()) {
-        return SHUYUAN_ERR_INVALID_PARAM;
+    int32_t inputCheck = CheckTaskIdInput("FinishTask", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckResultSummaryInput("FinishTask", result);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
     }
     // CR-005 执行层收窄：特权身份替别人收口，属于越权动作；审批通道未接前 fail-closed。
     // CheckTaskOwnership 对特权 UID 直接返回 OK，所以这里必须先单独查一次属主。
@@ -472,8 +516,13 @@ int32_t LingzhongService::FinishTaskInternal(const std::string& taskId,
 int32_t LingzhongService::FinishTaskWithApproval(const std::string& taskId,
     const std::string& result, const std::string& approvalId, std::string& finalState)
 {
-    if (taskId.empty()) {
-        return SHUYUAN_ERR_INVALID_PARAM;
+    int32_t inputCheck = CheckTaskIdInput("FinishTaskWithApproval", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckResultSummaryInput("FinishTaskWithApproval", result);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
     }
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
     int32_t ownerUid = -1;
@@ -704,7 +753,15 @@ int32_t LingzhongService::SetTaskDeadlineInternal(const std::string& taskId,
 int32_t LingzhongService::AcquireResource(const std::string& taskId,
     const std::string& resourceId, int64_t units, int64_t& totalUnits)
 {
-    if (taskId.empty() || resourceId.empty() || units <= 0) {
+    int32_t inputCheck = CheckTaskIdInput("AcquireResource", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckResourceIdInput("AcquireResource", resourceId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    if (units <= 0) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     const int32_t check = EnforceWriteOwnership(taskId, "resource", std::string());
@@ -740,7 +797,15 @@ int32_t LingzhongService::AcquireResource(const std::string& taskId,
 int32_t LingzhongService::ReleaseResource(const std::string& taskId,
     const std::string& resourceId, int64_t units, std::string& receipt)
 {
-    if (taskId.empty() || resourceId.empty() || units <= 0) {
+    int32_t inputCheck = CheckTaskIdInput("ReleaseResource", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckResourceIdInput("ReleaseResource", resourceId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    if (units <= 0) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     const int32_t check = EnforceWriteOwnership(taskId, "resource", std::string());

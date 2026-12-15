@@ -499,6 +499,15 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     std::printf("[shuyuan-guard] guard_task_marker=%s task=%s\n",
         guardMarkerOk ? "ok" : "FAIL", ownTask.c_str());
     Check("guard_task_marker_ok", guardMarkerOk, 79);
+
+    // CR-025：资源 ID 会成为租约表的持久化键，同样要有上界。
+    // 这里 guard 是任务属主，权限校验会放行，失败必须来自入参上界本身。
+    int64_t oversizeUnits = -1;
+    ret = closure.AcquireResource(ownTask, std::string(65, 'r'), 1, oversizeUnits);
+    std::printf("[shuyuan-guard] resource_id_oversize_ret=%d units=%lld\n",
+        ret, static_cast<long long>(oversizeUnits));
+    Check("resource_id_oversize_denied",
+        ret == SHUYUAN_ERR_INVALID_PARAM && oversizeUnits == -1, 81);
     std::string ownCollab;
     ret = heming->DispatchPlan(ownTask, "guard-own", ownCollab);
     std::printf("[shuyuan-guard] own_dispatch_ret=%d collab=%s\n", ret, ownCollab.c_str());

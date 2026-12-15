@@ -16,6 +16,14 @@ g++ -std=c++17 -Wall -Wextra -Werror \
 
 ./build/task_closure_test
 
+# CR-025：令终入参上界（纯函数，不依赖账本实现）。
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -I../services/include \
+    tests/input_policy_test.cpp \
+    -o build/input_policy_test
+
+./build/input_policy_test
+
 # 故障注入层只用于主机测试，不链接进生产库。
 gcc -std=c11 -Wall -Wextra -Werror -fPIC -shared \
     tests/wal_fault_inject.c \

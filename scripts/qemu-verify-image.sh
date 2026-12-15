@@ -59,6 +59,8 @@ check /system/lib64/libheming_service.z.so      "${BUILD_DIR}/shuyuan/heming/lib
 check /system/lib64/libheming_interfaces.z.so   "${BUILD_DIR}/shuyuan/heming/libheming_interfaces.z.so"
 check /system/lib64/libjingzhi_service.z.so     "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_service.z.so"
 check /system/lib64/libjingzhi_interfaces.z.so  "${BUILD_DIR}/shuyuan/jingzhi/libjingzhi_interfaces.z.so"
+check /system/lib64/liblingzhong_service.z.so   "${BUILD_DIR}/shuyuan/lingzhong/liblingzhong_service.z.so"
+check /system/lib64/liblingzhong_interfaces.z.so "${BUILD_DIR}/shuyuan/lingzhong/liblingzhong_interfaces.z.so"
 check /system/bin/shuyuan_status                "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_status"
 check /system/bin/shuyuan_baigong               "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong"
 check /system/bin/shuyuan_closure_typed_client  "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client"

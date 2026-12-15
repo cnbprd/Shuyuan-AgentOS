@@ -47,7 +47,10 @@ for path in \
     /shuyuan_owner_system.log \
     /shuyuan_demo.log \
     /shuyuan_demo_task.txt \
+    /shuyuan_demo_done.txt \
+    /shuyuan_demo_close_probe.txt \
     /shuyuan_wg3d_smoke.log \
+    /local/tmp/shuyuan_guard_task.txt \
     /local/tmp/shuyuan_root_task.txt \
     /local/tmp/shuyuan_root_task_stdout.log \
     /local/tmp/shuyuan_cross_owner.log \
