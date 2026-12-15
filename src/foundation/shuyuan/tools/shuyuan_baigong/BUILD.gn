@@ -15,6 +15,7 @@ ohos_executable("shuyuan_baigong") {
         "//foundation/shuyuan/jingzhi/security/include",
         "//foundation/shuyuan/heming/interfaces/innerkits/include",
         "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
+        "//foundation/shuyuan/lingzhong/closure/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
         "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include",
         "//commonlibrary/c_utils/base/include",

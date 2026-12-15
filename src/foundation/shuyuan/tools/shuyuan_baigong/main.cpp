@@ -35,9 +35,11 @@
 #include "jingzhi_service_proxy.h"
 #include "heming_service_proxy.h"
 #include "lingzhong_service_proxy.h"
+#include "lingzhong_closure_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
 #include "shuyuan_common.h"
+#include "shuyuan_resource_policy.h"
 #include "shuyuan_security.h"
 
 #include <fcntl.h>
@@ -443,6 +445,35 @@ int RunProbe()
     Check("baigong_result_oversize_denied",
         negPrepared && oversizeResultRet == SHUYUAN_ERR_INVALID_PARAM && oversizeState.empty(),
         "ret=" + std::to_string(oversizeResultRet));
+
+    // CR-026：资源租约的单位数与条数上界。仍用尚未收口的 negTask，
+    // 超限申请必须在插入租约表之前失败，不留下空节点。
+    // 资源接口在 ILingzhongClosure 上，`ILingzhongService` 没有这个成员。
+    LingzhongClosureProxy closure(g_layers.lingzhong->AsObject());
+    int64_t probeUnits = -1;
+    const int32_t unitsProbeRet = closure.AcquireResource(
+        negTask, "cpu-core", LingzhongResource::kMaxUnitsPerLease + 1, probeUnits);
+    Check("baigong_units_oversize_denied",
+        negPrepared && unitsProbeRet == SHUYUAN_ERR_INVALID_PARAM && probeUnits == -1,
+        "ret=" + std::to_string(unitsProbeRet));
+
+    // 32 条新租约后第 33 条必须 -6；若超限申请留下空节点，会提前到 31 拒绝。
+    int32_t leaseQuotaRet = SHUYUAN_OK;
+    int32_t leaseDeniedAt = -1;
+    for (int32_t i = 0; i <= static_cast<int32_t>(LingzhongResource::kMaxLeasesPerTask); ++i) {
+        int64_t unitsOut = -1;
+        const int32_t acquireRet = closure.AcquireResource(
+            negTask, "lease-" + std::to_string(i), 1, unitsOut);
+        if (acquireRet != SHUYUAN_OK) {
+            leaseQuotaRet = acquireRet;
+            leaseDeniedAt = i;
+            break;
+        }
+    }
+    Check("baigong_task_lease_quota_denied",
+        negPrepared && leaseQuotaRet == SHUYUAN_ERR_CONFLICT &&
+            leaseDeniedAt == static_cast<int32_t>(LingzhongResource::kMaxLeasesPerTask),
+        "ret=" + std::to_string(leaseQuotaRet) + " at=" + std::to_string(leaseDeniedAt));
 
     // 8) 负向：同一 task 再申请私有读，空凭证仍只能是 PENDING，不能直接放行。
     int32_t noApproval = VERDICT_DENY;

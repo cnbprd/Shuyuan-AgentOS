@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "shuyuan_resource_ledger.h"
+#include "shuyuan_resource_policy.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -294,14 +295,28 @@ std::string ResourceLedger::WalPath() const
 int32_t ResourceLedger::AcquireLocked(const std::string& taskId, const std::string& resourceId,
     int64_t units, ResourceLease& out, int64_t nowEpoch)
 {
+    // CR-026：先判决，再插入节点。旧实现先 leases_[taskId][resourceId] 再判溢出，
+    // 失败申请也会留下空节点，既涨内存又占配额。
+    const auto taskIt = leases_.find(taskId);
+    const bool taskHasLease = taskIt != leases_.end() &&
+        taskIt->second.find(resourceId) != taskIt->second.end();
+    const std::size_t taskLeaseCount = taskIt == leases_.end() ? 0 : taskIt->second.size();
+    std::size_t globalLeaseCount = 0;
+    for (const auto& entry : leases_) {
+        globalLeaseCount += entry.second.size();
+    }
+    const int64_t heldUnits = taskHasLease ? taskIt->second.at(resourceId).units : 0;
+    const LingzhongResource::AcquireDecision decision = LingzhongResource::EvaluateAcquire(
+        units, heldUnits, taskLeaseCount, globalLeaseCount, taskHasLease);
+    if (decision != LingzhongResource::AcquireDecision::ALLOW) {
+        return LingzhongResource::ErrorCode(decision);
+    }
+
     ResourceLease& lease = leases_[taskId][resourceId];
     if (lease.units == 0) {
         lease.taskId = taskId;
         lease.resourceId = resourceId;
         lease.acquiredAtEpoch = NowOr(nowEpoch);
-    }
-    if (units > std::numeric_limits<int64_t>::max() - lease.units) {
-        return SHUYUAN_ERR_CONFLICT;
     }
     lease.units += units;
     out = lease;
