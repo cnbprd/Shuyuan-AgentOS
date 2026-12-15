@@ -165,7 +165,7 @@
 | [`40-灵枢3D资产与VRM管线.md`](40-灵枢3D资产与VRM管线.md) | 灵枢三视图/立绘/警戒提示词修正、正交 turnaround 限制、Blender→VRM 管线、Humanoid/Blendshape/SpringBone 拆分、3–5 万面预算与 AI 图生 3D 边界；未建模/未绑定/未上机 |
 | [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) | 百工 `file.read`：知止结构化授权（`AUTHORIZE_TOOL_CALL=7`）、一次性审批/效果摘要绑定、和鸣派发、令终收口、四组负向、QEMU `result=PASS`；含 CR-011 虚表错位回归与边界 |
 | [`43-LA664统一镜像与HDF-ACPI边界.md`](43-LA664统一镜像与HDF-ACPI边界.md) | LA664 统一镜像裁决：`loongarch64_la664_defconfig` 已与旧 boot 配置解析等价并在 QEMU 走到 init；HDF 是 HCS `deviceMatchAttr` 而非 ACPI HID 匹配；没有 3A6000 QEMU；当前是单板 `ls3a5000` 硬编码而非三分板；含 11 条硬编码审计与 G1–G5 门禁 |
-| [`44-统一镜像硬编码收敛设计稿.md`](44-统一镜像硬编码收敛设计稿.md) | G3 前设计稿：11 行/13 token 口径校正、运行期 4 条 vs 未被加载的 HDF 模板 4 条 vs 构建期 5 条；`hardware=` 是 init 文件名选择器、`init.ls3a5000.cfg` 仍含 RK3568 行为；固定分区列为镜像 ABI；HDF 用户态框架在但 HCB 缺失、内核态未启用，A 方案只适用于用户态 HCB；含 G0–G5 与禁止事项 |
+| [`44-统一镜像硬编码收敛设计稿.md`](44-统一镜像硬编码收敛设计稿.md) | G3 前设计稿：11 行/13 token 口径校正、运行期 4 条 vs 未被加载的 HDF 模板 4 条 vs 构建期 5 条；`hardware=` 是 init 文件名选择器、`init.ls3a5000.cfg` 仍含 RK3568 行为；固定分区列为镜像 ABI；HDF 用户态框架在但 HCB 缺失、内核态未启用，A 方案只适用于用户态 HCB；含 G0–G5 与禁止事项；§8 追加 LoongHong 3A6000 公开工程对照（来源更正、`by-name` 分区、`hardware=3a6000`、内核 HDF 根 `loongson_tablet`、11 项门禁非普适） |
 
 ## 4.1 源码骨架
 
