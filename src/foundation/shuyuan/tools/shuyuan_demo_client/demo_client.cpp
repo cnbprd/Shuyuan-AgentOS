@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cstdio>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 
 using namespace OHOS;
@@ -226,6 +227,18 @@ int main()
     }
     std::printf("[shuyuan-demo] task %s status=%s final=%s\n",
         taskId.c_str(), status.c_str(), finalState.c_str());
+
+    // CR-023 起灵台读侧按属主门禁：非特权 guard 不能再跨属主读这条任务的属主/状态。
+    // 为了让“牺牲任务已收口”仍可被独立观察，由属主自己写一份完成标记，内容包含
+    // 任务 ID、属主 uid 与终态。guard 只把它当“受害者自报”，权威判定仍是服务端
+    // 对跨属主读返回 -4（见 guard 的 read_owner_cross_denied / read_status_cross_denied）。
+    std::FILE* doneFile = std::fopen("/data/shuyuan_demo_done.txt", "w");
+    if (doneFile != nullptr) {
+        std::fprintf(doneFile, "%s uid:%d state:%s\n", taskId.c_str(),
+            static_cast<int>(getuid()), status.c_str());
+        std::fclose(doneFile);
+        (void)chmod("/data/shuyuan_demo_done.txt", 0644);
+    }
 
     g_failCode = 23;
     // 8. 就绪查询：五层 IsReady 必须全部为真；灵台另取启动汇总状态。

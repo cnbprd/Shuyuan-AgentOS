@@ -579,3 +579,15 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 首跑失败（测试自身，已修）：`system_approval_ttl27.img`（`5cc7d8dc...`）上百工 24/25，唯一失败是 `baigong_audit_boot_read=FAIL ret=0`——旧断言要求 `bootSeq >= 0`，等价于“读尾之前已有别的进程写过审计”；本轮百工先到，读到空链。空链在首启是合法状态，断言改为“尾读接口可用”，链健康仍由后续授权能否 `ALLOW` 证明（`INV-12` 的 faulty 会一律 DENY，百工不可能全绿）。
 - 证据 [`evidence/2026-12-15-approval-ttl/`](evidence/2026-12-15-approval-ttl/)。
 - 边界：TTL 只约束新签发凭证（改小不追溯已批准，改大不延长已发出）；墓碑 256 条，超出后过期凭证重新退化为 `unknown`（有界内存优先）；`ConfigureApprovalTtl` 认 `uid 0`，root 可把 TTL 调到 1 秒制造审批饥饿（root 本就是审批人，既有信任假设）；降级伪造仍只有 `baigong_disguise_denied` 一项，未扩成矩阵。
+
+## 34. 灵台读侧属主门禁（CR-023，2026-12-15）
+
+- 起因：`LingtaiService::GetTaskStatus` / `GetTaskOwner` 只判“任务是否存在”，不看调用者。任务 ID 可枚举（`T-<时间戳>-<pid>-<序号>`），读侧开放等于交出“谁在跑什么、跑到哪一步”；令终的 `GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` 早已按属主拒绝，灵台两个接口与那条口径不一致。
+- 产品改动：新增纯函数头 `lingtai_read_policy.h`（`ReadDecision{ALLOW, DENY_PERMISSION, DENY_NOT_FOUND}`、`EvaluateTaskRead(callerUid, found, ownerUid)`、`IsReadPrivilegedUid`）。规则：不存在时 root/system 拿 `-2`、其余拿 `-4`（不给存在性探针）；属主本人永远可读；root(0)/system(1000) 可读全部——知止属主查询、令终属主校验、和鸣派发判定均以 uid 1000 发起。服务层按判决返回 `0`/`-2`/`-4`，打 `LingRead` Warn。
+- 测试拓扑改动：guard 此前靠跨属主轮询 demo 任务状态判断“受害者就绪”，读侧一关就整段失效。改为属主自己写 `/data/shuyuan_demo_done.txt`（`"%s uid:%d state:%s"`，`0644`），guard 用 `VictimMarker` / `ReadVictimMarker` / `WaitVictimReady` 读标记；`victim_owner_not_self`(33) 用标记里属主自报的 uid，`victim_state_intact`(37) 改为标记旁证（已收窄）。
+- 注入缺口：`shuyuan_demo_client` 此前不在 `scripts/qemu-inject-shuyuan.sh` 的 10 项清单里，镜像里是基版冻结二进制（与 CR-014 的 `shuyuan_closure_client` 同类问题）。本轮纳入注入与校验，产物 10 → 11，`qemu-verify-image.sh` 计数改为按 `check` 行动态统计。
+- host 测试：`lingtai` 新增 `read_policy_test` `result=PASS total=17 failed=0`（属主/特权放行、陌生 uid 拒绝、不存在时的 `-2`/`-4` 分档、枚举名映射），既有 `task_capacity 24`、`status_policy 32` 仍全绿；`security 188/188`、`closure checks=9`。
+- 镜像：`system_read_acl28.img` 104,857,600 B `639d4adb...`（`system_approval_ttl27b.img` + 11 产物，`11/11 match`）；干净 `userdata_read_acl28.img` 运行前 `45ea7eb2...`（运行后 `bf536aee...`，QEMU 改写属预期）；单次 285 s、`QEMU_RC=124`，`Kernel panic` 0、`segfault` 0。
+- 设备断言：guard `47/47 ok`、`guard_rc=0`，新增六条（失败码 73–78）：`read_owner_cross_denied`（`-4`、`owner=-1`）、`read_status_cross_denied`（`-4`、空串）、`read_status_missing_denied`（`-4`）、`read_owner_missing_denied`（`-4`）、`read_owner_own_ok`（`0`、`owner=2000 self=2000`）、`read_status_own_ok`（`0`）；百工 `25/25 ok`、`result=PASS`；demo 属主标记实测 `T-1797311532061899-172-9 uid:1000 state:done`。
+- 证据 [`evidence/2026-12-15-lingtai-read-acl/`](evidence/2026-12-15-lingtai-read-acl/)。
+- 边界：只覆盖灵台两个读接口；root/system 仍可读全部任务（A 主线依赖，且 uid 1000 是共享身份）；读拒绝只打 HiLog 不落审计；状态写入与注册表读写仍不进审计链；降级伪造矩阵未扩。

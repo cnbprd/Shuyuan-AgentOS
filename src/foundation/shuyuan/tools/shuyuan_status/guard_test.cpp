@@ -70,27 +70,54 @@ void Check(const char *name, bool ok, int code)
     }
 }
 
-// 等 demo 的任务建好并收口（状态 done）再开始探测。
-// 只等“存在”不够：任务可能还是 pending，此时读状态会误判成被污染。
-bool WaitVictimReady(const sptr<ILingtaiService> &proxy, const std::string &taskId,
-    int timeoutSec, int32_t &ownerOut)
+// 牺牲任务的完成标记（由 demo 属主自己写）。
+// CR-023 起灵台读侧按属主门禁，guard 不能再跨属主读 `GetTaskOwner`/`GetTaskStatus`；
+// 这里只把标记当“受害者自报”。权威判定是服务端对跨属主读返回 `-4`
+// （`read_owner_cross_denied` / `read_status_cross_denied`）。
+struct VictimMarker {
+    std::string taskId;
+    int32_t uid = -1;
+    std::string state;
+};
+
+bool ReadVictimMarker(VictimMarker &out)
+{
+    std::FILE* fp = std::fopen("/data/shuyuan_demo_done.txt", "r");
+    if (fp == nullptr) {
+        return false;
+    }
+    char task[256] = {0};
+    char state[64] = {0};
+    int uid = -1;
+    const int got = std::fscanf(fp, "%255s uid:%d state:%63s", task, &uid, state);
+    std::fclose(fp);
+    if (got != 3) {
+        return false;
+    }
+    out.taskId = task;
+    out.uid = uid;
+    out.state = state;
+    return true;
+}
+
+// 等 demo 把牺牲任务收口为 done。
+// 早期版本直接跨属主读灵台状态；读侧收口后改用属主写出的完成标记，
+// 并仍然要求“等不到就 FAIL”，不允许“没测到就算过”。
+bool WaitVictimReady(const std::string &taskId, int timeoutSec, int32_t &ownerOut)
 {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
     for (;;) {
-        int32_t owner = -1;
-        int32_t ret = proxy->GetTaskOwner(taskId, owner);
-        if (ret == SHUYUAN_OK) {
-            std::string status;
-            if (proxy->GetTaskStatus(taskId, status) == SHUYUAN_OK && status == "done") {
-                ownerOut = owner;
-                return owner >= 0;
-            }
+        VictimMarker marker;
+        if (ReadVictimMarker(marker) && marker.taskId == taskId && marker.state == "done") {
+            ownerOut = marker.uid;
+            return ownerOut >= 0;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
-            std::printf("[shuyuan-guard] wait victim timeout, ret=%d\n", ret);
+            std::printf("[shuyuan-guard] wait victim timeout, marker_task=%s state=%s\n",
+                marker.taskId.c_str(), marker.state.c_str());
             return false;
         }
-        std::this_thread::sleep_for(std::chrono::seconds(2));
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
 }
 
@@ -324,13 +351,37 @@ int RunShuyuanGuardChecks(int argc, char **argv)
 
     // 3. 找到 demo 的任务并确认属主不是自己。
     int32_t owner = -1;
-    if (!WaitVictimReady(lingtai, targetTask, 120, owner)) {
+    if (!WaitVictimReady(targetTask, 120, owner)) {
         std::printf("[shuyuan-guard] victim task not ready or owner invalid: %d\n", owner);
         std::printf("[shuyuan-guard] result=FAIL\n");
         return 27;
     }
-    std::printf("[shuyuan-guard] victim_owner=%d\n", owner);
+    std::printf("[shuyuan-guard] victim_marker_uid=%d\n", owner);
+    // 这里的 owner 来自属主自己写的标记，是“受害者自报”；权威判定在下面的 -4。
     Check("victim_owner_not_self", owner >= 0 && owner != selfUid, 33);
+
+    // 3b) CR-023：灵台读侧按属主门禁。任务 ID 可枚举（T-<ts>-<pid>-<seq>），
+    // 读侧开放等于把“谁在跑什么、跑到哪一步”整体交出去；不存在也必须 -4，
+    // 否则 -2 / -4 的差异本身就是存在性探针。
+    int32_t readOwner = -1;
+    int32_t readRet = lingtai->GetTaskOwner(targetTask, readOwner);
+    std::printf("[shuyuan-guard] read_owner_ret=%d owner=%d\n", readRet, readOwner);
+    Check("read_owner_cross_denied", readRet == SHUYUAN_ERR_PERMISSION_DENIED && readOwner == -1, 73);
+
+    std::string readStatus;
+    readRet = lingtai->GetTaskStatus(targetTask, readStatus);
+    std::printf("[shuyuan-guard] read_status_ret=%d status=%s\n", readRet, readStatus.c_str());
+    Check("read_status_cross_denied",
+        readRet == SHUYUAN_ERR_PERMISSION_DENIED && readStatus.empty(), 74);
+
+    readRet = lingtai->GetTaskStatus("T-0-nonexistent-probe", readStatus);
+    std::printf("[shuyuan-guard] read_missing_ret=%d\n", readRet);
+    Check("read_status_missing_denied", readRet == SHUYUAN_ERR_PERMISSION_DENIED, 75);
+
+    readOwner = -1;
+    readRet = lingtai->GetTaskOwner("T-0-nonexistent-probe", readOwner);
+    std::printf("[shuyuan-guard] read_missing_owner_ret=%d\n", readRet);
+    Check("read_owner_missing_denied", readRet == SHUYUAN_ERR_PERMISSION_DENIED, 76);
 
     // 4. 非属主读结果、版本、终态，全部必须被拒；读接口不能成为旁路。
     int32_t ret = 0;
@@ -451,10 +502,15 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     Check("terminal_race_units_zero", raceUnits, 51);
 
     // 9. 原任务状态未被污染。
-    std::string status;
-    ret = lingtai->GetTaskStatus(targetTask, status);
-    std::printf("[shuyuan-guard] task_status=%s ret=%d\n", status.c_str(), ret);
-    Check("victim_state_intact", ret == SHUYUAN_OK && status == "done", 37);
+    // CR-023 起 guard 不能再跨属主读状态，“攻击后仍是 done”改由属主自报的标记做旁证：
+    // 服务端状态的真实性由上面 73/74 与所有写接口一律 -4 共同承担，这里只证明
+    // 属主侧收口没有被回退（标记仍是 done、任务 ID 未变）。
+    VictimMarker afterProbe;
+    const bool markerIntact = ReadVictimMarker(afterProbe) &&
+        afterProbe.taskId == targetTask && afterProbe.state == "done";
+    std::printf("[shuyuan-guard] victim_marker state=%s task=%s\n",
+        afterProbe.state.c_str(), afterProbe.taskId.c_str());
+    Check("victim_state_intact", markerIntact, 37);
 
     // 10. CR-018：任务表必须有上界。原来任意 uid 循环 SubmitIntent 就能让灵台内存无界增长。
     // CR-021 起本守卫名下的 5 条前置任务全部走到终态（自有任务 CR-021 断言里置 done，
@@ -465,11 +521,13 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     int32_t quotaAllowed = 0;
     int32_t quotaDeniedAt = -1;
     int32_t quotaUnexpected = 0;
+    std::string lastOwnTask;
     for (int i = 0; i < 80; ++i) {
         std::string probeTask;
         const int32_t probeRet = lingtai->SubmitIntent("guard task quota probe", "guard", probeTask);
         if (probeRet == SHUYUAN_OK) {
             ++quotaAllowed;
+            lastOwnTask = probeTask;
             continue;
         }
         if (probeRet == SHUYUAN_ERR_CONFLICT) {
@@ -487,11 +545,19 @@ int RunShuyuanGuardChecks(int argc, char **argv)
         quotaUnexpected == 0 && quotaAllowed == kPerOwnerLimit &&
         quotaDeniedAt == kPerOwnerLimit, 61);
 
-    // 表被一个属主压满后，别人的任务仍然可查：配额不能变成“一人刷表、全员失明”。
+    // 表被一个属主压满后，服务仍然可读——但只能读“自己的”。
+    // CR-023 之前这里跨属主读受害者任务，本身就是把读侧门禁当成了测试便利；
+    // 现在改为读本守卫名下最后一条任务，同时补两条属主自读的正向断言。
     std::string postStatus;
-    ret = lingtai->GetTaskStatus(targetTask, postStatus);
-    std::printf("[shuyuan-guard] post_quota_status=%s ret=%d\n", postStatus.c_str(), ret);
-    Check("task_table_still_serves", ret == SHUYUAN_OK && postStatus == "done", 62);
+    ret = lingtai->GetTaskStatus(lastOwnTask, postStatus);
+    std::printf("[shuyuan-guard] post_quota_own_status=%s ret=%d\n", postStatus.c_str(), ret);
+    Check("task_table_still_serves", ret == SHUYUAN_OK && !postStatus.empty(), 62);
+
+    int32_t ownOwner = -1;
+    ret = lingtai->GetTaskOwner(lastOwnTask, ownOwner);
+    std::printf("[shuyuan-guard] own_owner_ret=%d owner=%d self=%d\n", ret, ownOwner, selfUid);
+    Check("read_owner_own_ok", ret == SHUYUAN_OK && ownOwner == selfUid, 77);
+    Check("read_status_own_ok", !postStatus.empty(), 78);
 
     // 11. CR-019：代理注册表原来没有属主、没有条数上界、没有长度上界，
     // 任何应用都能用超长能力串或海量注册吃光灵台内存，也能注销别人的代理。

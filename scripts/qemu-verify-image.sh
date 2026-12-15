@@ -20,6 +20,7 @@ TMP_DIR="$(mktemp -d /tmp/sy_verify.XXXXXX)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 fail=0
+ok=0
 
 check() {
     local image_path="$1"
@@ -45,6 +46,7 @@ check() {
     build_hash="$(sha256sum "${built}" | cut -d' ' -f1)"
     if [[ "${img_hash}" == "${build_hash}" ]]; then
         echo "match ${image_path} ${img_hash}"
+        ok=$((ok + 1))
     else
         echo "MISMATCH ${image_path} image=${img_hash} build=${build_hash}" >&2
         fail=1
@@ -61,10 +63,12 @@ check /system/bin/shuyuan_status                "${BUILD_DIR}/shuyuan/shuyuan_st
 check /system/bin/shuyuan_baigong               "${BUILD_DIR}/shuyuan/shuyuan_status/shuyuan_baigong"
 check /system/bin/shuyuan_closure_typed_client  "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client"
 check /system/bin/shuyuan_closure_client        "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_client"
+check /system/bin/shuyuan_demo_client           "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_demo_client"
 
 if [[ "${fail}" -ne 0 ]]; then
     echo "image verification FAILED" >&2
     exit 1
 fi
 
-echo "image verification OK (10/10 match)"
+total="$(grep -c '^check ' "$0")"
+echo "image verification OK (${ok}/${total} match)"

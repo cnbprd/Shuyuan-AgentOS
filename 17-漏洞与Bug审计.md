@@ -693,6 +693,58 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 证据 `evidence/2026-12-15-approval-ttl/`；说明见 `14-QEMU五层SA验收记录.md` §33、
 > `42-百工首个受治理能力闭环.md` §5.14、`SECURITY_MODEL.md` INV-19。
 
+## CR-023（2026-12-15）：灵台读侧无属主门禁，任务表可被任意进程枚举
+
+> **2026-12-15 关闭（CR-023）：`GetTaskStatus` / `GetTaskOwner` 谁都能读**
+>
+> `LingtaiService::GetTaskStatus` 与 `GetTaskOwner` 原来只判断“任务是否存在”，不看调用者身份。
+> 任务 ID 形如 `T-<时间戳>-<pid>-<序号>`，可枚举；读侧开放等于把“谁在跑什么、跑到哪一步”
+> 整体交出去——不需要 root、不需要审批、不碰文件，是跨属主攻击最省成本的侦察面。
+> 同一套口径在令终侧早就有了（`GetTaskResult` / `GetTaskVersion` / `GetTaskFinalState` 均按属主
+> 拒绝，guard 的 43/44/45），只有灵台这两个接口是例外。
+>
+> 修法：新增纯函数头 `lingtai_read_policy.h`（`ReadDecision{ALLOW, DENY_PERMISSION, DENY_NOT_FOUND}`、
+> `EvaluateTaskRead(callerUid, found, ownerUid)`、`IsReadPrivilegedUid`），服务层按判决返回
+> `0` / `-2` / `-4`，并打 `LingRead` Warn（含 caller / task / reason）。
+>
+> - **不存在时特权拿 `-2`、其余拿 `-4`**：如果非特权也能拿到 `-2`，`-2` 与 `-4` 的差异
+>   本身就是存在性探针，门禁等于白加。
+> - **属主本人永远可读**。
+> - **root(0) / system(1000) 可读全部**：知止的属主查询、令终的属主校验、和鸣的派发判定
+>   都以 uid 1000 发起，读侧一刀切会直接切断 A 主线。
+>
+> 测试拓扑必须一起改，否则“测试依赖漏洞”：guard(2000) 此前靠跨属主 `GetTaskOwner` +
+> `GetTaskStatus` 轮询 demo(1000) 的任务是否 `done`，读侧一关就整段失效。现在由属主自己在
+> 确认 `status == "done"` 后写 `/data/shuyuan_demo_done.txt`（`"%s uid:%d state:%s"`，`0644`），
+> guard 用 `VictimMarker` / `ReadVictimMarker` / `WaitVictimReady` 读标记；
+> `victim_owner_not_self`(33) 改用标记里“受害者自报”的 uid（权威判定是跨属主读 `-4`），
+> `victim_state_intact`(37) 改为标记旁证（已收窄：服务端状态真伪由 73/74 与所有写接口的
+> `-4` 共同承担）。
+>
+> 顺带修掉一个结构性缺口：`shuyuan_demo_client` **一直不在** `scripts/qemu-inject-shuyuan.sh`
+> 的 10 项注入清单里，镜像里跑的是基版冻结的旧二进制——源码改了设备看不到效果，
+> 与 CR-014 时 `shuyuan_closure_client` 漏注入同类。本轮把 demo 纳入注入与校验，
+> 产物数 10 → 11，`qemu-verify-image.sh` 的计数改为按 `check` 行动态统计。
+>
+> host：`security 188/188`、`lingtai`（`task_capacity 24` + `status_policy 32` +
+> 新增 `read_policy 17`）、`closure checks=9` 全绿。
+>
+> 设备：`system_read_acl28.img` 104,857,600 B `639d4adb...`（`system_approval_ttl27b.img`
+> + 11 产物，`11/11 match`）；干净 `userdata_read_acl28.img` 运行前 `45ea7eb2...`
+> （运行后 `bf536aee...`，QEMU 改写属预期）；单次 285 s、`QEMU_RC=124`、panic 0、segfault 0。
+> guard `47/47 ok`、`guard_rc=0`——新增 `read_owner_cross_denied`（`-4`）、
+> `read_status_cross_denied`（`-4`）、`read_status_missing_denied`（`-4`）、
+> `read_owner_missing_denied`（`-4`）、`read_owner_own_ok`（`0`）、`read_status_own_ok`（`0`），
+> 失败码 73–78；百工 `25/25 ok`、`result=PASS`；demo 属主标记实测
+> `T-1797311532061899-172-9 uid:1000 state:done`。
+>
+> 残余边界（明确不声明）：只覆盖灵台两个读接口，令终侧原本已有门禁；root/system 仍可读全部
+> 任务（A 主线依赖，且 uid 1000 是共享身份，灵台分不清是哪个 system 进程）；
+> 读拒绝只打 HiLog，不落审计链；状态写入、注册表读写仍不进审计；降级伪造矩阵未扩。
+>
+> 证据 `evidence/2026-12-15-lingtai-read-acl/`；说明见 `42-百工首个受治理能力闭环.md` §5.15、
+> `14-QEMU五层SA验收记录.md` §34、`SECURITY_MODEL.md` INV-20。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

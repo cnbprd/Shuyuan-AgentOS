@@ -16,5 +16,11 @@ g++ -std=c++17 -Wall -Wextra -Werror \
     tests/status_policy_test.cpp \
     -o build/status_policy_test
 
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -Iinclude \
+    tests/read_policy_test.cpp \
+    -o build/read_policy_test
+
 ./build/task_capacity_test
 ./build/status_policy_test
+./build/read_policy_test

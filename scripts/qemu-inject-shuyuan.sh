@@ -34,6 +34,9 @@ ARTIFACTS=(
     # 旧闭环客户端：设备内由 shuyuan_closure_delay.sh 以 exec /system/bin/shuyuan_closure_client 起。
     # 之前漏了这一项，镜像里跑的一直是基版 2026-12-10 的旧二进制，源码改了也看不到效果。
     "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_client|/system/bin/shuyuan_closure_client|0100755"
+    # CR-023：demo 客户端也要进镜像。它是「受害者任务」的属主，guard 的等待与自报
+    # 标记都来自它；此前只在基版里冻结了一份，源码改了设备看不到效果。
+    "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_demo_client|/system/bin/shuyuan_demo_client|0100755"
 )
 
 cp "${BASE_IMG}" "${OUT_IMG}"

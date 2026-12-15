@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "lingtai_service.h"
+#include "lingtai_read_policy.h"
 #include "lingtai_status_policy.h"
 #include "hilog/log.h"
 #include "ipc_skeleton.h"
@@ -210,10 +211,19 @@ bool LingtaiService::EvictOldestTerminalLocked(int32_t ownerUid)
 
 int32_t LingtaiService::GetTaskStatus(const std::string& taskId, std::string& status)
 {
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = taskStatus_.find(taskId);
-    if (it == taskStatus_.end()) {
-        return SHUYUAN_ERR_NOT_FOUND;
+    const bool found = (it != taskStatus_.end());
+    const LingtaiRead::ReadDecision decision =
+        LingtaiRead::EvaluateTaskRead(callerUid, found, found ? it->second.ownerUid : -1);
+    if (decision != LingtaiRead::ReadDecision::ALLOW) {
+        // CR-023：读侧与写侧同一套属主口径。任务不存在对非特权也返回 -4，
+        // 否则 -2 / -4 的差异本身就是存在性探针。
+        HiLog::Warn(LABEL, "GetTaskStatus denied caller=%{public}d task=%{public}s reason=%{public}s.",
+            callerUid, taskId.c_str(), LingtaiRead::ToString(decision));
+        return decision == LingtaiRead::ReadDecision::DENY_NOT_FOUND ?
+            SHUYUAN_ERR_NOT_FOUND : SHUYUAN_ERR_PERMISSION_DENIED;
     }
     status = it->second.status;
     return SHUYUAN_OK;
@@ -258,10 +268,19 @@ int32_t LingtaiService::UpdateTaskStatus(const std::string& taskId, const std::s
 
 int32_t LingtaiService::GetTaskOwner(const std::string& taskId, int32_t& ownerUid)
 {
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = taskStatus_.find(taskId);
-    if (it == taskStatus_.end()) {
-        return SHUYUAN_ERR_NOT_FOUND;
+    const bool found = (it != taskStatus_.end());
+    const LingtaiRead::ReadDecision decision =
+        LingtaiRead::EvaluateTaskRead(callerUid, found, found ? it->second.ownerUid : -1);
+    if (decision != LingtaiRead::ReadDecision::ALLOW) {
+        // 属主 UID 本身也是信息：能读 owner 就能把“任务 → 谁在跑”整体画出来，
+        // 再挑 root 的任务做定向攻击。这里与 GetTaskStatus 同口径。
+        HiLog::Warn(LABEL, "GetTaskOwner denied caller=%{public}d task=%{public}s reason=%{public}s.",
+            callerUid, taskId.c_str(), LingtaiRead::ToString(decision));
+        return decision == LingtaiRead::ReadDecision::DENY_NOT_FOUND ?
+            SHUYUAN_ERR_NOT_FOUND : SHUYUAN_ERR_PERMISSION_DENIED;
     }
     ownerUid = it->second.ownerUid;
     return SHUYUAN_OK;
