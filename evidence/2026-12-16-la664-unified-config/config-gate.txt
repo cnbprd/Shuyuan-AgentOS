@@ -1,0 +1,31 @@
+# LA664 config gate (2026-12-16T00:35:20+08:00)
+
+defconfig: /root/oh/kernel/linux/config/linux-6.6/arch/loongarch/configs/loongarch64_la664_defconfig
+a1f61ff82801324eb117e989be4803c8122fc1ccf9db885c739a11f447aa31db  /root/oh/kernel/linux/config/linux-6.6/arch/loongarch/configs/loongarch64_la664_defconfig
+e2140476b595976b1380c7756a6e733ed86c6cbcb83647ad678a2b4f93a5b1af  /root/oh/kernel/linux/config/linux-6.6/arch/loongarch/configs/7a2000_boot_defconfig
+
+resolved old/new:
+890197e101ece2a68ce43c48b2e5a616c3315f8981227d14f1590bf5a7cdcaf1  /tmp/la664-old/.config
+890197e101ece2a68ce43c48b2e5a616c3315f8981227d14f1590bf5a7cdcaf1  /tmp/la664-new/.config
+cmp: IDENTICAL
+
+build config key symbols:
+CONFIG_EFI=y
+CONFIG_ACPI=y
+CONFIG_ACPI_SPCR_TABLE=y
+CONFIG_NVME_CORE=y
+CONFIG_BLK_DEV_NVME=y
+CONFIG_SATA_AHCI=y
+CONFIG_R8169=y
+CONFIG_DRM_LOONGSON=y
+CONFIG_FB_EFI=y
+CONFIG_SND_HDA_INTEL=y
+CONFIG_USB_XHCI_HCD=y
+
+build config sha256:
+18f75fa6d4c0b369977ad479179a55a3b79f0f0048429ea3ed07899cda478c12  /root/oh/out/kernel/OBJ-7a2000-boot/linux-6.6/.config
+
+vmlinux.efi:
+/root/oh/out/kernel/OBJ-7a2000-boot/linux-6.6/arch/loongarch/boot/vmlinux.efi: MS-DOS executable PE32+ executable (EFI application) (stripped to external PDB), for MS Windows
+dd297d76e5483c87ce79ac206b6330f6dcaba27d632b70eefb7406d90f5fd661  /root/oh/out/kernel/OBJ-7a2000-boot/linux-6.6/arch/loongarch/boot/vmlinux.efi
+Linux version 6.6.76 (root@DESKTOP-0HAPLMB) (loongarch64-unknown-linux-gnu-gcc (GCC) 14.1.0, GNU ld (GNU Binutils) 2.42) # SMP 

@@ -144,7 +144,7 @@
 | [`20-OpenHarmony与3A6000适配学习笔记.md`](20-OpenHarmony与3A6000适配学习笔记.md) | OpenHarmony 技术知识地图、3A6000/7A2000 适配边界、lsdc/loonggpu 分工与真机路线 |
 | [`21-3A6000板级BSP路线判断.md`](21-3A6000板级BSP路线判断.md) | 三条 BSP 路线（最小线/PC 线/商业参考）、`ohos-pc` 分支证据、真机事实采集与决策矩阵 |
 | [`22-loongpc路线可行性审计.md`](22-loongpc路线可行性审计.md) | `loongpc`/`7a2000` 资产盘点、RK3568 HDF 模板证据、分阶段可行性与工作量 |
-| [`23-7a2000-Stage1内核验证.md`](23-7a2000-Stage1内核验证.md) | 7a2000 Stage 1：6.6.76 内核实际编译、`vmlinux.efi` 产物与哈希、BTF 收尾缺陷、下一步边界 |
+| [`23-7a2000-Stage1内核验证.md`](23-7a2000-Stage1内核验证.md) | 7a2000 Stage 1：6.6.76 内核实际编译、`vmlinux.efi` 产物与哈希、BTF 收尾缺陷、下一步边界；2026-12-16 增补 LA664 统一配置 Stage 1.3 |
 | [`24-UIUX设计基线与冲突裁决.md`](24-UIUX设计基线与冲突裁决.md) | 无栏磁贴桌面的冲突裁决、唯一手势地图、2.1 屏幕导航地图、3.1 信息磁贴（窗口/分页/暂停/凭证）、六司设置、灵枢/知止边界与 3A6000 性能预算 |
 | [`25-3A6000硬件配置与刷机基线.md`](25-3A6000硬件配置与刷机基线.md) | 3A6000/XC-LS3A6M/Ti600 配置单、串口与启动链、NVMe 内核门槛、分区映射、`flash.sh` 审计与首刷流程 |
 | [`26-安全威胁模型与免疫架构.md`](26-安全威胁模型与免疫架构.md) | Agent OS 的威胁重定义、身份/启动/屏藩/知止/九皋/审计六层免疫、知止执行权模型、P0–P3 路线与验收用例 |
@@ -164,6 +164,7 @@
 | [`39-灵枢人格与状态机.md`](39-灵枢人格与状态机.md) | 灵枢“表演层”：六状态（DORMANT/LISTENING/WORKING/ALERT/NOTICE/CLOSING/FAULT）、台词分层、可复制 Persona Prompt 与修正 Few-Shot；裁决 `维岳=存储`、`九皋=网络`、止字印/斩、双眼红、Persona 注入仲谋等冲突；未改 ASR/TTS/模型 |
 | [`40-灵枢3D资产与VRM管线.md`](40-灵枢3D资产与VRM管线.md) | 灵枢三视图/立绘/警戒提示词修正、正交 turnaround 限制、Blender→VRM 管线、Humanoid/Blendshape/SpringBone 拆分、3–5 万面预算与 AI 图生 3D 边界；未建模/未绑定/未上机 |
 | [`42-百工首个受治理能力闭环.md`](42-百工首个受治理能力闭环.md) | 百工 `file.read`：知止结构化授权（`AUTHORIZE_TOOL_CALL=7`）、一次性审批/效果摘要绑定、和鸣派发、令终收口、四组负向、QEMU `result=PASS`；含 CR-011 虚表错位回归与边界 |
+| [`43-LA664统一镜像与HDF-ACPI边界.md`](43-LA664统一镜像与HDF-ACPI边界.md) | LA664 统一镜像裁决：`loongarch64_la664_defconfig` 已与旧 boot 配置解析等价并在 QEMU 走到 init；HDF 是 HCS `deviceMatchAttr` 而非 ACPI HID 匹配；没有 3A6000 QEMU；给出 G1–G5 门禁与“system 统一 + vendor 多 HCS 变体”的现实路线 |
 
 ## 4.1 源码骨架
 
