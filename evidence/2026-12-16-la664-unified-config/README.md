@@ -68,12 +68,25 @@ Kernel panic - not syncing: Attempted to kill init!
 
 ## 5. 硬编码审计
 
-`scripts/loongarch/audit-unified-image.sh` 只读扫描当前树，结果 `HITS=11`，原始输出 `hardcode-audit.txt`：
+`scripts/loongarch/audit-unified-image.sh` 只读扫描当前树。旧版按行统计为 `HITS=11`，原始输出 `hardcode-audit.txt`：
 
 - GRUB：`hardware=ls3a5000`，以及 `/dev/block/nvme0n1p2/p3/p7` 三个固定挂载点
 - HDF：`hdf.hcs` 根节点 `module = "rockchip,rk3568_chip"`，并 include `rk3568_uart/watchdog/spi`
 - 产品：`config.json` 的 `product_name`、`board`、`device_build_path` 都写死 `ls3a5000`
 - 当前树只有 `device/board/loongson/ls3a5000`，没有 `2k3000`/`3a6000`；`loongpc` 不在当前 manifest
+
+### 5.1 token 级基线与新增拦截（2026-12-16 追加）
+
+脚本升级为 token 级签名，并引入基线白名单：
+
+- 基线：`scripts/loongarch/unified-image-hardcodes.baseline`，13 条；
+- `--strict` 只对**基线之外的新增硬编码**返回 1；基线内命中单独输出 `BASELINE`，避免“审计通过”被误读成“硬编码清零”；
+- 实测：`BASELINE_HITS=13`、`NEW_HITS=0`、`exit=0`（`hardcode-audit-v2.txt`）；
+- 负向：在 `/tmp/audit-sim` 注入 `hardware=3a6000` 与 `nvme0n1p9`，并额外加一行注释 `# hardware=3a7000 ... nvme0n1p8`；结果仍只有 2 条 `NEW`（注释被跳过）、`exit=1`（`hardcode-audit-negative.txt`）。
+
+token 级比行级多 2 条，原因是：GRUB 一行里的 3 个分区按 token 拆开；两个产品文件的 `board`/`device_build_path` 各算一条。
+
+进一步核对构建产物后确认：当前 Stage 1 镜像有 HDF 用户态框架（`hdf_devmgr`/`hdf_devhost`），但 `vendor/etc/hdfconfig` 只有 `hdf_pnp.cfg`、没有 `hdf_default.hcb`；内核 `CONFIG_DRIVERS_HDF` 未启用、无 `hdf*.ko`，4 条 HDF 命中是未被加载的源码模板债。`device/board/loongson/ls3a5000/cfg/init.ls3a5000.cfg` 仍含 RK3568 行为，是审计未覆盖的行为面。拆分设计见 [`44-统一镜像硬编码收敛设计稿.md`](../../44-统一镜像硬编码收敛设计稿.md)。
 
 ## 6. 没有证明什么
 
@@ -88,6 +101,10 @@ Kernel panic - not syncing: Attempted to kill init!
 - `qemu-la664-boot.log`：QEMU 原始串口日志
 - `build-vmlinux-efi.log`：增量构建日志
 - `config-gate.txt`：配置哈希、等价性、11 项 `=y`、产物哈希
+- `hardcode-audit.txt`：旧版行级审计输出（`HITS=11`）
+- `hardcode-audit-v2.txt`：token 级 + 基线审计输出（`BASELINE_HITS=13`、`NEW_HITS=0`）
+- `hardcode-baseline.txt`：本次使用的基线快照
+- `hardcode-audit-negative.txt`：注入新硬编码后的负向测试（`NEW_HITS=2`、`exit=1`）
 - `SHA256SUMS`：以上文件哈希
 
 本地发布包：`release/2026-12-16-la664-unified/`（`vmlinux.efi`、`kernel.config`、`loongarch64_la664_defconfig`、`qemu-la664-boot.log`、`BUILD_INFO.txt`）。`release/` 不入 git。
