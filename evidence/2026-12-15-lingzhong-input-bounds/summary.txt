@@ -1,0 +1,26 @@
+CR-025 令终入参上界 — 设备验收摘要
+====================================
+
+镜像  system_input_bounds30.img  104,857,600 B
+      sha256 471a395120c6819e02dd5b3e98637b6264c3cbd96c030f69ac732c3635d53ba2
+      注入校验 14/14 match（新增 lingzhong service/interfaces）
+
+userdata 跑前 a3603a9e390f2122f8a6deb1c427217dbb598187e19ae0e5d81009c8f4234e84
+         跑后 d9081b201228b8dd98506e28da009c2aa80129e819a09491d22a662e294a0ba8
+
+host     [lingzhong-input] result=PASS total=16 failed=0
+
+设备     QEMU_RC=124（285s 正常超时）
+         panic 0 / segfault 0
+         guard   50/50 PASS，guard_rc=0
+         baigong 26/26 PASS
+
+关键断言
+  guard:    resource_id_oversize_ret=-3 units=-1
+            resource_id_oversize_denied=ok
+  baigong:  baigong_result_oversize_denied=ok ret=-3
+
+结论
+  六个令终入口的 taskId(128B) / resultSummary(64KiB) / resourceId(64B)
+  上界生效，拒绝码 -3，且失败先于属主校验与写账本。
+  本轮同时修复注入清单漏令终库、userdata 清理漏标记两个测试基础设施缺陷。

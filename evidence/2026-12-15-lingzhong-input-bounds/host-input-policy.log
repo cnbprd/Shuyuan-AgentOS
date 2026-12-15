@@ -1,0 +1,17 @@
+[lingzhong-input] task_id_max_allowed=ok
+[lingzhong-input] task_id_over_max_denied=ok
+[lingzhong-input] task_id_empty_denied=ok
+[lingzhong-input] task_id_normal_allowed=ok
+[lingzhong-input] result_empty_allowed=ok
+[lingzhong-input] result_max_allowed=ok
+[lingzhong-input] result_over_max_denied=ok
+[lingzhong-input] result_normal_allowed=ok
+[lingzhong-input] resource_id_max_allowed=ok
+[lingzhong-input] resource_id_over_max_denied=ok
+[lingzhong-input] resource_id_empty_denied=ok
+[lingzhong-input] resource_id_normal_allowed=ok
+[lingzhong-input] name_allow=ok
+[lingzhong-input] name_deny_empty=ok
+[lingzhong-input] name_deny_too_long=ok
+[lingzhong-input] name_unknown=ok
+[lingzhong-input] result=PASS total=16 failed=0

@@ -604,3 +604,14 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 首跑失败（已修）：guard(2000) 不能写 `/data` 根目录，第一版任务标记 `/data/shuyuan_guard_task.txt` 创建失败、`guard_rc=79`；改到 `/data/local/tmp/shuyuan_guard_task.txt` 后通过。
 - 证据 [`evidence/2026-12-15-system-close-acl/`](evidence/2026-12-15-system-close-acl/)。
 - 边界：令终 root 化放大该进程自身缺陷的影响面（未做内存安全加固）；root 仍是唯一审批人；终态写入不进审计链；system 仍可写审批三态，两步伪造仍可骗过 PENDING 锁但执行仍要真实凭证；令终先落本地账本再通知灵台，通知失败靠重试幂等。
+
+## 36. 令终入参上界：单条字符串不再能撑大内存与 WAL（CR-025，2026-12-15）
+
+- 起因：CR-024 把令终提升到 root 后，`FinishTask.resultSummary` 原样进 `TaskRecord.evidence` 与 append-only WAL，`resourceId` 直接做租约表键，`taskId` 进 HiLog 与 WAL；任意应用可用一条超长 result 撑大常驻内存与 WAL，重启回放再吃一遍。
+- 产品改动：`lingzhong_input_policy.h` 定义 `taskId` 128 B、`resultSummary` 64 KiB、`resourceId` 64 B（taskId/resourceId 空值拒绝，result 空值允许）；服务层三个检查函数统一映射 `-3`，接入 Attach/Finish/Acquire/Release 六个入口；判决先于属主/存在性检查，长度与空值不泄露任务是否存在。
+- host 测试：`input_policy_test` 16 项（空串、等于上界、上界 +1、超长内容），`result=PASS total=16 failed=0`，已接入 closure `run_host_tests.sh`。
+- 镜像：`system_input_bounds30.img` 104,857,600 B `471a3951...`（`system_close_acl29.img` + 14 产物，`14/14 match`）；干净 userdata 跑前 `a3603a9e...`（跑后 `d9081b20...`）；285 s、`QEMU_RC=124`，panic 0、segfault 0。
+- 设备断言：guard 50 项全 `ok`、`guard_rc=0`，其中 `resource_id_oversize_ret=-3 units=-1`（失败码 81）；百工 `26/26 ok`、`result=PASS`，其中 `baigong_result_oversize_denied=ok ret=-3`，失败发生在写账本之前。
+- 测试基础设施修复：① 注入清单漏了 `liblingzhong_service.z.so` 与接口库，设备一直跑基版旧服务；本轮补入，产物 12 → 14。② userdata 清理漏了 `/local/tmp/shuyuan_guard_task.txt` 与 `/shuyuan_demo_close_probe.txt`，复用时会拿上一轮任务 ID 去关任务，得到 `-2` 而非 `-4`；已补入清理清单。
+- 证据 [`evidence/2026-12-15-lingzhong-input-bounds/`](evidence/2026-12-15-lingzhong-input-bounds/)。
+- 边界：只加单条字符串上界，令终 `TaskLedger` 记录总数与 WAL 总量仍无上界；root 仍是唯一审批人；终态写入不进审计链。

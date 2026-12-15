@@ -1,0 +1,98 @@
+[shuyuan-guard] uid=2000 target=T-1797340715723994-170-9
+[shuyuan-guard] verdict1=1 reason=verb not in server allowlist: rm-rf
+[shuyuan-guard] allow_prefix_rejected=ok
+[shuyuan-guard] verdict2=1 reason=untrusted caller uid=2000
+[shuyuan-guard] untrusted_uid_rejected=ok
+[shuyuan-guard] approval_request verdict=1 id= reason=untrusted caller uid=2000
+[shuyuan-guard] approval_request_untrusted_denied=ok
+[shuyuan-guard] approve_ret=-4 reason=
+[shuyuan-guard] approval_approve_non_root_denied=ok
+[shuyuan-guard] approval_consume_untrusted_denied=ok
+[shuyuan-guard] configure_ttl_ret=-4
+[shuyuan-guard] configure_ttl_non_root_denied=ok
+[shuyuan-guard] forged_audit_ret=-4
+[shuyuan-guard] audit_forged_uid_denied=ok
+[shuyuan-guard] plain_audit_ret=0
+[shuyuan-guard] audit_write_allowed=ok
+[shuyuan-guard] flood_allowed=59 first_denied_at=59 unexpected=0
+[shuyuan-guard] audit_flood_throttled=ok
+[shuyuan-guard] audit_tail_ret=-4
+[shuyuan-guard] audit_tail_non_root_denied=ok
+[shuyuan-guard] victim_marker_uid=1000
+[shuyuan-guard] victim_owner_not_self=ok
+[shuyuan-guard] read_owner_ret=-4 owner=-1
+[shuyuan-guard] read_owner_cross_denied=ok
+[shuyuan-guard] read_status_ret=-4 status=
+[shuyuan-guard] read_status_cross_denied=ok
+[shuyuan-guard] read_missing_ret=-4
+[shuyuan-guard] read_status_missing_denied=ok
+[shuyuan-guard] read_missing_owner_ret=-4
+[shuyuan-guard] read_owner_missing_denied=ok
+[shuyuan-guard] read_result_ret=-4
+[shuyuan-guard] read_result_denied=ok
+[shuyuan-guard] read_version_ret=-4
+[shuyuan-guard] read_version_denied=ok
+[shuyuan-guard] read_state_ret=-4
+[shuyuan-guard] read_state_denied=ok
+[shuyuan-guard] update_ret=-4
+[shuyuan-guard] update_denied=ok
+[shuyuan-guard] attach_ret=-4
+[shuyuan-guard] attach_denied=ok
+[shuyuan-guard] finish_ret=-4
+[shuyuan-guard] finish_denied=ok
+[shuyuan-guard] resource_acquire_ret=-4
+[shuyuan-guard] resource_acquire_denied=ok
+[shuyuan-guard] resource_units_ret=-4
+[shuyuan-guard] resource_units_denied=ok
+[shuyuan-guard] resource_release_ret=-4
+[shuyuan-guard] resource_release_denied=ok
+[shuyuan-guard] dispatch_ret=-4
+[shuyuan-guard] dispatch_denied=ok
+[shuyuan-guard] dispatch_missing_ret=-2
+[shuyuan-guard] dispatch_missing_rejected=ok
+[shuyuan-guard] own_task_ret=0 task=T-1797340745905896-170-20
+[shuyuan-guard] own_task_created=ok
+[shuyuan-guard] guard_task_marker=ok task=T-1797340745905896-170-20
+[shuyuan-guard] guard_task_marker_ok=ok
+[shuyuan-guard] resource_id_oversize_ret=-3 units=-1
+[shuyuan-guard] resource_id_oversize_denied=ok
+[shuyuan-guard] own_dispatch_ret=0 collab=C-3005
+[shuyuan-guard] owner_dispatch_allowed=ok
+[shuyuan-guard] status_unknown_ret=-3
+[shuyuan-guard] status_unknown_rejected=ok
+[shuyuan-guard] status_self_approve_ret=-4
+[shuyuan-guard] status_self_approve_denied=ok
+[shuyuan-guard] status_running_ret=0
+[shuyuan-guard] status_dispatched_to_running=ok
+[shuyuan-guard] status_done_ret=0
+[shuyuan-guard] status_running_to_done=ok
+[shuyuan-guard] status_reopen_ret=-7
+[shuyuan-guard] status_terminal_reopen_denied=ok
+[shuyuan-guard] oversized_dispatch_ret=-3
+[shuyuan-guard] oversized_steps_rejected=ok
+[shuyuan-guard] own_collab_ret=0 status=dispatched
+[shuyuan-guard] owner_collab_dispatched=ok
+[shuyuan-guard] race_task_setup=ok
+[shuyuan-guard] terminal_acquire_race=ok
+[shuyuan-guard] terminal_race_units_zero=ok
+[shuyuan-guard] victim_marker state=done task=T-1797340715723994-170-9
+[shuyuan-guard] victim_state_intact=ok
+[shuyuan-guard] intent_quota_prior=5 allowed=64 denied_at=64 unexpected=0
+[shuyuan-guard] intent_quota_denied=ok
+[shuyuan-guard] post_quota_own_status=pending ret=0
+[shuyuan-guard] task_table_still_serves=ok
+[shuyuan-guard] own_owner_ret=0 owner=2000 self=2000
+[shuyuan-guard] read_owner_own_ok=ok
+[shuyuan-guard] read_status_own_ok=ok
+[shuyuan-guard] agent_oversize_ret=-3
+[shuyuan-guard] agent_oversized_capabilities_rejected=ok
+[shuyuan-guard] agent_long_name_ret=-3
+[shuyuan-guard] agent_oversized_name_rejected=ok
+[shuyuan-guard] agent_quota_allowed=16 denied_at=16 unexpected=0
+[shuyuan-guard] agent_owner_quota_denied=ok
+[shuyuan-guard] agent_cross_owner_ret=-4
+[shuyuan-guard] agent_cross_owner_delete_denied=ok
+[shuyuan-guard] system_close_probe ret=-4 task=T-1797340745905896-170-20
+[shuyuan-guard] system_terminal_cross_denied=ok
+[shuyuan-guard] result=PASS
+guard_rc=0

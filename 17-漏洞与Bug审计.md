@@ -798,6 +798,48 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 证据 `evidence/2026-12-15-system-close-acl/`；说明见 `42-百工首个受治理能力闭环.md` §5.16、
 > `14-QEMU五层SA验收记录.md` §35、`SECURITY_MODEL.md` INV-21。
 
+## CR-025（2026-12-15）：令终持久化字符串无上界，一条超长 result 撑大内存与 WAL
+
+> **2026-12-15 关闭（CR-025）：root 服务接受任意长度字符串，落账本与 WAL**
+>
+> CR-024 把令终从 `system(1000)` 提升到 `root` 后，服务接受并持久化的字符串仍无上界：
+> `FinishTask.resultSummary` 原样写入 `TaskRecord.evidence` 与 append-only WAL；
+> `resourceId` 直接作为租约表的键；`taskId` 进入 HiLog 与 WAL 字段。任意应用可用
+> 一条超长 result 撑大常驻内存与 WAL，重启回放再吃一遍。root 身份放大了影响面：
+> 原来 system 能做的事，现在 root 服务都替它做。
+>
+> 修法是纯函数上界，不散落在各 IPC 里：
+> - `lingzhong_input_policy.h`：`taskId` 128 B（空值拒绝）、`resultSummary` 64 KiB
+>   （空值允许）、`resourceId` 64 B（空值拒绝），三态 `ALLOW/DENY_EMPTY/DENY_TOO_LONG`；
+> - 服务层 `CheckTaskIdInput` / `CheckResultSummaryInput` / `CheckResourceIdInput`
+>   统一映射 `-3`，接入 `AttachTask` / `AttachTaskWithApproval` / `FinishTask` /
+>   `FinishTaskWithApproval` / `AcquireResource` / `ReleaseResource`；
+> - 判决在属主/存在性检查**之前**：空值与超长都不泄露任务是否存在。
+>
+> host：`input_policy_test` 16 项边界（空串、恰好等于上界、上界 +1、超长内容），
+> `result=PASS total=16 failed=0`，已接入 closure `run_host_tests.sh`。
+>
+> 设备：`system_input_bounds30.img` 104,857,600 B `471a3951...`（14 产物，`14/14 match`）；
+> 干净 userdata 跑前 `a3603a9e...`（跑后 `d9081b20...`）；285 s、`QEMU_RC=124`、
+> panic 0 / segfault 0。guard 50/50 `ok`、`guard_rc=0`，其中
+> `resource_id_oversize_ret=-3 units=-1`（断言 81）；百工 26/26 `ok`、`result=PASS`，
+> 其中 `baigong_result_oversize_denied=ok ret=-3`，且失败发生在写账本之前
+> （`finalState` 为空，后续审批负向仍按原顺序通过）。
+>
+> 本轮同时修掉两个**测试基础设施说谎**的问题，否则后续设备结论不可信：
+> ① `scripts/qemu-inject-shuyuan.sh` 从未注入 `liblingzhong_service.z.so`——设备一直跑
+> 基版旧服务，源码改了也看不到效果；本轮把令终服务库与接口库补进注入与校验，产物 12 → 14。
+> ② `scripts/qemu-clean-userdata.sh` 漏清 `/local/tmp/shuyuan_guard_task.txt` 与
+> `/shuyuan_demo_close_probe.txt`，复用 userdata 时 demo 读到上一轮任务 ID，直接拿旧 ID
+> 去关任务，得到 `-2` 而不是 `-4`；已补入清理清单。
+>
+> 残余边界（明确不声明）：本轮只加了**单条字符串**上界，令终 `TaskLedger` 的记录总数与
+> WAL 总量仍无上界（CR-018 遗留）；root 仍是唯一审批人；终态写入仍不进审计链。
+>
+> 证据 `evidence/2026-12-15-lingzhong-input-bounds/`；说明见
+> `42-百工首个受治理能力闭环.md` §5.17、`14-QEMU五层SA验收记录.md` §36、
+> `SECURITY_MODEL.md` INV-22。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。
