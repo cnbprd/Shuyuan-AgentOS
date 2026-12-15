@@ -1,0 +1,1400 @@
+c[?7l[2J[0mSeaBIOS (version 1.15.0-1)
+
+
+iPXE (https://ipxe.org) 00:02.0 CA00 PCI2.10 PnP PMM+7FF8AF90+7FECAF90 CA00
+Press Ctrl-B to configure iPXE (PCI 00:02.0)...                                                                               
+
+
+Booting from ROM...
+c[?7l[2J[    0.000000][    T0] Linux version 5.10.210 (root@DESKTOP-0HAPLMB) (OHOS (dev) clang version 15.0.4 (llvm-project 2f195b126d36a5a2f9f85a8b3679ee0df56fe2e2), GNU ld (GNU Binutils for Ubuntu) 2.38) #1 SMP Sun Nov 29 00:12:08 CST 2026
+[    0.000000][    T0] Command line: console=ttyS0,115200 init=/bin/init hardware=qemu.x86_64.linux default_boot_device=a003e00.virtio_mmio root=/dev/ram0 rw ohos.required_mount.system=/dev/block/vdb@/usr@ext4@ro,barrier=1@wait,required ohos.required_mount.vendor=/dev/block/vdc@/vendor@ext4@ro,barrier=1@wait,required sn=0023456789
+[    0.000000][    T0] BIOS-provided physical RAM map:
+[    0.000000][    T0] BIOS-e820: [mem 0x0000000000000000-0x000000000009fbff] usable
+[    0.000000][    T0] BIOS-e820: [mem 0x000000000009fc00-0x000000000009ffff] reserved
+[    0.000000][    T0] BIOS-e820: [mem 0x00000000000f0000-0x00000000000fffff] reserved
+[    0.000000][    T0] BIOS-e820: [mem 0x0000000000100000-0x000000007ffd2fff] usable
+[    0.000000][    T0] BIOS-e820: [mem 0x000000007ffd3000-0x000000007fffffff] reserved
+[    0.000000][    T0] BIOS-e820: [mem 0x00000000b0000000-0x00000000bfffffff] reserved
+[    0.000000][    T0] BIOS-e820: [mem 0x00000000fed1c000-0x00000000fed1ffff] reserved
+[    0.000000][    T0] BIOS-e820: [mem 0x00000000fffc0000-0x00000000ffffffff] reserved
+[    0.000000][    T0] NX (Execute Disable) protection: active
+[    0.000000][    T0] SMBIOS 2.8 present.
+[    0.000000][    T0] DMI: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.15.0-1 04/01/2014
+[    0.000000][    T0] tsc: Fast TSC calibration failed
+[    0.000000][    T0] last_pfn = 0x7ffd3 max_arch_pfn = 0x400000000
+[    0.000000][    T0] x86/PAT: Configuration [0-7]: WB  WC  UC- UC  WB  WP  UC- WT  
+[    0.000000][    T0] found SMP MP-table at [mem 0x000f5b80-0x000f5b8f]
+[    0.000000][    T0] check: Scanning 1 areas for low memory corruption
+[    0.000000][    T0] RAMDISK: [mem 0x7fdc3000-0x7ffcffff]
+[    0.000000][    T0] ACPI: Early table checksum verification disabled
+[    0.000000][    T0] ACPI: RSDP 0x00000000000F59D0 000014 (v00 BOCHS )
+[    0.000000][    T0] ACPI: RSDT 0x000000007FFE2415 000038 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: FACP 0x000000007FFE21F5 0000F4 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: DSDT 0x000000007FFE0040 0021B5 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: FACS 0x000000007FFE0000 000040
+[    0.000000][    T0] ACPI: APIC 0x000000007FFE22E9 000090 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: HPET 0x000000007FFE2379 000038 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: MCFG 0x000000007FFE23B1 00003C (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: WAET 0x000000007FFE23ED 000028 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+[    0.000000][    T0] ACPI: Reserving FACP table memory at [mem 0x7ffe21f5-0x7ffe22e8]
+[    0.000000][    T0] ACPI: Reserving DSDT table memory at [mem 0x7ffe0040-0x7ffe21f4]
+[    0.000000][    T0] ACPI: Reserving FACS table memory at [mem 0x7ffe0000-0x7ffe003f]
+[    0.000000][    T0] ACPI: Reserving APIC table memory at [mem 0x7ffe22e9-0x7ffe2378]
+[    0.000000][    T0] ACPI: Reserving HPET table memory at [mem 0x7ffe2379-0x7ffe23b0]
+[    0.000000][    T0] ACPI: Reserving MCFG table memory at [mem 0x7ffe23b1-0x7ffe23ec]
+[    0.000000][    T0] ACPI: Reserving WAET table memory at [mem 0x7ffe23ed-0x7ffe2414]
+[    0.000000][    T0] No NUMA configuration found
+[    0.000000][    T0] Faking a node at [mem 0x0000000000000000-0x000000007ffd2fff]
+[    0.000000][    T0] NODE_DATA(0) allocated [mem 0x7fdbf000-0x7fdc2fff]
+[    0.000000][    T0] Zone ranges:
+[    0.000000][    T0]   DMA      [mem 0x0000000000001000-0x0000000000ffffff]
+[    0.000000][    T0]   DMA32    [mem 0x0000000001000000-0x000000007ffd2fff]
+[    0.000000][    T0]   Normal   empty
+[    0.000000][    T0] Movable zone start for each node
+[    0.000000][    T0] Early memory node ranges
+[    0.000000][    T0]   node   0: [mem 0x0000000000001000-0x000000000009efff]
+[    0.000000][    T0]   node   0: [mem 0x0000000000100000-0x000000007ffd2fff]
+[    0.000000][    T0] Initmem setup node 0 [mem 0x0000000000001000-0x000000007ffd2fff]
+[    0.000000][    T0] On node 0, zone DMA: 1 pages in unavailable ranges
+[    0.000000][    T0] On node 0, zone DMA: 97 pages in unavailable ranges
+[    0.000000][    T0] On node 0, zone DMA32: 45 pages in unavailable ranges
+[    0.000000][    T0] ACPI: PM-Timer IO Port: 0x608
+[    0.000000][    T0] ACPI: LAPIC_NMI (acpi_id[0xff] dfl dfl lint[0x1])
+[    0.000000][    T0] IOAPIC[0]: apic_id 0, version 32, address 0xfec00000, GSI 0-23
+[    0.000000][    T0] ACPI: INT_SRC_OVR (bus 0 bus_irq 0 global_irq 2 dfl dfl)
+[    0.000000][    T0] ACPI: INT_SRC_OVR (bus 0 bus_irq 5 global_irq 5 high level)
+[    0.000000][    T0] ACPI: INT_SRC_OVR (bus 0 bus_irq 9 global_irq 9 high level)
+[    0.000000][    T0] ACPI: INT_SRC_OVR (bus 0 bus_irq 10 global_irq 10 high level)
+[    0.000000][    T0] ACPI: INT_SRC_OVR (bus 0 bus_irq 11 global_irq 11 high level)
+[    0.000000][    T0] Using ACPI (MADT) for SMP configuration information
+[    0.000000][    T0] ACPI: HPET id: 0x8086a201 base: 0xfed00000
+[    0.000000][    T0] smpboot: Allowing 4 CPUs, 0 hotplug CPUs
+[    0.000000][    T0] PM: hibernation: Registered nosave memory: [mem 0x00000000-0x00000fff]
+[    0.000000][    T0] PM: hibernation: Registered nosave memory: [mem 0x0009f000-0x0009ffff]
+[    0.000000][    T0] PM: hibernation: Registered nosave memory: [mem 0x000a0000-0x000effff]
+[    0.000000][    T0] PM: hibernation: Registered nosave memory: [mem 0x000f0000-0x000fffff]
+[    0.000000][    T0] [mem 0xc0000000-0xfed1bfff] available for PCI devices
+[    0.000000][    T0] clocksource: refined-jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 1910969940391419 ns
+[    0.000000][    T0] setup_percpu: NR_CPUS:64 nr_cpumask_bits:64 nr_cpu_ids:4 nr_node_ids:1
+[    0.000000][    T0] percpu: Embedded 56 pages/cpu s188504 r8192 d32680 u524288
+[    0.000000][    T0] Built 1 zonelists, mobility grouping on.  Total pages: 515932
+[    0.000000][    T0] Policy zone: DMA32
+[    0.000000][    T0] Kernel command line: console=ttyS0,115200 init=/bin/init hardware=qemu.x86_64.linux default_boot_device=a003e00.virtio_mmio root=/dev/ram0 rw ohos.required_mount.system=/dev/block/vdb@/usr@ext4@ro,barrier=1@wait,required ohos.required_mount.vendor=/dev/block/vdc@/vendor@ext4@ro,barrier=1@wait,required sn=0023456789
+[    0.000000][    T0] Dentry cache hash table entries: 262144 (order: 9, 2097152 bytes, linear)
+[    0.000000][    T0] Inode-cache hash table entries: 131072 (order: 8, 1048576 bytes, linear)
+[    0.000000][    T0] mem auto-init: stack:off, heap alloc:off, heap free:off
+[    0.000000][    T0] Memory: 2014252K/2096580K available (18451K kernel code, 2208K rwdata, 5196K rodata, 1628K init, 7328K bss, 82068K reserved, 0K cma-reserved)
+[    0.000000][    T0] SLUB: HWalign=64, Order=0-3, MinObjects=0, CPUs=4, Nodes=1
+[    0.000000][    T0] kmemleak: Kernel memory leak detector disabled
+[    0.000000][    T0] rcu: Hierarchical RCU implementation.
+[    0.000000][    T0] rcu: 	RCU restricting CPUs from NR_CPUS=64 to nr_cpu_ids=4.
+[    0.000000][    T0] rcu: RCU calculated value of scheduler-enlistment delay is 100 jiffies.
+[    0.000000][    T0] rcu: Adjusting geometry for rcu_fanout_leaf=16, nr_cpu_ids=4
+[    0.000000][    T0] NR_IRQS: 4352, nr_irqs: 456, preallocated irqs: 16
+[    0.000000][    T0] Console: colour VGA+ 80x25
+[    0.000000][    T0] printk: console [ttyS0] enabled
+[    0.000000][    T0] ACPI: Core revision 20200925
+[    0.000000][    T0] clocksource: hpet: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604467 ns
+[    0.004000][    T0] APIC: Switch to symmetric I/O mode setup
+[    0.011000][    T0] ..TIMER: vector=0x30 apic1=0 pin1=2 apic2=-1 pin2=-1
+[    0.019000][    T0] tsc: Unable to calibrate against PIT
+[    0.020000][    T0] tsc: using HPET reference calibration
+[    0.020000][    T0] tsc: Detected 3595.909 MHz processor
+[    0.000376][    T0] tsc: Marking TSC unstable due to TSCs unsynchronized
+[    0.001778][    T0] Calibrating delay loop (skipped), value calculated using timer frequency.. 7191.81 BogoMIPS (lpj=3595909)
+[    0.004535][    T0] process: using AMD E400 aware idle routine
+[    0.005050][    T0] Last level iTLB entries: 4KB 512, 2MB 255, 4MB 127
+[    0.005707][    T0] Last level dTLB entries: 4KB 512, 2MB 255, 4MB 127, 1GB 0
+[    0.006351][    T0] Spectre V1 : Mitigation: usercopy/swapgs barriers and __user pointer sanitization
+[    0.007835][    T0] Spectre V2 : Mitigation: Retpolines
+[    0.007983][    T0] Spectre V2 : Spectre v2 / SpectreRSB mitigation: Filling RSB on context switch
+[    0.008196][    T0] Spectre V2 : Spectre v2 / SpectreRSB : Filling RSB on VMEXIT
+[    0.011657][    T0] x86/fpu: x87 FPU will use FXSAVE
+[    0.158284][    T0] Freeing SMP alternatives memory: 64K
+[    0.158973][    T0] pid_max: default: 32768 minimum: 301
+[    0.169355][    T0] Mount-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)
+[    0.169960][    T0] Mountpoint-cache hash table entries: 4096 (order: 3, 32768 bytes, linear)
+[    0.313657][    T1] smpboot: CPU0: AMD QEMU Virtual CPU version 2.5+ (family: 0xf, model: 0x6b, stepping: 0x1)
+[    0.325793][    T1] Performance Events: PMU not available due to virtualization, using software events only.
+[    0.328835][    T1] rcu: Hierarchical SRCU implementation.
+[    0.335791][    T1] smp: Bringing up secondary CPUs ...
+[    0.342378][    T1] x86: Booting SMP configuration:
+[    0.342657][    T1] .... node  #0, CPUs:      #1
+[    0.000000][    T0] calibrate_delay_direct() dropping max bogoMips estimate 2 = 4377204
+[    0.423254][    T1]  #2
+[    0.000000][    T0] calibrate_delay_direct() dropping max bogoMips estimate 4 = 4333333
+[    0.489378][    T1]  #3
+[    0.000000][    T0] calibrate_delay_direct() dropping max bogoMips estimate 2 = 6037212
+[    0.552746][    T1] smp: Brought up 1 node, 4 CPUs
+[    0.553126][    T1] smpboot: Max logical packages: 1
+[    0.553619][    T1] smpboot: Total of 4 processors activated (29001.78 BogoMIPS)
+[    0.573884][    T1] devtmpfs: initialized
+[    0.585579][    T1] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 1911260446275000 ns
+[    0.587163][    T1] futex hash table entries: 1024 (order: 4, 65536 bytes, linear)
+[    0.594593][    T1] PM: RTC time: 13:46:31, date: 2026-12-15
+[    0.602445][    T1] NET: Registered protocol family 16
+[    0.613123][    T1] thermal_sys: Registered thermal governor 'step_wise'
+[    0.613166][    T1] thermal_sys: Registered thermal governor 'user_space'
+[    0.616657][    T1] cpuidle: using governor menu
+[    0.620160][    T1] ACPI: bus type PCI registered
+[    0.623481][    T1] PCI: MMCONFIG for domain 0000 [bus 00-ff] at [mem 0xb0000000-0xbfffffff] (base 0xb0000000)
+[    0.624823][    T1] PCI: MMCONFIG at [mem 0xb0000000-0xbfffffff] reserved in E820
+[    0.627294][    T1] PCI: Using configuration type 1 for base access
+[    0.630271][    T1] mtrr: your CPUs had inconsistent fixed MTRR settings
+[    0.630677][    T1] mtrr: your CPUs had inconsistent variable MTRR settings
+[    0.630838][    T1] mtrr: your CPUs had inconsistent MTRRdefType settings
+[    0.631026][    T1] mtrr: probably your BIOS does not setup all CPUs.
+[    0.631170][    T1] mtrr: corrected configuration.
+[    0.710874][    T1] HugeTLB registered 2.00 MiB page size, pre-allocated 0 pages
+[    0.780052][    T1] ACPI: Added _OSI(Module Device)
+[    0.781874][    T1] ACPI: Added _OSI(Processor Device)
+[    0.782737][    T1] ACPI: Added _OSI(3.0 _SCP Extensions)
+[    0.784721][    T1] ACPI: Added _OSI(Processor Aggregator Device)
+[    0.785006][    T1] ACPI: Added _OSI(Linux-Dell-Video)
+[    0.785735][    T1] ACPI: Added _OSI(Linux-Lenovo-NV-HDMI-Audio)
+[    0.786124][    T1] ACPI: Added _OSI(Linux-HPI-Hybrid-Graphics)
+[    0.838286][    T1] ACPI: 1 ACPI AML tables successfully acquired and loaded
+[    0.871526][    T1] ACPI: Interpreter enabled
+[    0.873420][    T1] ACPI: (supports S0 S3 S4 S5)
+[    0.873815][    T1] ACPI: Using IOAPIC for interrupt routing
+[    0.880879][    T1] PCI: Using host bridge windows from ACPI; if necessary, use "pci=nocrs" and report a bug
+[    0.885467][    T1] ACPI: Enabled 2 GPEs in block 00 to 3F
+[    0.974922][    T1] ACPI: PCI Root Bridge [PCI0] (domain 0000 [bus 00-ff])
+[    0.977184][    T1] acpi PNP0A08:00: _OSC: OS supports [ExtendedConfig ASPM ClockPM Segments MSI HPX-Type3]
+[    0.980487][    T1] acpi PNP0A08:00: _OSC: platform does not support [LTR]
+[    0.981680][    T1] acpi PNP0A08:00: _OSC: OS now controls [PME PCIeCapability]
+[    0.986316][    T1] PCI host bridge to bus 0000:00
+[    0.987161][    T1] pci_bus 0000:00: root bus resource [io  0x0000-0x0cf7 window]
+[    0.987749][    T1] pci_bus 0000:00: root bus resource [io  0x0d00-0xffff window]
+[    0.988066][    T1] pci_bus 0000:00: root bus resource [mem 0x000a0000-0x000bffff window]
+[    0.988694][    T1] pci_bus 0000:00: root bus resource [mem 0x80000000-0xafffffff window]
+[    0.989144][    T1] pci_bus 0000:00: root bus resource [mem 0xc0000000-0xfebfffff window]
+[    0.989683][    T1] pci_bus 0000:00: root bus resource [mem 0x100000000-0x8ffffffff window]
+[    0.990233][    T1] pci_bus 0000:00: root bus resource [bus 00-ff]
+[    0.992810][    T1] pci 0000:00:00.0: [8086:29c0] type 00 class 0x060000
+[    1.000657][    T1] pci 0000:00:01.0: [1234:1111] type 00 class 0x030000
+[    1.005010][    T1] pci 0000:00:01.0: reg 0x10: [mem 0xfd000000-0xfdffffff pref]
+[    1.009741][    T1] pci 0000:00:01.0: reg 0x18: [mem 0xfebd4000-0xfebd4fff]
+[    1.020712][    T1] pci 0000:00:01.0: reg 0x30: [mem 0xfebc0000-0xfebcffff pref]
+[    1.022225][    T1] pci 0000:00:02.0: [8086:10d3] type 00 class 0x020000
+[    1.023657][    T1] pci 0000:00:02.0: reg 0x10: [mem 0xfeb80000-0xfeb9ffff]
+[    1.026657][    T1] pci 0000:00:02.0: reg 0x14: [mem 0xfeba0000-0xfebbffff]
+[    1.029799][    T1] pci 0000:00:02.0: reg 0x18: [io  0xc240-0xc25f]
+[    1.031657][    T1] pci 0000:00:02.0: reg 0x1c: [mem 0xfebd0000-0xfebd3fff]
+[    1.039657][    T1] pci 0000:00:02.0: reg 0x30: [mem 0xfeb00000-0xfeb7ffff pref]
+[    1.044811][    T1] pci 0000:00:03.0: [1af4:1001] type 00 class 0x010000
+[    1.047994][    T1] pci 0000:00:03.0: reg 0x10: [io  0xc000-0xc07f]
+[    1.051999][    T1] pci 0000:00:03.0: reg 0x14: [mem 0xfebd5000-0xfebd5fff]
+[    1.062657][    T1] pci 0000:00:03.0: reg 0x20: [mem 0xfe000000-0xfe003fff 64bit pref]
+[    1.064657][    T1] pci 0000:00:04.0: [1af4:1001] type 00 class 0x010000
+[    1.066736][    T1] pci 0000:00:04.0: reg 0x10: [io  0xc080-0xc0ff]
+[    1.069657][    T1] pci 0000:00:04.0: reg 0x14: [mem 0xfebd6000-0xfebd6fff]
+[    1.071657][    T1] pci 0000:00:04.0: reg 0x20: [mem 0xfe004000-0xfe007fff 64bit pref]
+[    1.078460][    T1] pci 0000:00:05.0: [1af4:1001] type 00 class 0x010000
+[    1.080657][    T1] pci 0000:00:05.0: reg 0x10: [io  0xc100-0xc17f]
+[    1.087739][    T1] pci 0000:00:05.0: reg 0x14: [mem 0xfebd7000-0xfebd7fff]
+[    1.094657][    T1] pci 0000:00:05.0: reg 0x20: [mem 0xfe008000-0xfe00bfff 64bit pref]
+[    1.101413][    T1] pci 0000:00:06.0: [1af4:1001] type 00 class 0x010000
+[    1.104657][    T1] pci 0000:00:06.0: reg 0x10: [io  0xc180-0xc1ff]
+[    1.108657][    T1] pci 0000:00:06.0: reg 0x14: [mem 0xfebd8000-0xfebd8fff]
+[    1.117657][    T1] pci 0000:00:06.0: reg 0x20: [mem 0xfe00c000-0xfe00ffff 64bit pref]
+[    1.126913][    T1] pci 0000:00:1f.0: [8086:2918] type 00 class 0x060100
+[    1.128848][    T1] pci 0000:00:1f.0: quirk: [io  0x0600-0x067f] claimed by ICH6 ACPI/GPIO/TCO
+[    1.131259][    T1] pci 0000:00:1f.2: [8086:2922] type 00 class 0x010601
+[    1.144654][    T1] pci 0000:00:1f.2: reg 0x20: [io  0xc260-0xc27f]
+[    1.149789][    T1] pci 0000:00:1f.2: reg 0x24: [mem 0xfebd9000-0xfebd9fff]
+[    1.156102][    T1] pci 0000:00:1f.3: [8086:2930] type 00 class 0x0c0500
+[    1.167362][    T1] pci 0000:00:1f.3: reg 0x20: [io  0x0700-0x073f]
+[    1.193916][    T1] ACPI: PCI Interrupt Link [LNKA] (IRQs 5 *10 11)
+[    1.196968][    T1] ACPI: PCI Interrupt Link [LNKB] (IRQs 5 *10 11)
+[    1.199512][    T1] ACPI: PCI Interrupt Link [LNKC] (IRQs 5 10 *11)
+[    1.208958][    T1] ACPI: PCI Interrupt Link [LNKD] (IRQs 5 10 *11)
+[    1.211327][    T1] ACPI: PCI Interrupt Link [LNKE] (IRQs 5 *10 11)
+[    1.213214][    T1] ACPI: PCI Interrupt Link [LNKF] (IRQs 5 *10 11)
+[    1.215212][    T1] ACPI: PCI Interrupt Link [LNKG] (IRQs 5 10 *11)
+[    1.217848][    T1] ACPI: PCI Interrupt Link [LNKH] (IRQs 5 10 *11)
+[    1.219071][    T1] ACPI: PCI Interrupt Link [GSIA] (IRQs *16)
+[    1.219955][    T1] ACPI: PCI Interrupt Link [GSIB] (IRQs *17)
+[    1.220896][    T1] ACPI: PCI Interrupt Link [GSIC] (IRQs *18)
+[    1.221455][    T1] ACPI: PCI Interrupt Link [GSID] (IRQs *19)
+[    1.222871][    T1] ACPI: PCI Interrupt Link [GSIE] (IRQs *20)
+[    1.223481][    T1] ACPI: PCI Interrupt Link [GSIF] (IRQs *21)
+[    1.223785][    T1] ACPI: PCI Interrupt Link [GSIG] (IRQs *22)
+[    1.224424][    T1] ACPI: PCI Interrupt Link [GSIH] (IRQs *23)
+[    1.231399][    T1] iommu: Default domain type: Translated 
+[    1.237392][    T1] pci 0000:00:01.0: vgaarb: setting as boot VGA device
+[    1.237657][    T1] pci 0000:00:01.0: vgaarb: VGA device added: decodes=io+mem,owns=io+mem,locks=none
+[    1.241060][    T1] pci 0000:00:01.0: vgaarb: bridge control possible
+[    1.241857][    T1] vgaarb: loaded
+[    1.244609][    T1] SCSI subsystem initialized
+[    1.248948][    T1] ACPI: bus type USB registered
+[    1.255763][    T1] usbcore: registered new interface driver usbfs
+[    1.257432][    T1] usbcore: registered new interface driver hub
+[    1.258065][    T1] usbcore: registered new device driver usb
+[    1.260519][    T1] pps_core: LinuxPPS API ver. 1 registered
+[    1.261755][    T1] pps_core: Software ver. 5.3.6 - Copyright 2005-2007 Rodolfo Giometti <giometti@linux.it>
+[    1.262985][    T1] PTP clock support registered
+[    1.269338][    T1] Advanced Linux Sound Architecture Driver Initialized.
+[    1.301768][    T1] PCI: Using ACPI for IRQ routing
+[    1.322184][    T1] hpet: 3 channels of 0 reserved for per-cpu timers
+[    1.323068][    T1] hpet0: at MMIO 0xfed00000, IRQs 2, 8, 0
+[    1.323686][    T1] hpet0: 3 comparators, 64-bit 100.000000 MHz counter
+[    1.330760][    T1] clocksource: Switched to clocksource hpet
+[    2.883963][    T1] pnp: PnP ACPI init
+[    2.913132][    T1] system 00:05: [mem 0xb0000000-0xbfffffff window] has been reserved
+[    2.918089][    T1] pnp: PnP ACPI: found 6 devices
+[    3.078692][    T1] clocksource: acpi_pm: mask: 0xffffff max_cycles: 0xffffff, max_idle_ns: 2085701024 ns
+[    3.081052][    T1] NET: Registered protocol family 2
+[    3.083861][    T1] IP idents hash table entries: 32768 (order: 6, 262144 bytes, linear)
+[    3.113725][    T1] tcp_listen_portaddr_hash hash table entries: 1024 (order: 2, 16384 bytes, linear)
+[    3.116808][    T1] TCP established hash table entries: 16384 (order: 5, 131072 bytes, linear)
+[    3.119671][    T1] TCP bind hash table entries: 16384 (order: 6, 262144 bytes, linear)
+[    3.123442][    T1] TCP: Hash tables configured (established 16384 bind 16384)
+[    3.130739][    T1] UDP hash table entries: 1024 (order: 3, 32768 bytes, linear)
+[    3.131999][    T1] UDP-Lite hash table entries: 1024 (order: 3, 32768 bytes, linear)
+[    3.137997][    T1] NET: Registered protocol family 1
+[    3.157593][    T1] RPC: Registered named UNIX socket transport module.
+[    3.158411][    T1] RPC: Registered udp transport module.
+[    3.158796][    T1] RPC: Registered tcp transport module.
+[    3.159247][    T1] RPC: Registered tcp NFSv4.1 backchannel transport module.
+[    3.179403][    T1] pci_bus 0000:00: resource 4 [io  0x0000-0x0cf7 window]
+[    3.180068][    T1] pci_bus 0000:00: resource 5 [io  0x0d00-0xffff window]
+[    3.180401][    T1] pci_bus 0000:00: resource 6 [mem 0x000a0000-0x000bffff window]
+[    3.180666][    T1] pci_bus 0000:00: resource 7 [mem 0x80000000-0xafffffff window]
+[    3.180971][    T1] pci_bus 0000:00: resource 8 [mem 0xc0000000-0xfebfffff window]
+[    3.181178][    T1] pci_bus 0000:00: resource 9 [mem 0x100000000-0x8ffffffff window]
+[    3.182370][    T1] pci 0000:00:01.0: Video device with shadowed ROM at [mem 0x000c0000-0x000dffff]
+[    3.183487][    T1] PCI: CLS 0 bytes, default 64
+[    3.196070][    T1] Trying to unpack rootfs image as initramfs...
+[    3.483519][    T1] Freeing initrd memory: 2100K
+[    3.486459][    T1] kvm: no hardware support
+[    3.491538][    T1] kvm: Nested Virtualization enabled
+[    3.492633][    T1] SVM: kvm: Nested Paging disabled
+[    3.512122][    T1] check: Scanning for low memory corruption every 60 seconds
+[    3.523267][    T1] Initialise system trusted keyrings
+[    3.528268][    T1] workingset: timestamp_bits=56 max_order=19 bucket_order=0
+[    3.548005][    T1]  hmdfs: hmdfs_init_configfs() init configfs
+[    3.560179][    T1] NFS: Registering the id_resolver key type
+[    3.560978][    T1] Key type id_resolver registered
+[    3.561144][    T1] Key type id_legacy registered
+[    3.562275][    T1] nfs4filelayout_init: NFSv4 File Layout Driver Registering...
+[    3.563024][    T1] nfs4flexfilelayout_init: NFSv4 Flexfile Layout Driver Registering...
+[    3.571498][    T1] Key type cifs.spnego registered
+[    3.572317][    T1] Key type cifs.idmap registered
+[    3.572697][    T1] fuse: init (API version 7.32)
+[    3.625041][    T1] Key type asymmetric registered
+[    3.625470][    T1] Asymmetric key parser 'x509' registered
+[    3.626516][    T1] Block layer SCSI generic (bsg) driver version 0.4 loaded (major 251)
+[    3.628118][    T1] io scheduler mq-deadline registered
+[    3.628498][    T1] io scheduler kyber registered
+[    3.637341][    T1] input: Power Button as /devices/LNXSYSTM:00/LNXPWRBN:00/input/input0
+[    3.644522][    T1] ACPI: Power Button [PWRF]
+[    3.657296][    T1] PCI Interrupt Link [GSIH] enabled at IRQ 23
+[    3.671068][    T1] PCI Interrupt Link [GSIE] enabled at IRQ 20
+[    3.673994][    T1] PCI Interrupt Link [GSIF] enabled at IRQ 21
+[    3.682026][    T1] PCI Interrupt Link [GSIG] enabled at IRQ 22
+[    3.687362][    T1] Serial: 8250/16550 driver, 4 ports, IRQ sharing enabled
+[    3.695301][    T1] 00:03: ttyS0 at I/O 0x3f8 (irq = 4, base_baud = 115200) is a 16550A
+[    3.706059][    T1] Non-volatile memory driver v1.3
+[    3.708439][    T1] Linux agpgart interface v0.103
+[    3.711950][    T1] ACPI: bus type drm_connector registered
+[    3.713919][    T1] usbcore: registered new interface driver udl
+[    3.781040][    T1] brd: module loaded
+[    3.820271][    T1] loop: module loaded
+[    3.856458][    T1] virtio_blk virtio0: [vda] 17249 512-byte logical blocks (8.83 MB/8.42 MiB)
+[    3.857328][    T1] vda: detected capacity change from 0 to 8831488
+[    3.909530][    T1] virtio_blk virtio1: [vdb] 204800 512-byte logical blocks (105 MB/100 MiB)
+[    3.910286][    T1] vdb: detected capacity change from 0 to 104857600
+[    3.955072][    T1] virtio_blk virtio2: [vdc] 204800 512-byte logical blocks (105 MB/100 MiB)
+[    3.955502][    T1] vdc: detected capacity change from 0 to 104857600
+[    3.988545][    T1] virtio_blk virtio3: [vdd] 204800 512-byte logical blocks (105 MB/100 MiB)
+[    3.989050][    T1] vdd: detected capacity change from 0 to 104857600
+[    3.996276][    T1] mtip32xx Version 1.3.1
+[    4.017626][    T1] PCI Interrupt Link [GSIA] enabled at IRQ 16
+[    4.030628][    T1] ahci 0000:00:1f.2: AHCI 0001.0000 32 slots 6 ports 1.5 Gbps 0x3f impl SATA mode
+[    4.031494][    T1] ahci 0000:00:1f.2: flags: 64bit ncq only 
+[    4.053943][    T1] scsi host0: ahci
+[    4.062439][    T1] scsi host1: ahci
+[    4.067324][    T1] scsi host2: ahci
+[    4.071501][    T1] scsi host3: ahci
+[    4.077576][    T1] scsi host4: ahci
+[    4.081171][    T1] scsi host5: ahci
+[    4.082802][    T1] ata1: SATA max UDMA/133 abar m4096@0xfebd9000 port 0xfebd9100 irq 44
+[    4.083485][    T1] ata2: SATA max UDMA/133 abar m4096@0xfebd9000 port 0xfebd9180 irq 44
+[    4.084354][    T1] ata3: SATA max UDMA/133 abar m4096@0xfebd9000 port 0xfebd9200 irq 44
+[    4.084981][    T1] ata4: SATA max UDMA/133 abar m4096@0xfebd9000 port 0xfebd9280 irq 44
+[    4.085441][    T1] ata5: SATA max UDMA/133 abar m4096@0xfebd9000 port 0xfebd9300 irq 44
+[    4.086593][    T1] ata6: SATA max UDMA/133 abar m4096@0xfebd9000 port 0xfebd9380 irq 44
+[    4.097702][    T1] e100: Intel(R) PRO/100 Network Driver
+[    4.099792][    T1] e100: Copyright(c) 1999-2006 Intel Corporation
+[    4.102657][    T1] e1000: Intel(R) PRO/1000 Network Driver
+[    4.104426][    T1] e1000: Copyright (c) 1999-2006 Intel Corporation.
+[    4.105624][    T1] e1000e: Intel(R) PRO/1000 Network Driver
+[    4.105968][    T1] e1000e: Copyright(c) 1999 - 2015 Intel Corporation.
+[    4.121971][    T1] e1000e 0000:00:02.0: Interrupt Throttling Rate (ints/sec) set to dynamic conservative mode
+[    4.183694][    T1] e1000e 0000:00:02.0 0000:00:02.0 (uninitialized): registered PHC clock
+[    4.254625][    T1] e1000e 0000:00:02.0 eth0: (PCI Express:2.5GT/s:Width x1) 52:54:00:12:34:56
+[    4.255230][    T1] e1000e 0000:00:02.0 eth0: Intel(R) PRO/1000 Network Connection
+[    4.255727][    T1] e1000e 0000:00:02.0 eth0: MAC: 3, PHY: 8, PBA No: 000000-000
+[    4.256577][    T1] sky2: driver version 1.30
+[    4.262230][    T1] ehci_hcd: USB 2.0 'Enhanced' Host Controller (EHCI) Driver
+[    4.262733][    T1] ehci-pci: EHCI PCI platform driver
+[    4.264019][    T1] ohci_hcd: USB 1.1 'Open' Host Controller (OHCI) Driver
+[    4.264692][    T1] ohci-pci: OHCI PCI platform driver
+[    4.265523][    T1] uhci_hcd: USB Universal Host Controller Interface driver
+[    4.267238][    T1] usbcore: registered new interface driver usblp
+[    4.269269][    T1] usbcore: registered new interface driver usb-storage
+[    4.271937][    T1] i8042: PNP: PS/2 Controller [PNP0303:KBD,PNP0f13:MOU] at 0x60,0x64 irq 1,12
+[    4.279261][    T1] serio: i8042 KBD port at 0x60,0x64 irq 1
+[    4.279675][    T1] serio: i8042 AUX port at 0x60,0x64 irq 12
+[    4.283502][    T1] mousedev: PS/2 mouse device common for all mice
+[    4.289018][    T1] rtc_cmos 00:04: RTC can wake from S4
+[    4.301601][    T1] rtc_cmos 00:04: registered as rtc0
+[    4.312187][    T1] rtc_cmos 00:04: alarms up to one day, y3k, 242 bytes nvram, hpet irqs
+[    4.312667][   T43] input: AT Translated Set 2 keyboard as /devices/platform/i8042/serio0/input/input1
+[    4.325448][    T1] i801_smbus 0000:00:1f.3: SMBus using PCI interrupt
+[    4.340976][    T1] i2c i2c-0: 1/1 memory slots populated (from DMI)
+[    4.340990][    T1] i2c i2c-0: Memory type 0x07 not supported yet, not instantiating SPD
+[    4.345022][    T1] device-mapper: ioctl: 4.43.0-ioctl (2020-10-01) initialised: dm-devel@redhat.com
+[    4.355162][    T1] hid: raw HID events driver (C) Jiri Kosina
+[    4.361819][    T1] usbcore: registered new interface driver usbhid
+[    4.363828][    T1] usbhid: USB HID core driver
+[    4.371105][    C2] hrtimer: interrupt took 4692200 ns
+[    4.386586][    T1] access_token_id: access_tokenid init success
+[    4.402418][   T92] ata1: SATA link down (SStatus 0 SControl 300)
+[    4.408292][   T94] ata2: SATA link down (SStatus 0 SControl 300)
+[    4.410393][   T98] ata4: SATA link down (SStatus 0 SControl 300)
+[    4.421231][    T1] Initializing XFRM netlink socket
+[    4.422373][  T102] ata6: SATA link down (SStatus 0 SControl 300)
+[    4.424859][   T96] ata3: SATA link up 1.5 Gbps (SStatus 113 SControl 300)
+[    4.427688][    T1] NET: Registered protocol family 10
+[    4.432531][  T100] ata5: SATA link down (SStatus 0 SControl 300)
+[    4.443114][   T96] ata3.00: ATAPI: QEMU DVD-ROM, 2.5+, max UDMA/100
+[    4.443117][   T96] ata3.00: applying bridge limits
+[    4.447972][   T96] ata3.00: configured for UDMA/100
+[    4.455232][    T1] Segment Routing with IPv6
+[    4.461223][    T1] sit: IPv6, IPv4 and MPLS over IPv4 tunneling driver
+[    4.472621][    T1] NET: Registered protocol family 17
+[    4.473375][  T104] scsi 2:0:0:0: CD-ROM            QEMU     QEMU DVD-ROM     2.5+ PQ: 0 ANSI: 5
+[    4.474321][    T1] Key type dns_resolver registered
+[    4.483535][    T1] IPI shorthand broadcast: enabled
+[    4.487654][    T1] registered taskstats version 1
+[    4.488130][    T1] Loading compiled-in X.509 certificates
+[    4.488627][    T1] Key type .fscrypt registered
+[    4.488960][    T1] Key type fscrypt-provisioning registered
+[    4.503625][    T1] PM:   Magic number: 6:778:786
+[    4.505417][    T1] printk: console [netcon0] enabled
+[    4.505624][    T1] netconsole: network logging started
+[    4.512583][    T1] cfg80211: Loading compiled-in X.509 certificates for regulatory database
+[    4.537519][  T104] sr 2:0:0:0: [sr0] scsi3-mmc drive: 4x/4x cd/rw xa/form2 tray
+[    4.539079][  T104] cdrom: Uniform CD-ROM driver Revision: 3.20
+[    4.585567][  T104] sr 2:0:0:0: Attached scsi generic sg0 type 5
+[    4.596951][    T1] cfg80211: Loaded X.509 cert 'sforshee: 00b28ddf47aef9cea7'
+[    4.603159][    T1] cfg80211: Loaded X.509 cert 'wens: 61c038651aabdcf94bd0ac7ff06c7248db18c600'
+[    4.605464][    T1] Unstable clock detected, switching default tracing clock to "global"
+[    4.605464][    T1] If you want to keep using the local clock, then add:
+[    4.605464][    T1]   "trace_clock=local"
+[    4.605464][    T1] on the kernel command line
+[    4.612654][   T70] platform regulatory.0: Direct firmware load for regulatory.db failed with error -2
+[    4.613624][    T1] clk: Disabling unused clocks
+[    4.615354][   T70] cfg80211: failed to load regulatory.db
+[    4.615684][    T1] ALSA device list:
+[    4.617408][    T1]   No soundcards found.
+[    4.804851][    T1] Freeing unused kernel image (initmem) memory: 1628K
+[    4.813298][    T1] Write protecting the kernel read-only data: 26624k
+[    4.827755][    T1] Freeing unused kernel image (text/rodata gap) memory: 2028K
+[    4.832885][    T1] Freeing unused kernel image (rodata/data gap) memory: 948K
+[    4.835535][    T1] Run /init as init process
+[    4.965178][   T43] input: ImExPS/2 Generic Explorer Mouse as /devices/platform/i8042/serio1/input/input3
+[    4.970384][    T1] [pid=1][Init][INFO][init_firststage.c:201]Start init first stage.
+[    4.971027][    T1] [pid=1][Init][INFO][device.c:33]mount dev tmpfs
+[    4.979143][    T1] [pid=1][Init][ERROR][device.c:74]Mount selinuxfs failed. No such file or directory
+[    5.055942][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.070000][    T1] [pid=1][ueventd][INFO][ueventd.c:179]/dev/block/vdb match with required partition vdb success, now handle it
+[    5.087138][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.090216][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.105041][    T1] [pid=1][ueventd][INFO][ueventd.c:179]/dev/block/vdc match with required partition vdc success, now handle it
+[    5.254292][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.255922][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.257394][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.263046][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.264414][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.266067][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.268663][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.270325][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.272274][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.273320][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.274260][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.279270][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.281070][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.282307][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.288359][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.289403][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.290984][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.293679][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.296825][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.299102][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.303223][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.304658][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.306132][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.306982][    T1] [pid=1][ueventd][WARNING][ueventd.c:196]Not found device for partitionName (null) 
+[    5.370545][    T1] [pid=1][Init][INFO][init_mount.c:29]Mount required partitions
+[    5.373034][    T1] [pid=1][BEGET][INFO][fstab_mount.c:421]Failed to get bootslots value from cmdline
+[    5.373661][    T1] [pid=1][BEGET][INFO][fstab_mount.c:462]Mount device /dev/block/vdb to /usr
+[    5.406524][    T1] EXT4-fs (vdb): mounted filesystem without journal. Opts: barrier=1
+[    5.430363][    T1] [pid=1][Init][ERROR][switch_root.c:121]Failed to mount moving /mnt/data to /usr/mnt/data, err = 2
+[    5.463179][    T1] [pid=1][Init][INFO][switch_root.c:191]SwitchRoot to /usr finish
+[    5.463876][    T1] [pid=1][BEGET][INFO][fstab_mount.c:574]Mount /dev/block/vdb to /usr successful
+[    5.465092][    T1] [pid=1][BEGET][INFO][fstab_mount.c:421]Failed to get bootslots value from cmdline
+[    5.465665][    T1] [pid=1][BEGET][INFO][fstab_mount.c:462]Mount device /dev/block/vdc to /vendor
+[    5.497386][    T1] EXT4-fs (vdc): mounted filesystem without journal. Opts: barrier=1
+[    5.498260][    T1] [pid=1][BEGET][INFO][fstab_mount.c:574]Mount /dev/block/vdc to /vendor successful
+[    5.498352][    T1] [pid=1][Init][INFO][init_firststage.c:162]Start init second stage.
+[    5.751052][    T1] [pid=1][Init][INFO][init.c:87]Init fd holder socket done
+[    5.765275][    T1] [pid=1][BEGET][ERROR][fstab.c:323]Failed to get fstab item from mount point " /misc "
+[    5.766126][    T1] [pid=1][BEGET][INFO][fstab.c:513]Mount point not found, try to get path by device name.
+[    5.770555][    T1] [pid=1][BEGET][ERROR][reboot_misc.c:77]Failed to get misc path
+[    5.771427][    T1] [pid=1][Init][INFO][init_group_manager.c:235]boot start device.boot.group
+[    5.774015][    T1] [pid=1][PARAM][ERROR][param_include.h:76]Invalid current param const.cust.config_dir_layer
+[    5.775174][    T1] [pid=1][PARAM][ERROR][param_include.h:76]Invalid current param const.cust.follow_x_rules
+[    5.783708][    T1] [pid=1][BEGET][INFO][modulemgr.c:224]Scan module with name '/system/lib64/init/autorun/libmodule_update_init'
+[    5.802510][    T1] [pid=1][Init][INFO][module_update_init.cpp:58]module_update_init add hookMgr.
+[    5.804106][    T1] [pid=1][Init][INFO][init.c:197]Executing hook [0:0] cost [31757]us, result 0.
+[    5.804549][    T1] [pid=1][PARAM][ERROR][param_include.h:76]Invalid current param const.cust.config_dir_layer
+[    5.804986][    T1] [pid=1][PARAM][ERROR][param_include.h:76]Invalid current param const.cust.follow_x_rules
+[    5.813475][    T1] [pid=1][Init][INFO][init.c:197]Executing hook [0:0] cost [8895]us, result 0.
+[    5.814238][    T1] [pid=1][Init][INFO][init.c:197]Executing hook [0:0] cost [74]us, result 0.
+[    5.815762][    T1] [pid=1][Init][INFO][init.c:197]Executing hook [0:2] cost [1049]us, result 0.
+[    5.817674][    T1] [pid=1][PARAM][INFO][param_service.c:406]InitParamService pipe: /dev/unix/socket/paramservice.
+[    5.820344][    T1] [pid=1][PARAM][INFO][param_base.c:230]CloseParamWorkSpace 1
+[    5.836665][    T1] [pid=1][PARAM][INFO][param_base.c:204]Max selinux label 1 1
+[    5.841669][    T1] [pid=1][Init][INFO][init_group_manager.c:102]Parse group config /system/etc/device.boot.group.cfg
+[    5.848160][    T1] [pid=1][Init][INFO][init.c:298]boot stage: init finish.
+[    5.852990][    T1] [pid=1][LoopEvent][INFO][le_signal.c:103]LE_AddSignal 17 0
+[    5.854061][    T1] [pid=1][LoopEvent][INFO][le_signal.c:103]LE_AddSignal 15 1
+[    5.855824][    T1] [pid=1][PARAM][WARNING][param_server.c:393]Failed to open file '/sys_prod/etc/param/ohos.para.size' error:2 
+[    5.889681][    T1] [pid=1][PARAM][ERROR][param_manager.c:609]Illegal param value 0023456789
+[    5.889681][    T1]  for \n
+[    5.890589][    T1] [pid=1][PARAM][ERROR][param_manager.c:520]Invalid param value param: ohos.boot.sn=0023456789
+[    5.891782][    T1] [pid=1][PARAM][ERROR][param_server.c:104]Failed to write param ohos.boot.sn 0023456789
+[    5.892701][    T1] [pid=1][PARAM][ERROR][param_server.c:255]Generate default sn now ...
+[    5.893569][    T1] [pid=1][Init][ERROR][init_utils.c:202]Failed to read file /sys/block/mmcblk0/device/cid errno:2
+[    5.895037][    T1] [pid=1][PARAM][ERROR][param_server.c:74]Read sn from /sys/block/mmcblk0/device/cid file failed!
+[    5.895982][    T1] [pid=1][Init][ERROR][init_utils.c:202]Failed to read file /proc/bootdevice/cid errno:2
+[    5.896642][    T1] [pid=1][PARAM][ERROR][param_server.c:74]Read sn from /proc/bootdevice/cid file failed!
+[    5.897951][    T1] [pid=1][PARAM][INFO][param_server.c:457]load parameters from build 
+[    5.905644][    T1] [pid=1][PARAM][INFO][param_server.c:440]Load default parameters from /proc/dsmm/developer.
+[    5.907575][    T1] [pid=1][Init][ERROR][init_utils.c:556]Read dir :/proc/dsmm/developer failed.2
+[    5.908655][    T1] [pid=1][Init][ERROR][init_utils.c:556]Read dir :/proc/dsmm/developer failed.2
+[    5.910302][    T1] [pid=1][PARAM][ERROR][param_dac.c:238]Read dir :/proc/dsmm/developer failed.2
+[    5.911448][    T1] [pid=1][PARAM][INFO][param_server.c:440]Load default parameters from /system/etc/param/ohos_const.
+[    5.930962][    T1] [pid=1][PARAM][INFO][param_server.c:440]Load default parameters from /chipset/etc/param.
+[    5.937667][    T1] [pid=1][PARAM][INFO][param_server.c:440]Load default parameters from /system/etc/param.
+[    6.029017][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 18 success /system/etc/param/hitrace.para.dac
+[    6.167664][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 29 success /system/etc/param/ohos.para.dac
+[    6.181419][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 15 success /system/etc/param/customization.para.dac
+[    6.186481][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 16 success /system/etc/param/hilog.para.dac
+[    6.205481][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 20 success /system/etc/param/samgr.para.dac
+[    6.215313][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 14 success /system/etc/param/musl.para.dac
+[    6.234396][    T1] [pid=1][PARAM][INFO][param_dac.c:207]Load parameter label total 15 success /system/etc/param/faultloggerd.para.dac
+[    6.239487][    T1] [pid=1][Init][INFO][init.c:197]Executing hook [30:0] cost [296]us, result 0.
+[    6.248196][    T1] [pid=1][PLUGIN][INFO][udid_static.c:21]Begin install udidmodule.
+[    6.279284][    T1] [pid=1][BEGET][INFO][udid_adp.c:75]Begin set udid param
+[    6.280197][    T1] [pid=1][PARAM][ERROR][param_manager.c:753]SystemReadParam failed! name is:const.product.udid, errNum is:106!
+[    6.280734][    T1] [pid=1][PARAM][ERROR][param_manager.c:753]SystemReadParam failed! name is:const.product.devUdid, errNum is:106!
+[    6.287335][    T1] [pid=1][BEGET][INFO][udid_adp.c:80]Get udid from param failed, calculate udid from other param
+[    6.289208][    T1] [pid=1][PARAM][ERROR][param_manager.c:753]SystemReadParam failed! name is:ohos.boot.sn, errNum is:106!
+[    6.289952][    T1] [pid=1][BEGET][ERROR][udid_adp.c:65]Read param serial failed!
+[    6.290543][    T1] [pid=1][BEGET][ERROR][udid_adp.c:82]calculate udid is failed!
+[    6.291429][    T1] [pid=1][PLUGIN][INFO][udid_static.c:24]Begin uninstall udidmodule.
+[    6.300858][    T1] [pid=1][PLUGIN][INFO][udid_static.c:27]Uninstall udidmodule finished.
+[    6.311071][    T1] [pid=1][Init][INFO][init.c:197]Executing hook [30:0] cost [62740]us, result 0.
+[    6.312162][    T1] [pid=1][Init][INFO][init_config.c:109]ohos.boot.mode 
+[    6.313727][    T1] [pid=1][BEGET][ERROR][fstab.c:323]Failed to get fstab item from mount point " /misc "
+[    6.314310][    T1] [pid=1][BEGET][INFO][fstab.c:513]Mount point not found, try to get path by device name.
+[    6.314796][    T1] [pid=1][BEGET][ERROR][reboot_misc.c:77]Failed to get misc path
+[    6.359673][    T1] [pid=1][PARAM][ERROR][trigger_processor.c:257]Command array size must positive fs
+[    6.365279][    T1] [pid=1][Init][INFO][init_config.c:96]Import /etc/init.usb.cfg  ...
+[    6.369174][    T1] [pid=1][Init][INFO][init_config.c:96]Import /vendor/etc/init.qemu.x86_64.linux.usb.cfg  ...
+[    6.374316][    T1] [pid=1][Init][INFO][init_config.c:96]Import /etc/init.usb.configfs.cfg  ...
+[    6.379368][    T1] [pid=1][Init][ERROR][init_config.c:57]Cfg error, /etc/init.usb.configfs.cfg not found
+[    6.380370][    T1] [pid=1][Init][INFO][init_config.c:96]Import /vendor/etc/init.qemu.x86_64.linux.cfg  ...
+[    6.383594][    T1] [pid=1][PARAM][ERROR][trigger_processor.c:257]Command array size must positive fs
+[    6.384564][    T1] [pid=1][Init][INFO][init_config.c:96]Import init.qemu.x86_64.linux.usb.cfg  ...
+[    6.386234][    T1] [pid=1][Init][ERROR][init_config.c:57]Cfg error, init.qemu.x86_64.linux.usb.cfg not found
+[    6.473083][    T1] [pid=1][Init][INFO][init_service_socket.c:144]CreateSocket ueventd success
+[    6.473975][    T1] [pid=1][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/ueventd success
+[    6.495294][    T1] [pid=1][Init][WARNING][init_service_manager.c:320]Service warning faultloggerd, failed to get gid.
+[    6.587512][    T1] [pid=1][Init][INFO][init.c:329]boot stage: parse config file finish.cfg count 23
+[    6.591204][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[    6.595120][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[    6.597119][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[    6.599017][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[    6.600202][    T1] [pid=1][Init][INFO][init.c:149]boot job pre-init start.
+[    6.621485][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:ueventd
+[    6.634574][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info ueventd(pid 120 uid 1004)
+[    6.637144][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342396-641630440,preforktime:1797342396-643444840,startedtime:1797342396-654578540
+[    6.639657][  T120] [pid=120][Init][WARNING][init_common_service.c:424]Service warning -2 ueventd, failed to set access token.
+[    6.648522][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:watchdog_service
+[    6.656156][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info watchdog_service(pid 121 uid 1100)
+[    6.657950][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342396-668775840,preforktime:1797342396-674593740,startedtime:1797342396-676165040
+[    6.658734][    T1] [pid=1][Init][INFO][init_cmds.c:304]Mount partitions from fstab file " /vendor/etc/fstab.qemu.x86_64.linux "
+[    6.662206][  T121] [pid=121][Init][WARNING][init_common_service.c:424]Service warning -2 watchdog_service, failed to set access token.
+[    6.662523][  T120] [pid=120][Init][INFO][init_service.c:120]ServiceExec ueventd
+[    6.674990][  T121] [pid=121][Init][INFO][init_service.c:120]ServiceExec watchdog_service
+[    6.856293][  T120] [pid=120][ueventd][INFO][ueventd_main.c:112]Ueventd started, trigger uevent
+[    7.166619][    T1] [pid=1][BEGET][INFO][fstab_mount.c:170]Execute /system/bin/resize2fs begin
+[    7.271441][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]HiLogAdapter_init: Can't connect to server. Errno: 2
+[    7.272204][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]HiLogAdapter_init: Can't connect to server. Errno: 2
+[    7.272600][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]HiLogAdapter_init: Can't connect to server. Errno: 2
+[    7.275295][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]resize2fs 1.47.2 (1-Jan-2025)
+[    7.298393][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]The filesystem is already 25600 (4k) blocks long.  Nothing to do!
+[    7.299594][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]
+[    7.535319][    T1] [pid=1][BEGET][INFO][fstab_mount.c:189]Execute success, status: 0, command: /system/bin/resize2fs
+[    7.538623][    T1] [pid=1][BEGET][INFO][fstab_mount.c:170]Execute /system/bin/e2fsck begin
+[    7.674708][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]HiLogAdapter_init: Can't connect to server. Errno: 2
+[    7.678626][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]HiLogAdapter_init: Can't connect to server. Errno: 2
+[    7.679602][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]HiLogAdapter_init: Can't connect to server. Errno: 2
+[    7.699432][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]e2fsck 1.47.2 (1-Jan-2025)
+[    7.740072][    T1] [pid=1][BEGET][INFO][fstab_mount.c:141]/data: clean, 93/25600 files, 2726/25600 blocks
+[    7.740520][    T1] [pid=1][BEGET][INFO][fstab_mount.c:136]
+[    7.749341][    T1] [pid=1][BEGET][INFO][fstab_mount.c:189]Execute success, status: 0, command: /system/bin/e2fsck
+[    7.749651][    T1] [pid=1][BEGET][INFO][fstab_mount.c:462]Mount device /dev/block/vdd to /data
+[    8.057476][    T1] EXT4-fs (vdd): mounted filesystem with ordered data mode. Opts: barrier=1,data=ordered,noauto_da_alloc
+[    8.059304][    T1] [pid=1][BEGET][INFO][fstab_mount.c:574]Mount /dev/block/vdd to /data successful
+[    8.059941][    T1] [pid=1][BEGET][INFO][fstab_mount.c:462]Mount device /dev/block/vda to /misc
+[    8.061354][    T1] [pid=1][BEGET][ERROR][fstab_mount.c:408]Failed to create dir " /misc ", err = 30
+[    8.062078][    T1] [pid=1][BEGET][ERROR][fstab_mount.c:489]Mount device /dev/block/vda to /misc failed, err = 30, retry
+[    8.062419][    T1] [pid=1][BEGET][ERROR][fstab_mount.c:408]Failed to create dir " /misc ", err = 30
+[    8.062670][    T1] [pid=1][BEGET][ERROR][fstab_mount.c:489]Mount device /dev/block/vda to /misc failed, err = 30, retry
+[    8.063128][    T1] [pid=1][BEGET][ERROR][fstab_mount.c:408]Failed to create dir " /misc ", err = 30
+[    8.063504][    T1] [pid=1][BEGET][ERROR][fstab_mount.c:489]Mount device /dev/block/vda to /misc failed, err = 30, retry
+[    8.064243][    T1] [pid=1][BEGET][WARNING][fstab_mount.c:570]Mount /dev/block/vda to /misc failed, err = 30. Ignore failure
+[    8.064941][    T1] [pid=1][Init][INFO][init_cmds.c:306]Mount partitions from fstab file " /vendor/etc/fstab.qemu.x86_64.linux " finish ret 0
+[    8.065254][    T1] [pid=1][Init][INFO][module_update_init.cpp:38]check_module_update start.
+[    8.068558][  T126] [pid=126][Init][INFO][module_update_init.cpp:27]HandleModuleUpdate, exec chekc_module_update.
+[    8.069436][  T126] process 'init' launched '/system/bin/check_module_update_init' with NULL argv: empty string added
+[    8.071226][  T126] [pid=126][Init][ERROR][module_update_init.cpp:30]exec error, ret = [-1], err = [No such file or directory].
+[    8.071395][    T1] [pid=1][Init][INFO][init_common_cmds.c:773]Execute command "mount_fstab  /vendor/etc/fstab.${ohos.boot.hardware}" took 1409 ms
+[    8.131595][    T1] [pid=1][PARAM][INFO][param_persistadp.c:137]LoadPersistParam from file /data/service/el1/startup/parameters/public_persist_parameters paramNum 0
+[    8.132217][    T1] [pid=1][PARAM][WARNING][param_persistadp.c:123]No valid persist parameter file /data/service/el1/startup/parameters/tmp_public_persist_parameters
+[    8.135471][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /system/etc/profile " to 0644, err=30
+[    8.140096][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/snapshot " to 0666, err=2
+[    8.141032][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/cpufreq_interactive/ " to 0755, err=2
+[    8.141589][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/cpufreq_interactive/enable " to 0666, err=2
+[    8.144332][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/fence/ " to 0755, err=2
+[    8.144996][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/fence/enable " to 0666, err=2
+[    8.146165][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/kmem/ion_heap_grow/ " to 0755, err=2
+[    8.146579][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/kmem/ion_heap_shrink/ " to 0755, err=2
+[    8.147163][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/kmem/ion_heap_grow/enable " to 0666, err=2
+[    8.147616][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/kmem/ion_heap_shrink/enable " to 0666, err=2
+[    8.148510][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/lowmemorykiller/ " to 0755, err=2
+[    8.149127][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/lowmemorykiller/lowmemory_kill/ " to 0755, er
+[    8.150358][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/lowmemorykiller/enable " to 0666, err=2
+[    8.150600][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/lowmemorykiller/lowmemory_kill/enable " to 06
+[    8.152474][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/mm_event/ " to 0755, err=2
+[    8.152552][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/mm_event/mm_event_record/ " to 0755, err=2
+[    8.153143][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/mm_event/mm_event_record/enable " to 0666, er
+[    8.154186][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/clock_set_rate/ " to 0755, err=2
+[    8.154252][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/cpu_frequency/ " to 0755, err=2
+[    8.155294][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/cpu_frequency_limits/ " to 0755,
+[    8.156669][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power/gpu_frequency/ " to 0755, err=2
+[    8.156966][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/clock_set_rate/enable " to 0666,
+[    8.157637][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/cpu_frequency_limits/enable " to
+[    8.158448][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/cpu_frequency/enable " to 0666, 
+[    8.159496][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power/gpu_frequency/enable " to 0666, err=2
+[    8.160158][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/sched/sched_blocked_reason/ " to 0755, err=2
+[    8.161611][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/sched/sched_blocked_reason/enable " to 0666, 
+[    8.163217][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/sync/ " to 0755, err=2
+[    8.163293][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/sync/enable " to 0666, err=2
+[    8.165817][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_readpage/enable " to 0666, err=2
+[    8.166233][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_readpages/enable " to 0666, err=2
+[    8.169244][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/options/print-tgid " to 0666, err=2
+[    8.170471][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu4/ " to 0755, err=2
+[    8.171554][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu5/ " to 0755, err=2
+[    8.172133][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu6/ " to 0755, err=2
+[    8.172513][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu7/ " to 0755, err=2
+[    8.173221][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu8/ " to 0755, err=2
+[    8.173564][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu9/ " to 0755, err=2
+[    8.173993][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu10/ " to 0755, err=2
+[    8.174326][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu11/ " to 0755, err=2
+[    8.174725][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu12/ " to 0755, err=2
+[    8.175693][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu13/ " to 0755, err=2
+[    8.176738][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu14/ " to 0755, err=2
+[    8.178536][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu15/ " to 0755, err=2
+[    8.179229][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu4/trace " to 0666, err=2
+[    8.179581][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu5/trace " to 0666, err=2
+[    8.180024][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu6/trace " to 0666, err=2
+[    8.180421][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu7/trace " to 0666, err=2
+[    8.181117][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu8/trace " to 0666, err=2
+[    8.181556][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu9/trace " to 0666, err=2
+[    8.182033][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu10/trace " to 0666, err=2
+[    8.182390][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu11/trace " to 0666, err=2
+[    8.182813][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu12/trace " to 0666, err=2
+[    8.183742][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu13/trace " to 0666, err=2
+[    8.185297][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu14/trace " to 0666, err=2
+[    8.186359][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu15/trace " to 0666, err=2
+[    8.187628][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu4/buffer_size_kb " to 0666, err=2
+[    8.188705][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu5/buffer_size_kb " to 0666, err=2
+[    8.190094][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu6/buffer_size_kb " to 0666, err=2
+[    8.190569][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu7/buffer_size_kb " to 0666, err=2
+[    8.193373][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu8/buffer_size_kb " to 0666, err=2
+[    8.195242][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu9/buffer_size_kb " to 0666, err=2
+[    8.196302][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu10/buffer_size_kb " to 0666, err=2
+[    8.197607][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu11/buffer_size_kb " to 0666, err=2
+[    8.198548][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu12/buffer_size_kb " to 0666, err=2
+[    8.200052][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu13/buffer_size_kb " to 0666, err=2
+[    8.202478][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu14/buffer_size_kb " to 0666, err=2
+[    8.205133][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu15/buffer_size_kb " to 0666, err=2
+[    8.206155][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu0/snapshot " to 0666, err=2
+[    8.207591][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu1/snapshot " to 0666, err=2
+[    8.209123][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu2/snapshot " to 0666, err=2
+[    8.211501][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu3/snapshot " to 0666, err=2
+[    8.212822][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu4/snapshot " to 0666, err=2
+[    8.213454][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu5/snapshot " to 0666, err=2
+[    8.213992][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu6/snapshot " to 0666, err=2
+[    8.214388][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu7/snapshot " to 0666, err=2
+[    8.214776][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu8/snapshot " to 0666, err=2
+[    8.215909][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu9/snapshot " to 0666, err=2
+[    8.216689][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu10/snapshot " to 0666, err=2
+[    8.218224][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu11/snapshot " to 0666, err=2
+[    8.218743][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu12/snapshot " to 0666, err=2
+[    8.220310][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu13/snapshot " to 0666, err=2
+[    8.221318][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu14/snapshot " to 0666, err=2
+[    8.221867][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu15/snapshot " to 0666, err=2
+[    8.222300][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu0/snapshot_raw " to 0444, err=2
+[    8.222723][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu1/snapshot_raw " to 0444, err=2
+[    8.223259][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu2/snapshot_raw " to 0444, err=2
+[    8.223623][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu3/snapshot_raw " to 0444, err=2
+[    8.224438][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu4/snapshot_raw " to 0444, err=2
+[    8.227526][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu5/snapshot_raw " to 0444, err=2
+[    8.229133][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu6/snapshot_raw " to 0444, err=2
+[    8.229524][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu7/snapshot_raw " to 0444, err=2
+[    8.230105][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu8/snapshot_raw " to 0444, err=2
+[    8.230464][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu9/snapshot_raw " to 0444, err=2
+[    8.230974][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu10/snapshot_raw " to 0444, err=2
+[    8.231356][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu11/snapshot_raw " to 0444, err=2
+[    8.232001][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu12/snapshot_raw " to 0444, err=2
+[    8.233100][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu13/snapshot_raw " to 0444, err=2
+[    8.234537][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu14/snapshot_raw " to 0444, err=2
+[    8.236031][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/per_cpu/cpu15/snapshot_raw " to 0444, err=2
+[    8.237559][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/v4l2/enable " to 0666, err=2
+[    8.238272][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/regulator/enable " to 0666, err=2
+[    8.239415][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/gpio/enable " to 0666, err=2
+[    8.240059][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/ipi/enable " to 0666, err=2
+[    8.240516][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/mmc/enable " to 0666, err=2
+[    8.241294][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/ftrace/print/enable " to 0666, err=2
+[    8.244555][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/thermal_power_allocator/enable " to 0666, err
+[    8.245618][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/irq_enable/ " to 0755, err=2
+[    8.245704][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/irq_enable/enable " to 0666, err=2
+[    8.246157][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/irq_disable/ " to 0755, err=2
+[    8.246589][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/irq_disable/enable " to 0666, err=2
+[    8.247179][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/preempt_enable/ " to 0755, err=2
+[    8.247725][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/preempt_enable/enable " to 0666, e
+[    8.249172][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/preempt_disable/ " to 0755, err=2
+[    8.249244][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/preemptirq/preempt_disable/enable " to 0666, 
+[    8.250641][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/memory_bus/ " to 0755, err=2
+[    8.250938][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/memory_bus/enable " to 0666, err=2
+[    8.252028][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/xacct " to 0755, err=2
+[    8.253231][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/xacct/enable " to 0666, err=2
+[    8.254036][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/xacct/tracing_mark_write " to 0755, err=2
+[    8.254454][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/xacct/tracing_mark_write/enable " to 0666, er
+[    8.256024][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/ufs/ " to 0755, err=2
+[    8.256162][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/ufs/enable " to 0666, err=2
+[    8.256639][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/zbinder/ " to 0755, err=2
+[    8.257172][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/zbinder/enable " to 0666, err=2
+[    8.257557][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/cpu_idle " to 0755, err=2
+[    8.261123][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/power_kernel/cpu_idle/enable " to 0666, err=2
+[    8.262064][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs " to 0755, err=2
+[    8.263394][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_read_enter/enable " to 0666, err=2
+[    8.264034][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_read_exit/enable " to 0666, err=2
+[    8.264453][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_read_iter_enter/enable " to 0666,
+[    8.265295][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_read_iter_exit/enable " to 0666, 
+[    8.265663][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_readdir/enable " to 0666, err=2
+[    8.265769][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_lookup_start/enable " to 0666, er
+[    8.266734][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_lookup_end/enable " to 0666, err=2
+[    8.266734][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_getattr_enter/enable " to 0666, e
+[    8.269704][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_getattr_exit/enable " to 0666, er
+[    8.270332][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_listxattr_enter/enable " to 0666,
+[    8.271026][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_listxattr_exit/enable " to 0666, 
+[    8.271538][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_raw_access_readpages_start/enable
+[    8.272150][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_raw_access_readpages_end/enable "
+[    8.272666][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_read_raw_page_start/enable " to 0
+[    8.273205][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/erofs_read_raw_page_end/enable " to 066
+[    8.273578][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/z_erofs_vle_normalaccess_readpage_end/e
+[    8.274178][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/z_erofs_vle_normalaccess_readpage_start
+[    8.274549][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/z_erofs_vle_normalaccess_readpages_end/
+[    8.277937][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/debug/tracing/events/erofs/z_erofs_vle_normalaccess_readpages_star
+[    8.605133][    T1] random: init: uninitialized urandom read (4 bytes read)
+[    8.809243][    T1] random: init: uninitialized urandom read (4 bytes read)
+[   10.082402][    T1] random: init: uninitialized urandom read (4 bytes read)
+[   10.293410][    T1] [pid=1][Init][INFO][init_common_cmds.c:773]Execute command "load_access_token_id  " took 2013 ms
+[   10.297740][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/snapshot " to 0666, err=2
+[   10.299360][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/cpufreq_interactive/ " to 0755, err=2
+[   10.300068][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/cpufreq_interactive/enable " to 0666, err=2
+[   10.302433][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/fence/ " to 0755, err=2
+[   10.304071][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/fence/enable " to 0666, err=2
+[   10.307290][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/kmem/ion_heap_grow/ " to 0755, err=2
+[   10.309320][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/kmem/ion_heap_shrink/ " to 0755, err=2
+[   10.312738][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/kmem/ion_heap_grow/enable " to 0666, err=2
+[   10.314413][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/kmem/ion_heap_shrink/enable " to 0666, err=2
+[   10.315125][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/lowmemorykiller/ " to 0755, err=2
+[   10.315747][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/lowmemorykiller/lowmemory_kill/ " to 0755, err=2
+[   10.317175][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/lowmemorykiller/enable " to 0666, err=2
+[   10.318440][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/lowmemorykiller/lowmemory_kill/enable " to 0666, er
+[   10.321091][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/mm_event/ " to 0755, err=2
+[   10.321384][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/mm_event/mm_event_record/ " to 0755, err=2
+[   10.322594][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/mm_event/mm_event_record/enable " to 0666, err=2
+[   10.324361][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/clock_set_rate/ " to 0755, err=2
+[   10.328204][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/cpu_frequency/ " to 0755, err=2
+[   10.329903][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/cpu_frequency_limits/ " to 0755, err=2
+[   10.331058][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power/gpu_frequency/ " to 0755, err=2
+[   10.333018][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/clock_set_rate/enable " to 0666, err=2
+[   10.334225][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/cpu_frequency/enable " to 0666, err=2
+[   10.336128][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/cpu_frequency_limits/enable " to 0666,
+[   10.338359][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power/gpu_frequency/enable " to 0666, err=2
+[   10.338556][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/sched/sched_blocked_reason/ " to 0755, err=2
+[   10.339421][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/sched/sched_blocked_reason/enable " to 0666, err=2
+[   10.340889][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/sync/ " to 0755, err=2
+[   10.342194][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/sync/enable " to 0666, err=2
+[   10.346703][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_readpage/enable " to 0666, err=2
+[   10.347572][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_readpages/enable " to 0666, err=2
+[   10.349601][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/options/print-tgid " to 0666, err=2
+[   10.351793][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu4/ " to 0755, err=2
+[   10.353082][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu5/ " to 0755, err=2
+[   10.353992][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu6/ " to 0755, err=2
+[   10.354647][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu7/ " to 0755, err=2
+[   10.355551][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu8/ " to 0755, err=2
+[   10.356368][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu9/ " to 0755, err=2
+[   10.357501][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu10/ " to 0755, err=2
+[   10.359471][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu11/ " to 0755, err=2
+[   10.361365][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu12/ " to 0755, err=2
+[   10.362155][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu13/ " to 0755, err=2
+[   10.362502][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu14/ " to 0755, err=2
+[   10.362997][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu15/ " to 0755, err=2
+[   10.363524][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu4/trace " to 0666, err=2
+[   10.363980][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu5/trace " to 0666, err=2
+[   10.364436][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu6/trace " to 0666, err=2
+[   10.364968][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu7/trace " to 0666, err=2
+[   10.365547][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu8/trace " to 0666, err=2
+[   10.368154][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu9/trace " to 0666, err=2
+[   10.369554][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu10/trace " to 0666, err=2
+[   10.370721][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu11/trace " to 0666, err=2
+[   10.372044][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu12/trace " to 0666, err=2
+[   10.372715][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu13/trace " to 0666, err=2
+[   10.373614][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu14/trace " to 0666, err=2
+[   10.374921][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu15/trace " to 0666, err=2
+[   10.376661][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu4/buffer_size_kb " to 0666, err=2
+[   10.377970][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu5/buffer_size_kb " to 0666, err=2
+[   10.379041][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu6/buffer_size_kb " to 0666, err=2
+[   10.380349][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu7/buffer_size_kb " to 0666, err=2
+[   10.381436][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu8/buffer_size_kb " to 0666, err=2
+[   10.382202][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu9/buffer_size_kb " to 0666, err=2
+[   10.382724][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu10/buffer_size_kb " to 0666, err=2
+[   10.385113][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu11/buffer_size_kb " to 0666, err=2
+[   10.386559][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu12/buffer_size_kb " to 0666, err=2
+[   10.388264][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu13/buffer_size_kb " to 0666, err=2
+[   10.389530][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu14/buffer_size_kb " to 0666, err=2
+[   10.390514][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu15/buffer_size_kb " to 0666, err=2
+[   10.391762][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu0/snapshot " to 0666, err=2
+[   10.393513][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu1/snapshot " to 0666, err=2
+[   10.394555][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu2/snapshot " to 0666, err=2
+[   10.395339][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu3/snapshot " to 0666, err=2
+[   10.396162][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu4/snapshot " to 0666, err=2
+[   10.396659][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu5/snapshot " to 0666, err=2
+[   10.397465][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu6/snapshot " to 0666, err=2
+[   10.398277][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu7/snapshot " to 0666, err=2
+[   10.399071][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu8/snapshot " to 0666, err=2
+[   10.399900][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu9/snapshot " to 0666, err=2
+[   10.403626][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu10/snapshot " to 0666, err=2
+[   10.405309][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu11/snapshot " to 0666, err=2
+[   10.406433][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu12/snapshot " to 0666, err=2
+[   10.407541][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu13/snapshot " to 0666, err=2
+[   10.410269][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu14/snapshot " to 0666, err=2
+[   10.411461][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu15/snapshot " to 0666, err=2
+[   10.412374][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu0/snapshot_raw " to 0444, err=2
+[   10.413348][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu1/snapshot_raw " to 0444, err=2
+[   10.414699][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu2/snapshot_raw " to 0444, err=2
+[   10.416060][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu3/snapshot_raw " to 0444, err=2
+[   10.419984][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu4/snapshot_raw " to 0444, err=2
+[   10.420428][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu5/snapshot_raw " to 0444, err=2
+[   10.421069][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu6/snapshot_raw " to 0444, err=2
+[   10.421681][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu7/snapshot_raw " to 0444, err=2
+[   10.423081][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu8/snapshot_raw " to 0444, err=2
+[   10.423513][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu9/snapshot_raw " to 0444, err=2
+[   10.424037][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu10/snapshot_raw " to 0444, err=2
+[   10.424729][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu11/snapshot_raw " to 0444, err=2
+[   10.426284][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu12/snapshot_raw " to 0444, err=2
+[   10.427475][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu13/snapshot_raw " to 0444, err=2
+[   10.428069][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu14/snapshot_raw " to 0444, err=2
+[   10.428487][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/per_cpu/cpu15/snapshot_raw " to 0444, err=2
+[   10.429382][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/v4l2/enable " to 0666, err=2
+[   10.430522][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/regulator/enable " to 0666, err=2
+[   10.432267][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/gpio/enable " to 0666, err=2
+[   10.433508][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/ipi/enable " to 0666, err=2
+[   10.435739][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/mmc/enable " to 0666, err=2
+[   10.438699][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/ftrace/print/enable " to 0666, err=2
+[   10.440289][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/thermal_power_allocator/enable " to 0666, err=2
+[   10.441085][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/irq_enable/ " to 0755, err=2
+[   10.442385][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/irq_enable/enable " to 0666, err=2
+[   10.443553][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/irq_disable/ " to 0755, err=2
+[   10.444942][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/irq_disable/enable " to 0666, err=2
+[   10.445703][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/preempt_enable/ " to 0755, err=2
+[   10.447724][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/preempt_enable/enable " to 0666, err=2
+[   10.448626][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/preempt_disable/ " to 0755, err=2
+[   10.449434][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/preemptirq/preempt_disable/enable " to 0666, err=2
+[   10.450430][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/memory_bus/ " to 0755, err=2
+[   10.452554][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/memory_bus/enable " to 0666, err=2
+[   10.453981][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/xacct " to 0755, err=2
+[   10.454365][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/xacct/enable " to 0666, err=2
+[   10.454713][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/xacct/tracing_mark_write " to 0755, err=2
+[   10.455808][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/xacct/tracing_mark_write/enable " to 0666, err=2
+[   10.456248][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/ufs/ " to 0755, err=2
+[   10.456694][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/ufs/enable " to 0666, err=2
+[   10.457189][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/zbinder/ " to 0755, err=2
+[   10.457525][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/zbinder/enable " to 0666, err=2
+[   10.458068][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/cpu_idle " to 0755, err=2
+[   10.459177][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/power_kernel/cpu_idle/enable " to 0666, err=2
+[   10.460997][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs " to 0755, err=2
+[   10.461580][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_read_enter/enable " to 0666, err=2
+[   10.462495][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_read_exit/enable " to 0666, err=2
+[   10.463079][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_read_iter_enter/enable " to 0666, err=2
+[   10.463450][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_read_iter_exit/enable " to 0666, err=2
+[   10.463915][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_readdir/enable " to 0666, err=2
+[   10.464310][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_lookup_start/enable " to 0666, err=2
+[   10.464683][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_lookup_end/enable " to 0666, err=2
+[   10.465671][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_getattr_enter/enable " to 0666, err=2
+[   10.466137][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_getattr_exit/enable " to 0666, err=2
+[   10.466981][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_listxattr_enter/enable " to 0666, err=2
+[   10.468101][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_listxattr_exit/enable " to 0666, err=2
+[   10.469382][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_raw_access_readpages_start/enable " to 
+[   10.470621][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_raw_access_readpages_end/enable " to 06
+[   10.471228][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_read_raw_page_start/enable " to 0666, e
+[   10.471614][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/erofs_read_raw_page_end/enable " to 0666, err
+[   10.472134][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/z_erofs_vle_normalaccess_readpage_end/enable 
+[   10.472548][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/z_erofs_vle_normalaccess_readpage_start/enabl
+[   10.473270][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/z_erofs_vle_normalaccess_readpages_end/enable
+[   10.473643][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/kernel/tracing/events/erofs/z_erofs_vle_normalaccess_readpages_start/enab
+[   10.478055][    T1] [pid=1][Init][INFO][init.c:154]boot job pre-init finish diff 3878223 us.
+[   10.478148][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.478699][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   10.480140][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process Unknown(pid 126) exit with code : 0
+[   10.480469][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning Unknown, SIGCHLD received, pid:126 uid:0 status:0.
+[   10.480935][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   10.481224][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.481480][    T1] [pid=1][Init][INFO][init.c:149]boot job init start.
+[   10.484633][    T1] [pid=1][BEGET][INFO][sandbox.c:376]Parse sandbox cfg file is /system/etc/sandbox/system-sandbox.json
+[   10.488070][    T1] [pid=1][BEGET][INFO][sandbox.c:228]Get src-path is null
+[   10.489717][    T1] [pid=1][BEGET][INFO][sandbox.c:417]Mount point ' /mnt/sandbox/system ' already exist, no need to mkdir
+[   10.495575][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /log ' to ' /mnt/sandbox/system/log ', err = 2
+[   10.496285][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /log to /mnt/sandbox/system/log.
+[   10.497918][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /vendor/firmware ' to ' /mnt/sandbox/system/vendor/firmware ', err = 2
+[   10.498208][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /vendor/firmware to /mnt/sandbox/system/vendor/firmware.
+[   10.498665][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /vendor/lib64/chipsetsdk ' to ' /mnt/sandbox/system/vendor/lib64/chipsetsdk ', err = 2
+[   10.500062][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /vendor/lib64/chipsetsdk to /mnt/sandbox/system/vendor/lib64/chipsetsdk.
+[   10.501064][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/resource ' to ' /mnt/sandbox/system/system/resource ', err = 2
+[   10.501512][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/resource to /mnt/sandbox/system/system/resource.
+[   10.502625][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/usr ' to ' /mnt/sandbox/system/system/usr ', err = 2
+[   10.503824][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/usr to /mnt/sandbox/system/system/usr.
+[   10.504520][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/fonts ' to ' /mnt/sandbox/system/system/fonts ', err = 2
+[   10.504956][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/fonts to /mnt/sandbox/system/system/fonts.
+[   10.505383][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/app ' to ' /mnt/sandbox/system/system/app ', err = 2
+[   10.505635][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/app to /mnt/sandbox/system/system/app.
+[   10.514686][    T1] [pid=1][BEGET][INFO][sandbox.c:376]Parse sandbox cfg file is /system/etc/sandbox/chipset-sandbox.json
+[   10.521066][    T1] [pid=1][BEGET][INFO][sandbox.c:228]Get src-path is null
+[   10.521848][    T1] [pid=1][BEGET][INFO][sandbox.c:417]Mount point ' /mnt/sandbox/chipset ' already exist, no need to mkdir
+[   10.523262][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/usr ' to ' /mnt/sandbox/chipset/system/usr ', err = 2
+[   10.523528][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/usr to /mnt/sandbox/chipset/system/usr.
+[   10.524396][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/fonts ' to ' /mnt/sandbox/chipset/system/fonts ', err = 2
+[   10.524672][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/fonts to /mnt/sandbox/chipset/system/fonts.
+[   10.525485][    T1] [pid=1][BEGET][ERROR][sandbox.c:454]Failed to bind mount ' /system/app ' to ' /mnt/sandbox/chipset/system/app ', err = 2
+[   10.526132][    T1] [pid=1][BEGET][WARNING][sandbox.c:486]Failed bind mount /system/app to /mnt/sandbox/chipset/system/app.
+[   10.529209][    T1] [pid=1][Init][ERROR][init_common_cmds.c:269]Failed to get real path /system/etc/prop.default
+[   10.541229][    T1] [pid=1][Init][ERROR][init_common_cmds.c:330]Failed to change owner for /proc/pressure/memory, err 2.
+[   10.543600][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /proc/pressure/memory " to 0664, err=2
+[   10.572405][    T1] [pid=1][Init][ERROR][init_common_cmds.c:471]Failed to mount for /sys/kernel/debug, err 16.
+[   10.578732][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:hilogd
+[   10.580515][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info hilogd(pid 127 uid 1036)
+[   10.581368][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-599024710,preforktime:1797342400-599678910,startedtime:1797342400-600782910
+[   10.584650][  T127] [pid=127][Init][INFO][init_service_socket.c:144]CreateSocket hilogInput success
+[   10.586305][  T127] [pid=127][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/hilogInput success
+[   10.586422][    T1] [pid=1][Init][ERROR][init_common_cmds.c:349]Create directory '/log/crash' failed, err=2.
+[   10.589479][  T127] [pid=127][Init][INFO][init_service_socket.c:144]CreateSocket hilogControl success
+[   10.589699][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:faultloggerd
+[   10.591297][  T127] [pid=127][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/hilogControl success
+[   10.593752][  T127] [pid=127][Init][INFO][init_service_socket.c:144]CreateSocket hilogOutput success
+[   10.594343][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info faultloggerd(pid 128 uid 1202)
+[   10.597412][  T127] [pid=127][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/hilogOutput success
+[   10.598553][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-609982610,preforktime:1797342400-612841810,startedtime:1797342400-614568010
+[   10.604184][  T127] [pid=127][Init][INFO][init_service.c:120]ServiceExec hilogd
+[   10.612255][    T1] [pid=1][Init][INFO][init.c:154]boot job init finish diff 130551 us.
+[   10.613191][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.614700][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.616066][    T1] [pid=1][Init][INFO][init.c:149]boot job boot-service:service-1-000 start.
+[   10.617526][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:samgr
+[   10.621272][  T128] [pid=128][Init][ERROR][init_common_cmds.c:330]Failed to change owner for /sys/kbox/snapshot_clear, err 2.
+[   10.621611][  T128] [pid=128][Init][INFO][init_common_service.c:433]Deal service faultloggerd job end
+[   10.623343][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info samgr(pid 129 uid 5555)
+[   10.623513][  T128] [pid=128][Init][INFO][init_service_socket.c:144]CreateSocket faultloggerd.server success
+[   10.624528][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-637779510,preforktime:1797342400-641367810,startedtime:1797342400-643591910
+[   10.627554][  T128] [pid=128][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/faultloggerd.server success
+[   10.628659][  T129] [pid=129][Init][ERROR][init_common_service.c:311]Failed to open realPath: (null)  /dev/memcg/perf_sensitive/cgroup.procs errno:2.
+[   10.629654][  T129] [pid=129][Init][INFO][init_service.c:120]ServiceExec samgr
+[   10.631533][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_approver
+[   10.632296][  T128] [pid=128][Init][INFO][init_service_socket.c:144]CreateSocket faultloggerd.sdkdump.server success
+[   10.632326][  T128] [pid=128][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/faultloggerd.sdkdump.server success
+[   10.632535][  T128] [pid=128][Init][INFO][init_service_socket.c:144]CreateSocket faultloggerd.crash.server success
+[   10.632554][  T128] [pid=128][Init][INFO][init_service_socket.c:152]CreateSocket restoreContentRecurse /dev/unix/socket/faultloggerd.crash.server success
+[   10.633004][  T128] [pid=128][Init][ERROR][init_common_service.c:311]Failed to open realPath: (null)  /dev/cpuset/system-background/tasks errno:2.
+[   10.633219][  T128] [pid=128][Init][INFO][init_service.c:120]ServiceExec faultloggerd
+[   10.640549][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_approver(pid 130 uid 0)
+[   10.640630][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-651810510,preforktime:1797342400-657246510,startedtime:1797342400-660752710
+[   10.650179][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:param_watcher
+[   10.654459][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info param_watcher(pid 131 uid 1101)
+[   10.655360][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-670428210,preforktime:1797342400-672910210,startedtime:1797342400-674725310
+[   10.656492][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_wg3d_smoke
+[   10.662860][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_wg3d_smoke(pid 132 uid 1000)
+[   10.663601][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-676794710,preforktime:1797342400-678391210,startedtime:1797342400-682982710
+[   10.665337][    T1] [pid=1][Init][INFO][init.c:154]boot job boot-service:service-1-000 finish diff 49256 us.
+[   10.666223][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.666775][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.668351][    T1] [pid=1][Init][INFO][init.c:149]boot job boot-service:service-1-001 start.
+[   10.668963][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_baigong
+[   10.674333][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_baigong(pid 133 uid 0)
+[   10.678150][  T131] [pid=131][Init][INFO][init_service.c:120]ServiceExec param_watcher
+[   10.678508][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-689240110,preforktime:1797342400-691627810,startedtime:1797342400-694542910
+[   10.681589][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_cross_owner
+[   10.689742][  T133] [pid=133][Init][INFO][init_service.c:120]ServiceExec shuyuan_baigong
+[   10.694406][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_cross_owner(pid 134 uid 1000)
+[   10.695240][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-701865510,preforktime:1797342400-705726010,startedtime:1797342400-712973310
+[   10.697680][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_demo_test
+[   10.698783][  T130] [pid=130][Init][INFO][init_service.c:120]ServiceExec shuyuan_approver
+[   10.708472][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_demo_test(pid 135 uid 1000)
+[   10.709259][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-717976710,preforktime:1797342400-725870410,startedtime:1797342400-728684310
+[   10.711574][  T134] [pid=134][Init][INFO][init_service.c:120]ServiceExec shuyuan_cross_owner
+[   10.711664][  T132] [pid=132][Init][INFO][init_service.c:120]ServiceExec shuyuan_wg3d_smoke
+[   10.724323][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_owner_root
+[   10.730342][  T135] [pid=135][Init][INFO][init_service.c:120]ServiceExec shuyuan_demo_test
+[   10.743044][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_owner_root(pid 136 uid 0)
+[   10.745689][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-744534610,preforktime:1797342400-745343210,startedtime:1797342400-763045810
+[   10.748735][    T1] [pid=1][Init][INFO][init.c:154]boot job boot-service:service-1-001 finish diff 80583 us.
+[   10.754579][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.757096][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.757497][    T1] [pid=1][Init][INFO][init.c:149]boot job boot-service:service-1-002 start.
+[   10.763199][  T136] [pid=136][Init][INFO][init_service.c:120]ServiceExec shuyuan_owner_root
+[   10.827599][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_guard_test
+[   10.830707][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_guard_test(pid 137 uid 2000)
+[   10.831958][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-847786710,preforktime:1797342400-849578410,startedtime:1797342400-850930310
+[   10.834484][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_closure_test
+[   10.840621][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_closure_test(pid 138 uid 1000)
+[   10.845370][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-854747010,preforktime:1797342400-858684610,startedtime:1797342400-860835210
+[   10.847267][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_closure_typed_test
+[   10.849639][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_closure_typed_test(pid 139 uid 1000)
+[   10.851323][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-867527610,preforktime:1797342400-868661410,startedtime:1797342400-869868010
+[   10.856026][  T138] [pid=138][Init][INFO][init_service.c:120]ServiceExec shuyuan_closure_test
+[   10.856618][  T137] [pid=137][Init][INFO][init_service.c:120]ServiceExec shuyuan_guard_test
+[   10.865585][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:shuyuan_owner_system
+[   10.870124][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info shuyuan_owner_system(pid 140 uid 1000)
+[   10.870763][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342400-885838310,preforktime:1797342400-888079310,startedtime:1797342400-890342410
+[   10.898202][    T1] [pid=1][Init][INFO][init.c:154]boot job boot-service:service-1-002 finish diff 126243 us.
+[   10.900421][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.902349][  T139] [pid=139][Init][INFO][init_service.c:120]ServiceExec shuyuan_closure_typed_test
+[   10.915195][  T140] [pid=140][Init][INFO][init_service.c:120]ServiceExec shuyuan_owner_system
+[   10.954792][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   10.977498][    T1] [pid=1][Init][INFO][init.c:149]boot job post-init start.
+[   10.979600][    T1] [pid=1][PARAM][WARNING][trigger_processor.c:368]Can not find trigger firmware_mounts_complete
+[   10.999115][    T1] [pid=1][PARAM][WARNING][trigger_processor.c:368]Can not find trigger early-boot
+[   11.023612][    T1] [pid=1][Init][INFO][init.c:154]boot job post-init finish diff 46246 us.
+[   11.025063][    T1] [pid=1][Init][INFO][init.c:149]boot job fs start.
+[   11.066180][    T1] [pid=1][Init][INFO][init.c:154]boot job fs finish diff 41487 us.
+[   11.067746][    T1] [pid=1][Init][INFO][init.c:149]boot job post-fs start.
+[   11.126029][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/fs/selinux/policy " to 0444, err=2
+[   11.149068][    T1] [pid=1][BEGET][INFO][fstab.c:431]LoadFscryptPolicy start
+[   11.171749][    T1] [pid=1][BEGET][ERROR][fstab.c:433]LoadFscryptPolicy:buf or fscrypt policy is empty
+[   11.174707][    T1] [pid=1][Init][WARNING][init_cmds.c:497]Init fscrypt failed, not enable fscrypt
+[   11.482778][    T1] [pid=1][PARAM][INFO][param_persistadp.c:137]LoadPersistParam from file /data/service/el1/public/startup/parameters/private_persist_parameters para
+[   11.504026][    T1] [pid=1][PARAM][WARNING][param_persistadp.c:123]No valid persist parameter file /data/service/el1/public/startup/parameters/tmp_private_persist_parame
+[   11.845496][    T1] [pid=1][PLUGIN][INFO][bootchart_static.c:25]bootchart disabled.
+[   11.845767][    T1] [pid=1][Init][INFO][init_hook.c:172]Can not get log level from param, keep the original loglevel.
+[   11.850521][    T1] [pid=1][Init][INFO][init_common_cmds.c:773]Execute command "load_private_persist_params  " took 392 ms
+[   11.852118][    T1] [pid=1][Init][INFO][init_cmds.c:110]Sync exec: /system/bin/sdc
+[   11.876132][  T152] [pid=152][Init][ERROR][init_cmds.c:114]execv /system/bin/sdc failed! err 2.
+[   11.896677][  T133] random: shuyuan_baigong: uninitialized urandom read (4 bytes read)
+[   11.910392][  T152] [pid=152][Init][INFO][module_update_init.cpp:65]module_update_init destroy.
+[   11.928509][    T1] [pid=1][Init][INFO][init_cmds.c:123]Sync exec: /system/bin/sdc result 255 1
+[   11.956589][  T133] binder: 133:133 transaction failed 29189/-22, size 0-0 line 3327
+[   12.044265][    T1] [pid=1][Init][INFO][init.c:154]boot job post-fs finish diff 977173 us.
+[   12.044265][    T1] [pid=1][Init][INFO][init.c:149]boot job late-fs start.
+[   12.044265][    T1] [pid=1][Init][INFO][init.c:154]boot job late-fs finish diff 989 us.
+[   12.047532][    T1] [pid=1][Init][INFO][init.c:149]boot job post-fs-data start.
+[   12.053603][  T143] random: shuyuan_status: uninitialized urandom read (4 bytes read)
+[   12.089563][  T143] binder: 143:143 transaction failed 29189/-22, size 0-0 line 3327
+[   12.101690][    T1] [pid=1][Init][ERROR][init_common_cmds.c:330]Failed to change owner for /dev/fscklogs/log, err 2.
+[   12.102162][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /dev/fscklogs/log " to 0770, err=2
+[   12.122642][    T1] [pid=1][Init][INFO][init.c:154]boot job post-fs-data finish diff 75098 us.
+[   12.123436][    T1] [pid=1][Init][INFO][init.c:149]boot job boot start.
+[   12.129372][    T1] [pid=1][Init][ERROR][init_common_cmds.c:330]Failed to change owner for /sys/block/zram0/idle, err 2.
+[   12.129691][  T129] SAMGR: main called, enter System Ability Manager 
+[   12.131488][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /sys/block/zram0/idle " to 0664, err=2
+[   12.140343][    T1] [pid=1][Init][ERROR][init_common_cmds.c:330]Failed to change owner for /dev/block/by-name/misc, err 2.
+[   12.148170][    T1] [pid=1][Init][ERROR][init_common_cmds.c:471]Failed to mount for /config, err 16.
+[   12.149244][  T129] random: samgr: uninitialized urandom read (4 bytes read)
+[   12.149586][    T1] [pid=1][Init][ERROR][init_common_cmds.c:349]Create directory '/config/usb_gadget/g1' failed, err=2.
+[   12.154834][    T1] [pid=1][Init][ERROR][init_common_cmds.c:349]Create directory '/config/usb_gadget/g1/strings/0x409' failed, err=2.
+[   12.156297][    T1] [pid=1][Init][ERROR][init_common_cmds.c:269]Failed to get real path /sys/block/mmcblk0/device/cid
+[   12.158309][    T1] [pid=1][Init][ERROR][init_common_cmds.c:349]Create directory '/config/usb_gadget/g1/functions/ffs.hdc' failed, err=2.
+[   12.160289][    T1] [pid=1][Init][ERROR][init_common_cmds.c:349]Create directory '/config/usb_gadget/g1/configs/b.1' failed, err=2.
+[   12.163086][    T1] [pid=1][Init][ERROR][init_common_cmds.c:349]Create directory '/config/usb_gadget/g1/configs/b.1/strings/0x409' failed, err=2.
+[   12.165722][    T1] [pid=1][Init][ERROR][init_cmds.c:245]DoSymlink: link /config/usb_gadget/g1/configs/b.1 to /config/usb_gadget/g1/os_desc/b.1 failed: 2
+[   12.180262][  T131] binder: 131:131 transaction failed 29189/-22, size 0-0 line 3327
+[   12.187255][    T1] [pid=1][Init][ERROR][init_common_cmds.c:471]Failed to mount for /dev/usb-ffs/hdc, err 19.
+[   12.189275][    T1] [pid=1][Init][ERROR][init_common_cmds.c:392]Failed to change mode " /dev/ttyAMA2 " to 0777, err=2
+[   12.192437][    T1] [pid=1][Init][INFO][init.c:154]boot job boot finish diff 68319 us.
+[   12.220735][    T1] [pid=1][PLUGIN][ERROR][init_hisysevent.c:37]Failed to write event ret -5
+[   12.224594][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.231238][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.231691][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.232785][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.234470][    T1] [pid=1][Init][INFO][init.c:149]boot job boot-service:service-2-000 start.
+[   12.236211][    T1] [pid=1][Init][INFO][init_common_service.c:649]ServiceStart already started:faultloggerd
+[   12.239384][    T1] [pid=1][Init][INFO][init.c:154]boot job boot-service:service-2-000 finish diff 4946 us.
+[   12.240949][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.242401][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.245835][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.246597][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.248211][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.248753][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.252602][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.254991][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.256631][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.258663][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.260726][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.263692][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.271534][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.273507][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.275254][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.277178][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.279303][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.279765][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.282044][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.282617][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.287183][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.290556][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.293222][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.294996][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.295603][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.296602][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.298071][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.298396][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.299096][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.301274][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.303640][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.304976][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.305670][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.307301][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.313262][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.313615][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.315209][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.315670][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.317250][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.317788][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.320462][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.321147][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.322375][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.322672][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.323576][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.324391][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.325518][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.329190][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.330642][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.332423][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.332726][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.334191][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.335242][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.336350][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.337706][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.339342][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.340364][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.341458][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.343263][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.343731][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.343856][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.347572][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.348451][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.348646][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.349663][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.350448][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.354492][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.355534][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.357015][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.357361][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.357554][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.358639][  T129] SAMGR: InitProfile spend 178ms
+[   12.363498][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.363648][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.364534][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.372305][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.373705][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.375027][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.375666][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.380308][  T129] SAMGR: System Ability Manager enter init
+[   12.382313][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.382386][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.390349][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.398602][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.402889][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.407001][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.408495][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.409039][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.412724][    T1] [pid=1][PARAM][INFO][param_service.c:179]Handle set param msgId 2 pid 129 key: samgr.cache.sa
+[   12.415546][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.422149][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.422524][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.424554][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.427253][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.430288][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.430470][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.433582][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.434229][    T1] [pid=1][PARAM][INFO][param_service.c:179]Handle set param msgId 3 pid 129 key: bootevent.samgr.ready
+[   12.438634][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.439883][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.440614][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.441663][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.443084][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.443680][  T129] SAMGR: set samgr ready ret : succeed
+[   12.445455][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.449700][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.451918][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:jingzhi_service
+[   12.455424][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info jingzhi_service(pid 169 uid 1000)
+[   12.457420][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342402-472209900,preforktime:1797342402-472854800,startedtime:1797342402-475642300
+[   12.461615][  T169] [pid=169][Init][INFO][init_service.c:120]ServiceExec jingzhi_service
+[   12.463429][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:lingtai_service
+[   12.471434][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info lingtai_service(pid 170 uid 1000)
+[   12.472884][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342402-483703400,preforktime:1797342402-486543800,startedtime:1797342402-491680000
+[   12.475405][  T170] [pid=170][Init][INFO][init_service.c:120]ServiceExec lingtai_service
+[   12.477552][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:jianguan_service
+[   12.482721][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info jianguan_service(pid 171 uid 1000)
+[   12.486338][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342402-497809600,preforktime:1797342402-500155900,startedtime:1797342402-502976300
+[   12.489601][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:heming_service
+[   12.493356][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info heming_service(pid 172 uid 1000)
+[   12.493795][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342402-509880000,preforktime:1797342402-511759300,startedtime:1797342402-513579200
+[   12.497135][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:lingzhong_service
+[   12.499300][  T171] [pid=171][Init][INFO][init_service.c:120]ServiceExec jianguan_service
+[   12.511023][  T172] [pid=172][Init][INFO][init_service.c:120]ServiceExec heming_service
+[   12.518322][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info lingzhong_service(pid 177 uid 0)
+[   12.521190][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342402-517045600,preforktime:1797342402-519422600,startedtime:1797342402-538420300
+[   12.531474][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.531828][  T177] [pid=177][Init][INFO][init_service.c:120]ServiceExec lingzhong_service
+[   12.534310][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.555085][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.555551][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.556809][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.557502][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.558588][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.561093][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.561778][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.563314][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.563653][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.564317][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.565063][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.565492][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.566499][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.591190][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.591680][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.593839][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.595169][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.595564][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.597195][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.597471][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.597709][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.646965][  T129] SAMGR: insert SA:3901_2
+[   12.671907][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.672489][    T1] [pid=1][PARAM][INFO][param_service.c:179]Handle set param msgId 2 pid 131 key: bootevent.param_watcher.started
+[   12.678880][    T1] [pid=1][Init][INFO][bootevent.c:347]All boot events are fired, boot complete now ...
+[   12.704576][    T1] [pid=1][PLUGIN][INFO][startup_time_event.c:131]SysEventInit 12.721574 detailTime len 60 'param_watcher,10:676631,12:700018;samgr,10:651640,12:45857
+[   12.768595][    T1] [pid=1][PLUGIN][ERROR][sys_event.c:59]Failed to write event ret -5
+[   12.772189][    T1] [pid=1][PLUGIN][INFO][init_hook.c:189]boot start complete
+[   12.773955][    T1] [pid=1][Init][ERROR][init_cmdexecutor.c:76]Can not find cmd loadSelinuxPolicy
+[   12.774404][    T1] [pid=1][BEGET][ERROR][modulemgr.c:280]Can not find module inittrace
+[   12.786201][    T1] [pid=1][Init][INFO][module_update_init.cpp:51]boot completed, uninstall module_update_init.
+[   12.789547][    T1] [pid=1][Init][INFO][module_update_init.cpp:65]module_update_init destroy.
+[   12.792425][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.794040][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:124]RunLoop_ epoll_wait with number 2
+[   12.821645][    T1] [pid=1][LoopEvent][INFO][le_epoll.c:139]RunLoop_ epoll_wait finish
+[   12.823323][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.825283][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.825696][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.827676][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.829523][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.840656][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.843144][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.843672][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   12.993652][  T170] SAFWK: operator() Set process name to lingtai_service
+[   13.116904][  T170] random: lingtai_service: uninitialized urandom read (4 bytes read)
+[   13.130642][  T172] SAFWK: operator() Set process name to heming_service
+[   13.203259][  T177] SAFWK: operator() Set process name to lingzhong_service
+[   13.212806][  T171] SAFWK: operator() Set process name to jianguan_service
+[   13.253079][  T170] SAMGR: SA:9901 OpenSo 38ms
+[   13.277340][  T171] random: jianguan_servic: uninitialized urandom read (4 bytes read)
+[   13.290462][  T172] random: heming_service: uninitialized urandom read (4 bytes read)
+[   13.297487][  T169] SAFWK: operator() Set process name to jingzhi_service
+[   13.329767][  T160] SAMGR: insert SA:9901_3
+[   13.354777][  T181] SAFWK: Publish SA:9901 result:0,spend:33ms
+[   13.355050][  T181] SAFWK: Start OnStart-SA:9901 finished, spend:35 ms
+[   13.381691][  T181] SAFWK: StartSystemAbilityTask lingtai_service SA:9901 init finished, 348 ms
+[   13.468064][  T172] SAMGR: SA:9903 OpenSo 62ms
+[   13.506535][  T171] SAMGR: SA:9902 OpenSo 36ms
+[   13.514554][  T129] SAMGR: insert SA:9903_4
+[   13.515612][  T177] SAMGR: SA:9904 OpenSo 75ms
+[   13.520324][  T192] SAFWK: Publish SA:9903 result:0,spend:11ms
+[   13.530259][  T192] SAFWK: Start OnStart-SA:9903 finished, spend:26 ms
+[   13.541695][  T192] SAFWK: StartSystemAbilityTask heming_service SA:9903 init finished, 386 ms
+[   13.555476][  T169] SAMGR: SA:9905 OpenSo 34ms
+[   13.556390][  T160] SAMGR: insert SA:9902_5
+[   13.564613][  T201] SAFWK: Publish SA:9902 result:0,spend:25ms
+[   13.571571][  T201] SAFWK: Start OnStart-SA:9902 finished, spend:36 ms
+[   13.573425][  T160] SAMGR: insert SA:9904_6
+[   13.584453][  T201] SAFWK: StartSystemAbilityTask jianguan_service SA:9902 init finished, 354 ms
+[   13.586337][  T196] SAFWK: Publish SA:9904 result:0,spend:19ms
+[   13.590095][  T196] SAFWK: Start OnStart-SA:9904 finished, spend:44 ms
+[   13.607361][  T196] SAFWK: StartSystemAbilityTask lingzhong_service SA:9904 init finished, 386 ms
+[   13.635402][  T160] SAMGR: insert SA:9905_7
+[   13.643359][  T206] SAFWK: Publish SA:9905 result:0,spend:12ms
+[   13.645594][  T206] SAFWK: Start OnStart-SA:9905 finished, spend:34 ms
+[   13.662143][  T206] SAFWK: StartSystemAbilityTask jingzhi_service SA:9905 init finished, 347 ms
+[   16.821538][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process watchdog_service(pid 121) exit with code : 1
+[   16.821606][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning watchdog_service, SIGCHLD received, pid:121 uid:1100 status:256.
+[   16.822555][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info watchdog_service pid 121.
+[   16.824254][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:watchdog_service
+[   16.829587][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info watchdog_service(pid 217 uid 1100)
+[   16.831277][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342406-844530560,preforktime:1797342406-844883560,startedtime:1797342406-849895860
+[   16.832351][  T217] [pid=217][Init][INFO][init_service.c:120]ServiceExec watchdog_service
+[   16.843674][    T1] [pid=1][PLUGIN][ERROR][init_hisysevent.c:65]Failed to write event ret -5
+[   16.846280][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.847675][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.848711][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.850091][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.850558][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.855233][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.855624][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.861335][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   16.861769][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   23.748486][  T218] random: shuyuan_demo_cl: uninitialized urandom read (4 bytes read)
+[   26.958779][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process watchdog_service(pid 217) exit with code : 1
+[   26.959233][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning watchdog_service, SIGCHLD received, pid:217 uid:1100 status:256.
+[   26.960341][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info watchdog_service pid 217.
+[   26.964086][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:watchdog_service
+[   26.972936][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info watchdog_service(pid 228 uid 1100)
+[   26.973030][  T228] [pid=228][Init][INFO][init_service.c:120]ServiceExec watchdog_service
+[   26.974704][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342416-984357100,preforktime:1797342416-985635500,startedtime:1797342416-989108600
+[   26.983487][    T1] [pid=1][PLUGIN][ERROR][init_hisysevent.c:65]Failed to write event ret -5
+[   26.986550][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.988179][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.988687][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.990194][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.991157][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.991368][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.991546][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.992640][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   26.995159][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   30.879541][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_closure_test(pid 138) exit with code : 0
+[   30.881802][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_closure_test, SIGCHLD received, pid:138 uid:1000 status:0.
+[   30.883510][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_closure_test pid 138.
+[   30.887350][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   30.889324][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   30.890086][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   30.890760][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   30.892838][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   34.436602][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_baigong(pid 133) exit with code : 0
+[   34.437636][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_baigong, SIGCHLD received, pid:133 uid:0 status:0.
+[   34.439447][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_baigong pid 133.
+[   34.443728][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   34.445230][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   34.445857][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   34.447409][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   34.448213][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.091296][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process watchdog_service(pid 228) exit with code : 1
+[   37.092055][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning watchdog_service, SIGCHLD received, pid:228 uid:1100 status:256.
+[   37.092625][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info watchdog_service pid 228.
+[   37.094692][    T1] [pid=1][Init][INFO][init_common_service.c:654]ServiceStart starting:watchdog_service
+[   37.100593][    T1] [pid=1][Init][INFO][init_common_service.c:679]ServiceStart started info watchdog_service(pid 241 uid 1100)
+[   37.102161][    T1] [pid=1][Init][INFO][init_common_service.c:682]starttime:1797342427-114971450,preforktime:1797342427-118057050,startedtime:1797342427-120795650
+[   37.105315][  T241] [pid=241][Init][INFO][init_service.c:120]ServiceExec watchdog_service
+[   37.114806][    T1] [pid=1][PLUGIN][ERROR][init_hisysevent.c:65]Failed to write event ret -5
+[   37.117023][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.118699][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119140][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119379][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119379][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119379][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119379][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119379][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.119379][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.294251][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_wg3d_smoke(pid 132) exit with code : 0
+[   37.294772][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_wg3d_smoke, SIGCHLD received, pid:132 uid:1000 status:0.
+[   37.296166][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_wg3d_smoke pid 132.
+[   37.298424][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.300148][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.301605][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.302485][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   37.306413][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   43.017029][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_closure_typed_test(pid 139) exit with code : 0
+[   43.017291][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_closure_typed_test, SIGCHLD received, pid:139 uid:1000 status:0.
+[   43.017560][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_closure_typed_test pid 139.
+[   43.022333][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   43.024047][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   43.024488][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   43.025341][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   43.025734][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:-1
+[   47.359780][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process watchdog_service(pid 241) exit with code : 1
+[   47.360777][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning watchdog_service, SIGCHLD received, pid:241 uid:1100 status:256.
+[   47.362835][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info watchdog_service pid 241.
+[   47.367357][    T1] [pid=1][Init][INFO][init_common_service.c:885]ServiceReap start failed! will reStart -1760133296 second later
+[   47.372318][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:240000
+[   47.374209][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:239998
+[   47.374728][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:239997
+[   47.376673][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:239996
+[   47.379748][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:239994
+[   51.824712][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_approver(pid 130) exit with code : 0
+[   51.826071][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_approver, SIGCHLD received, pid:130 uid:0 status:0.
+[   51.826649][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_approver pid 130.
+[   51.829260][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:235543
+[   51.830366][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:235542
+[   51.831369][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:235541
+[   51.839478][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:235533
+[   51.841147][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:235531
+[   54.711644][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_demo_test(pid 135) exit with code : 0
+[   54.713784][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_demo_test, SIGCHLD received, pid:135 uid:1000 status:0.
+[   54.716453][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_demo_test pid 135.
+[   54.720621][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:232652
+[   54.725407][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:232647
+[   54.736277][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:232636
+[   54.736716][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:232635
+[   54.736716][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:232634
+[   56.988617][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_owner_root(pid 136) exit with code : 0
+[   56.990656][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_owner_root, SIGCHLD received, pid:136 uid:0 status:0.
+[   56.992982][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_owner_root pid 136.
+[   56.998763][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230374
+[   57.000773][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230371
+[   57.003571][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230369
+[   57.004066][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230368
+[   57.006366][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:230366
+[   58.583863][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_guard_test(pid 137) exit with code : 0
+[   58.584482][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_guard_test, SIGCHLD received, pid:137 uid:2000 status:0.
+[   58.585342][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_guard_test pid 137.
+[   58.589585][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228783
+[   58.590747][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228781
+[   58.591467][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228781
+[   58.592434][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228780
+[   58.593470][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:228779
+[   72.413235][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:214959
+[   72.415646][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:214957
+[   72.417436][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:214955
+[   86.548006][    T1] [pid=1][Init][WARNING][init_signal_handler.c:49]Child process shuyuan_owner_system(pid 140) exit with code : 0
+[   86.548671][    T1] [pid=1][Init][WARNING][init_signal_handler.c:57]Service warning shuyuan_owner_system, SIGCHLD received, pid:140 uid:1000 status:0.
+[   86.551003][    T1] [pid=1][Init][INFO][init_common_service.c:829]ServiceReap info shuyuan_owner_system pid 140.
+[   86.554072][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:200818
+[   86.556508][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:200816
+[   86.559284][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:200813
+[   86.560561][    T1] [pid=1][LoopEvent][WARNING][le_epoll.c:119]timeout:200812
+qemu-system-x86_64: terminating on signal 15 from pid 472 (timeout)

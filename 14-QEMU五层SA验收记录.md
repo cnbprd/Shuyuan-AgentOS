@@ -615,3 +615,14 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 测试基础设施修复：① 注入清单漏了 `liblingzhong_service.z.so` 与接口库，设备一直跑基版旧服务；本轮补入，产物 12 → 14。② userdata 清理漏了 `/local/tmp/shuyuan_guard_task.txt` 与 `/shuyuan_demo_close_probe.txt`，复用时会拿上一轮任务 ID 去关任务，得到 `-2` 而非 `-4`；已补入清理清单。
 - 证据 [`evidence/2026-12-15-lingzhong-input-bounds/`](evidence/2026-12-15-lingzhong-input-bounds/)。
 - 边界：只加单条字符串上界，令终 `TaskLedger` 记录总数与 WAL 总量仍无上界；root 仍是唯一审批人；终态写入不进审计链。
+
+## 37. 资源租约的单位数与条数上界（CR-026，2026-12-15）
+
+- 起因：CR-025 只卡 `resourceId` 长度，`AcquireResource.units` 仍只校验 `>0`；一次 `INT64_MAX` 可借空资源池，同一任务不断换 `resourceId` 可让租约表无界增长，跨任务也无全局条数上界。
+- 产品改动：新增 `shuyuan_resource_policy.h`——单次 units ≤1,000,000、单条累计 ≤1,000,000、单任务 32 条、全局 4096 条、int64 溢出保护；非正/单次超限 `-3`，累计/配额/溢出 `-6`。`ResourceLedger::AcquireLocked` 改为**先判决、再插入**，失败申请不留空节点（旧实现先 `leases_[taskId][resourceId]` 再判溢出）。
+- host：`resource_policy_test` 30 项（纯函数 17 + 账本 13），`result=PASS total=30 failed=0`；覆盖幽灵节点、32/33、累计 1,000,000、全局 4096/4097、释放后重开。
+- 镜像：`system_resource_quota31.img` 104,857,600 B `7598978b...`（`system_input_bounds30.img` + 14 产物，`14/14 match`）；干净 userdata 跑前 `99462cd4...`（跑后 `3bdf93c0...`）；285 s、`QEMU_RC=124`，panic 0、segfault 0。
+- 设备断言：百工 `28/28 ok`、`result=PASS`（`baigong_units_oversize_denied=ok ret=-3`、`baigong_task_lease_quota_denied=ok ret=-6 at=32`）；`at=32` 同时证明超限申请未留下空节点。guard `50/50 ok`、`guard_rc=0`，无回归。
+- 构建记录：`AcquireResource` 在 `ILingzhongClosure` 上，百工用 `LingzhongClosureProxy` 调用；改 `BUILD.gn` 触发 GN 重生成后 `toolchain.ninja` 又出现自指 `permission_definition_check.stamp` 边，删行后通过。
+- 证据 [`evidence/2026-12-15-resource-lease-quota/`](evidence/2026-12-15-resource-lease-quota/)。
+- 边界：全局 4096 与累计 units 上限只有 host 证据；设备只证单次超限与单任务 32 条；资源借还不进审计链。

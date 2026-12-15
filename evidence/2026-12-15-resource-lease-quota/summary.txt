@@ -1,0 +1,25 @@
+CR-026 资源租约上界 — 设备验收摘要
+====================================
+
+镜像  system_resource_quota31.img  104,857,600 B
+      sha256 7598978bc6ae325bdfaad2b868aa65dce2f558b8e9ae334a68f5f236075451e1
+      注入校验 14/14 match（基于 system_input_bounds30.img）
+
+userdata 跑前 99462cd4d26afebbfdb761818edb7e26390a6b7e04998d82e71e794e75fd5260
+         跑后 3bdf93c0fb4ad47f13568afc0075a7de6618147fa33cae9bae53a6df1ef41a13
+
+host     [resource-policy] result=PASS total=30 failed=0
+
+设备     QEMU_RC=124（285s 正常超时）
+         panic 0 / segfault 0
+         guard   50/50 PASS，guard_rc=0
+         baigong 28/28 PASS
+
+关键断言
+  baigong: units_oversize_denied=ok ret=-3
+           task_lease_quota_denied=ok ret=-6 at=32
+
+结论
+  单次 1,000,000 units、单条累计 1,000,000、单任务 32 条、全局 4096 条、
+  int64 溢出全部在插入租约表之前拒绝；失败的申请不留空节点。
+  设备侧证明单次超限与单任务配额，全局配额与累计上限由 host 30 项覆盖。

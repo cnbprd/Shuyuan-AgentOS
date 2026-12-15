@@ -840,6 +840,45 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > `42-百工首个受治理能力闭环.md` §5.17、`14-QEMU五层SA验收记录.md` §36、
 > `SECURITY_MODEL.md` INV-22。
 
+## CR-026（2026-12-15）：资源租约的单位数与条数无上界，一次 INT64_MAX 可借空资源池
+
+> **2026-12-15 关闭（CR-026）：只卡了 resourceId 长度，没卡数量与单位数**
+>
+> CR-025 让 `resourceId` 不超过 64 B，但 `AcquireResource` 的 `units` 只校验 `> 0`：
+> 一次 `INT64_MAX` 就能把资源池“借空”；同一任务不断换 `resourceId`，租约表可无界增长；
+> 跨任务累加没有全局条数上界。旧 `AcquireLocked` 还先 `leases_[taskId][resourceId]`
+> 再判溢出，失败的申请会留下空节点，既涨内存又占配额。
+>
+> 修法是纯函数准入 + **先判决再插入**：
+> - `shuyuan_resource_policy.h`：单次 units ≤1,000,000、单条租约累计 ≤1,000,000、
+>   单任务 32 条、全局 4096 条、int64 溢出保护；
+> - 非正数与单次超限 `-3`，累计/配额/溢出 `-6`（与灵台任务表配额口径一致）；
+> - `EvaluateAcquire` 在 `leases_` 插入任何节点之前执行，失败申请不留空租约。
+>
+> host：`resource_policy_test` 30 项（纯函数 17 + 账本 13），
+> `result=PASS total=30 failed=0`；覆盖幽灵节点、32/33 边界、累计 1,000,000 边界、
+> 全局 4096/4097 与释放后重开。
+>
+> 设备：`system_resource_quota31.img` 104,857,600 B `7598978b...`（14 产物，`14/14 match`）；
+> 干净 userdata 跑前 `99462cd4...`（跑后 `3bdf93c0...`）；285 s、`QEMU_RC=124`、
+> panic 0 / segfault 0。百工 28/28 `ok`、`result=PASS`：
+> `baigong_units_oversize_denied=ok ret=-3`、
+> `baigong_task_lease_quota_denied=ok ret=-6 at=32`。`at=32` 同时证明超限申请没有
+> 留下空节点，否则配额会在 31 就触发。guard 50/50 `ok`、`guard_rc=0`，无回归。
+>
+> 构建侧两个坑（已记录）：`AcquireResource` 在 `ILingzhongClosure` 上，
+> `ILingzhongService` 没有该成员，百工改用 `LingzhongClosureProxy`；改 `BUILD.gn`
+> 触发 GN 重生成后，`toolchain.ninja` 又出现自指
+> `permission_definition_check.stamp` 边，删除该行后通过。
+>
+> 残余边界（明确不声明）：全局 4096 条与累计 units 上限只有 host 证据，设备侧只证了
+> 单次超限与单任务 32 条；租约表仍无按任务的 units 总量上限之外的成本核算；
+> root 仍是唯一审批人；资源借还不进审计链。
+>
+> 证据 `evidence/2026-12-15-resource-lease-quota/`；说明见
+> `42-百工首个受治理能力闭环.md` §5.18、`14-QEMU五层SA验收记录.md` §37、
+> `SECURITY_MODEL.md` INV-23。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。
