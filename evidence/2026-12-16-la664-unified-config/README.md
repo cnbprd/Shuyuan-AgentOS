@@ -66,7 +66,16 @@ Kernel panic - not syncing: Attempted to kill init!
 
 `Failed to exec "/bin/init"` 是预期路径：QEMU 测试盘没有 `nvme0n1p2/p3/p7`，system 分区未挂载。
 
-## 5. 没有证明什么
+## 5. 硬编码审计
+
+`scripts/loongarch/audit-unified-image.sh` 只读扫描当前树，结果 `HITS=11`，原始输出 `hardcode-audit.txt`：
+
+- GRUB：`hardware=ls3a5000`，以及 `/dev/block/nvme0n1p2/p3/p7` 三个固定挂载点
+- HDF：`hdf.hcs` 根节点 `module = "rockchip,rk3568_chip"`，并 include `rk3568_uart/watchdog/spi`
+- 产品：`config.json` 的 `product_name`、`board`、`device_build_path` 都写死 `ls3a5000`
+- 当前树只有 `device/board/loongson/ls3a5000`，没有 `2k3000`/`3a6000`；`loongpc` 不在当前 manifest
+
+## 6. 没有证明什么
 
 - **没有 3A6000 QEMU**：QEMU 8.1.5 只有 `la464` CPU 与 `virt` 机器，不是 3A6000 板级模型。
 - 没证明 3A6000/3B6000 真机 UEFI 能加载 28.7 MB 的 `vmlinux.efi`。
@@ -74,7 +83,7 @@ Kernel panic - not syncing: Attempted to kill init!
 - 没证明 HDF 能按 ACPI 动态绑定；HDF 仍是 HCS `deviceMatchAttr`。
 - 没证明 `hardware=ls3a5000`、`ohos.required_mount.*` 这些硬编码已消除。
 
-## 6. 文件
+## 7. 文件
 
 - `qemu-la664-boot.log`：QEMU 原始串口日志
 - `build-vmlinux-efi.log`：增量构建日志

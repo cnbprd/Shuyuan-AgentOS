@@ -15,8 +15,8 @@
 **但“一镜像全平台”在 OpenHarmony 侧还有三道硬边界：**
 
 1. **没有“3A6000 QEMU”这回事。** 现有 QEMU 8.1.5 只有 `la464` CPU 模型和 `virt` 机器，不是 3A6000 板级模型。QEMU 只能证明内核镜像本身可引导，不能证明 7A2000 芯片组、Ti600 NVMe、UEFI 固件行为。
-2. **HDF 不是 ACPI HID 匹配。** HDF 设备由 HCS 的 `deviceMatchAttr` 静态匹配，HCB 从 `/system/etc/hdfconfig` 或 `/vendor/etc/hdfconfig` 加载；当前 `ls3a5000`/`loongpc` 的 HDF 配置仍是 RK3568 模板。把 `rockchip_rk3568_*` 改成龙芯字符串，只是“换名字”，不是“按 ACPI 发现”。
-3. **`device_board_loongson` 的分板卡目录不在本仓库。** 本仓库只有 `release/7a2000-stage1-boot-20261209/7a2000_boot_defconfig` 这个未跟踪产物；真正的板级/HDF/产品配置在 OpenHarmony 源码树里。统一镜像的改造点不在本仓库，不能靠改这里完成。
+2. **HDF 不是 ACPI HID 匹配。** HDF 设备由 HCS 的 `deviceMatchAttr` 静态匹配，HCB 从 `/system/etc/hdfconfig` 或 `/vendor/etc/hdfconfig` 加载；当前 `ls3a5000` 的 HDF 根节点仍是 `module = "rockchip,rk3568_chip"`，并 include `rk3568_uart/watchdog/spi`。把 `rockchip_rk3568_*` 改成龙芯字符串，只是“换名字”，不是“按 ACPI 发现”。
+3. **当前不是“三分板”，而是“单板硬编码”。** `device/board/loongson` 下只有 `ls3a5000`，没有 `2k3000`、`3a6000`；`loongpc` 在另一分支，不在当前 manifest。没有三份板级目录可收敛，真正要做的是把这一份 `ls3a5000` 的产品名、分区号、HDF 模板从代码里拆出来。
 
 ## 2. 四层归一化的现实版本
 
@@ -51,6 +51,28 @@ ohos.required_mount.userdata=/dev/block/nvme0n1p7
 ```
 
 这几行是“一镜像”的直接反证：`hardware=` 写死产品名，分区号写死 NVMe 命名。统一镜像要么让 init 从 ACPI/分区表推导，要么在 GRUB 里按板级 profile 选择 cmdline。**在它们被审计前，不能宣称“同一镜像适配 3A6000/3B6000”。**
+
+## 2.3 硬编码盘点（2026-12-16，只读审计）
+
+当前树里只有一个板级目录 `device/board/loongson/ls3a5000`，没有 `2k3000`、`3a6000`，也没有当前 manifest 里的 `loongpc`。所以“2K3000/3A5000/3A6000 各自独立目录”的描述不成立；真正的问题是**单板硬编码**，不是多板重复。
+
+审计脚本：`scripts/loongarch/audit-unified-image.sh`（只读，`--strict` 时命中返回 1）。本次结果 `HITS=11`：
+
+| 类别 | 位置 | 内容 |
+| :--- | :--- | :--- |
+| GRUB 产品名 | `release/7a2000-stage1-boot-20261209/grub.cfg:11` | `hardware=ls3a5000` |
+| GRUB 固定分区 | 同上 | `ohos.required_mount.system=/dev/block/nvme0n1p2`、`vendor=...p3`、`userdata=...p7` |
+| HDF 根节点 | `vendor/loongson/ls3a5000/hdf_config/khdf/hdf.hcs:27` | `module = "rockchip,rk3568_chip"` |
+| HDF 平台模板 | 同上 `:4/:5/:8` | `rk3568_watchdog_config.hcs`、`rk3568_uart_config.hcs`、`rk3568_spi_config.hcs` |
+| 产品名 | `vendor/loongson/ls3a5000/config.json:2` | `"product_name": "ls3a5000"` |
+| 板名 | 同上 `:8` | `"board": "ls3a5000"` |
+| 构建路径 | 同上 `:4` | `"device_build_path": "device/board/loongson/ls3a5000"` |
+| 最小产品板名 | `vendor/loongson/ls3a5000_min/config.json:6` | `"board": "ls3a5000"` |
+| 最小产品构建路径 | 同上 `:11` | `"device_build_path": "device/board/loongson/ls3a5000"` |
+
+原始输出：`evidence/2026-12-16-la664-unified-config/hardcode-audit.txt`。
+
+这 11 条就是“统一镜像”还差的具体工作项。它们不解决，改内核配置名没有意义；但它们也不需要真机才能审计，所以先做成可重复门禁。
 
 ## 3. 本轮已完成的 Stage 1.3
 
