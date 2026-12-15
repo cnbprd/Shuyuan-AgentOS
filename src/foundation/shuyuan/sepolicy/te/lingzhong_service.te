@@ -14,3 +14,12 @@ allow lingzhong_service sa_lingzhong:samgr_class { get add };
 # 缺这条时 permissive 下只记 avc，enforcing 下通知会失败，表现为“本地 done、灵台 pending”。
 allow lingzhong_service sa_lingtai:samgr_class get;
 allow lingzhong_service lingtai_service:binder { call transfer };
+
+# 跨属主写动作的凭证消费要访问敬止 9905；WAL 文件在 /data/shuyuan（shuyuan_log_*）。
+allow lingzhong_service sa_jingzhi:samgr_class get;
+allow lingzhong_service jingzhi_service:binder { call transfer };
+allow lingzhong_service data_file:dir search;
+allow lingzhong_service shuyuan_log_dir:dir { search open getattr create write add_name remove_name rename };
+allow lingzhong_service shuyuan_log_file:file { create open getattr read write append map unlink rename setattr };
+allowxperm lingzhong_service shuyuan_log_file:file ioctl { 0x5413 };
+type_transition lingzhong_service shuyuan_log_dir:file shuyuan_log_file;

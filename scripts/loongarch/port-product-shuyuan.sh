@@ -77,4 +77,4 @@ PY
 echo
 echo "下一步（真机镜像）："
 echo "  cd $OHOS_ROOT && ./build.sh --product-name ls3a5000 --no-prebuilt-sdk --load-test-config false"
-echo "注意：该产品当前 build_selinux=false，先打通启动，再按 19 号文档切 permissive → enforcing。"
+echo "注意：当前实际真机镜像产品是 ls3a5000_min（--product-name ls3a5000_min，build_selinux=true）；ls3a5000 全量产品当前基线不可编译且 build_selinux=false。"

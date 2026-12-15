@@ -52,9 +52,14 @@ echo "-- 1. 文件存在性 --"
 need_file "$VMLINUX"
 need_file "$RAMDISK"
 need_file "$EFI"
-for f in system.img vendor.img userdata.img eng_system.img; do
+for f in system.img vendor.img eng_system.img; do
     need_file "${REL}/${f}"
 done
+if [[ -f "${REL}/userdata.img" ]]; then
+    need_file "${REL}/userdata.img"
+else
+    warn "未提供 userdata.img；使用 flash.sh -r 且不加 -u，p7 会保持空 ext4，首启由 init 建目录"
+fi
 for f in sys_prod.img chip_prod.img; do
     if [[ -f "${REL}/${f}" ]]; then
         ok "存在 ${f}"
@@ -151,6 +156,63 @@ if [[ -f "$EFI" ]] && mcopy -i "$EFI" ::/boot/grub/grub.cfg "$TMP/grub.cfg" >/de
     grep -q 'console=ttyS0,115200' "$GRUB" \
         && ok "串口 console=ttyS0,115200" \
         || warn "未找到串口 console，首启抓日志会困难"
+
+    # file(1) 对 ext4 镜像常输出 "ext2 filesystem data (extents)(64bit)"，需按 ext 家族匹配。
+    fs_matches() {
+        local req="$1" actual="$2"
+        if [[ "$req" == "ext4" ]]; then
+            printf '%s\n' "$actual" | grep -qiE 'ext[234] filesystem|ext4'
+        else
+            printf '%s\n' "$actual" | grep -qi "$req"
+        fi
+    }
+
+    # GRUB 声明的文件系统必须与真实镜像一致：F2FS 镜像 + ext4 cmdline 会让 init 在 required mount abort。
+    req_fs=$(grep -o 'ohos\.required_mount\.userdata=[^ ]*' "$GRUB" | head -1 | awk -F@ '{print $3}')
+    if [[ -n "$req_fs" && -f "${REL}/userdata.img" ]]; then
+        actual_fs=$(file -b "${REL}/userdata.img" 2>/dev/null || true)
+        if fs_matches "$req_fs" "$actual_fs"; then
+            ok "userdata.img 实际文件系统与 GRUB 一致（$req_fs）"
+        else
+            bad "userdata.img 实际文件系统与 GRUB 不一致：GRUB=$req_fs，file=$actual_fs"
+        fi
+    elif [[ ! -f "${REL}/userdata.img" ]]; then
+        if [[ "$req_fs" == "ext4" ]]; then
+            ok "未提供 userdata.img，GRUB 要求 $req_fs；flash.sh -r 不加 -u 时 p7 为空 ext4"
+        else
+            warn "未提供 userdata.img，且 GRUB 要求 $req_fs；确认 flash.sh 的 mkfs 分支支持"
+        fi
+    else
+        warn "无法从 GRUB 提取 userdata 文件系统类型"
+    fi
+    for part in system vendor; do
+        req_part_fs=$(grep -o "ohos\.required_mount\.${part}=[^ ]*" "$GRUB" | head -1 | awk -F@ '{print $3}')
+        if [[ -n "$req_part_fs" && -f "${REL}/${part}.img" ]]; then
+            actual_part_fs=$(file -b "${REL}/${part}.img" 2>/dev/null || true)
+            if fs_matches "$req_part_fs" "$actual_part_fs"; then
+                ok "${part}.img 实际文件系统与 GRUB 一致（$req_part_fs）"
+            else
+                bad "${part}.img 实际文件系统与 GRUB 不一致：GRUB=$req_part_fs，file=$actual_part_fs"
+            fi
+        fi
+    done
+
+    if mcopy -i "$EFI" ::/vmlinux.efi "$TMP/efi-vmlinux.efi" >/dev/null 2>&1 && [[ -f "$VMLINUX" ]]; then
+        if cmp -s "$TMP/efi-vmlinux.efi" "$VMLINUX"; then
+            ok "EFI 内嵌 vmlinux.efi 与包根一致"
+        else
+            bad "EFI 内嵌 vmlinux.efi 与包根不一致（只换包根内核不会生效）"
+        fi
+    else
+        warn "无法从 EFI 提取 vmlinux.efi 做比对"
+    fi
+    if [[ -f "${REL}/grub.cfg" ]]; then
+        if cmp -s "$GRUB" "${REL}/grub.cfg"; then
+            ok "EFI 内嵌 grub.cfg 与包根一致"
+        else
+            bad "EFI 内嵌 grub.cfg 与包根不一致（改包根 grub.cfg 必须重打 efi.img）"
+        fi
+    fi
     if grep -q '^[[:space:]]*set[[:space:]]\+timeout=' "$GRUB"; then
         ok "已设置 GRUB timeout"
     else

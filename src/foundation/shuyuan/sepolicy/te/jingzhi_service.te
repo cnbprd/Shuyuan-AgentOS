@@ -1,7 +1,18 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 # 敬止 9905 · 域与服务标签（模板同 lingtai，来源见该文件注释）
-# 治理域后续需要审计落盘时，再按实际路径补 file 标签与读写 allow。
+# 治理域审计落盘与跨 SA 回写：
+# - 审计文件在 /data/shuyuan/jingzhi/audit.log{.trusted,.root}，类型见 shuyuan_log.te；
+# - PENDING 锁与属主查询需要访问灵台 9901（samgr 查询 + binder 调用）。
+# 两条缺一个都会在 enforcing 下表现为“授权/状态回写失败”。
+allow jingzhi_service data_file:dir search;
+allow jingzhi_service shuyuan_log_dir:dir { search open getattr create write add_name remove_name rename };
+allow jingzhi_service shuyuan_log_file:file { create open getattr read write append map unlink rename setattr };
+allowxperm jingzhi_service shuyuan_log_file:file ioctl { 0x5413 };
+type_transition jingzhi_service shuyuan_log_dir:file shuyuan_log_file;
+
+allow jingzhi_service sa_lingtai:samgr_class get;
+allow jingzhi_service lingtai_service:binder { call transfer };
 
 type jingzhi_service, sadomain, domain;
 type sa_jingzhi, sa_service_attr;

@@ -9,3 +9,9 @@ allow init heming_service:process { rlimitinh siginh transition };
 allow heming_service samain_exec:file { entrypoint execute map read };
 allow heming_service samgr:binder { call transfer };
 allow heming_service sa_heming:samgr_class { get add };
+
+# 和鸣派发前要查灵台任务状态/做原子预占，并在带审批路径查询敬止凭证。
+allow heming_service sa_lingtai:samgr_class get;
+allow heming_service lingtai_service:binder { call transfer };
+allow heming_service sa_jingzhi:samgr_class get;
+allow heming_service jingzhi_service:binder { call transfer };

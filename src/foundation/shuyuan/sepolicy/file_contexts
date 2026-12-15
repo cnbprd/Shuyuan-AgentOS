@@ -6,6 +6,10 @@
 /system/bin/shuyuan_status        u:object_r:shuyuan_client_exec:s0
 /system/bin/shuyuan_demo_client   u:object_r:shuyuan_client_exec:s0
 
-# P1：专用日志目录与文件（目录由 init 创建并 restorecon）
+# P1：专用日志目录与文件（目录由 init 在 pre-init 创建并 restorecon）。
+# 注意不要用 /data/shuyuan/.* 一把通配：那把子目录 jingzhi 也会标成 file 类型。
 /data/shuyuan                     u:object_r:shuyuan_log_dir:s0
-/data/shuyuan/.*                  u:object_r:shuyuan_log_file:s0
+/data/shuyuan/jingzhi             u:object_r:shuyuan_log_dir:s0
+/data/shuyuan/jingzhi/.*          u:object_r:shuyuan_log_file:s0
+/data/shuyuan/closure\.wal.*      u:object_r:shuyuan_log_file:s0
+/data/shuyuan/resource\.wal.*     u:object_r:shuyuan_log_file:s0

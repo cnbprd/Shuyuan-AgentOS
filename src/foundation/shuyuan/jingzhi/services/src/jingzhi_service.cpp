@@ -541,7 +541,9 @@ int32_t JingzhiService::ConfigureApprovalTtl(int32_t seconds)
 int32_t JingzhiService::IsReady(bool& ready)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    ready = ready_;
+    // 审计落盘失败时 PreAuthorize 全量 fail-closed，服务不能再说自己 ready；
+    // 否则 shuyuan_status 会给出虚假的 5/5。
+    ready = ready_ && !securityBridge_.AuditFaulty();
     return SHUYUAN_OK;
 }
 

@@ -15,6 +15,17 @@ ohos_prebuilt_etc("shuyuan_boot_cfg") {
     ]
 }
 
+# 首启自证：五层 SA 拉起后以 shuyuan_client 域在 /dev/console 上运行一次
+# shuyuan_status，避免 P0 验收依赖手工 shell（console.cfg 默认 disabled=1）。
+ohos_prebuilt_etc("shuyuan_verify_cfg") {
+    source = "shuyuan_verify.cfg"
+    relative_install_dir = "init"
+    part_name = "shuyuan_init"
+    install_images = [
+        "system",
+    ]
+}
+
 if (!defined(global_parts_info) || !defined(global_parts_info.bundle_framework)) {
     ohos_prebuilt_etc("shuyuan_token_init_cfg") {
         source = "shuyuan_token_init.cfg"
