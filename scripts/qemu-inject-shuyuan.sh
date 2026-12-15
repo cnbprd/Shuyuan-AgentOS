@@ -37,6 +37,9 @@ ARTIFACTS=(
     # CR-023：demo 客户端也要进镜像。它是「受害者任务」的属主，guard 的等待与自报
     # 标记都来自它；此前只在基版里冻结了一份，源码改了设备看不到效果。
     "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_demo_client|/system/bin/shuyuan_demo_client|0100755"
+    # CR-024：令终以 root 运行。uid 写在 init cfg 里，只换二进制不会改身份，
+    # 必须把 cfg 一起注入；否则镜像里仍是 uid system，收口通知会被灵台新策略拒绝。
+    "${BUILD_DIR}/obj/foundation/shuyuan/lingzhong/services/etc/init/lingzhong_service.cfg|/system/etc/init/lingzhong_service.cfg|0100644"
 )
 
 cp "${BASE_IMG}" "${OUT_IMG}"

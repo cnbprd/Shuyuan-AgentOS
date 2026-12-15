@@ -117,16 +117,17 @@ inline bool IsLegalStatusTransition(const std::string& from, const std::string& 
  * 权限白名单：
  *   - root(0)：全部状态（运维兜底，仍受迁移表约束）；
  *   - 属主：除审批三态外的全部状态（不能自批）；
- *   - system(1000) 非属主：审批三态 + **终态**（令终收口后回写 done/failed 的真实路径）；
- *     不许写 pending / dispatched / running 这类“解锁或回退执行”的状态；
+ *   - system(1000) 非属主：**只有审批三态**，不能写终态；
  *   - 其他非属主：一律拒绝。
  *
- * 为什么 system 非属主还能写终态：`LingzhongService::FinishTaskInternal` 落完本地账本后
- * 用**令终自己的 uid(1000)** 通知灵台，此时的属主可能是 root 或 2000。不放宽这一条，
- * 百工/守卫的正常收口会以 `-4` 失败（本轮设备首跑就是这样暴露的）。
- * 代价是：system 进程仍能把别人的任务标成终态（DoS/状态不一致），
- * 但**不能**把任务推进到 dispatched/running，也不能把 approved 从非审批态伪造出来。
- * 彻底收口需要 SA 间身份（ticket/证书），当前 uid 1000 是共享身份，做不到。
+ * 为什么 system 非属主不再能写终态（CR-024）：CR-021 曾放开终态，因为
+ * `LingzhongService::FinishTaskInternal` 用**令终自己的 uid(1000)** 通知灵台，
+ * 而任务属主可能是 root 或 2000。代价是任何 system(1000) 进程都能绕过令终，
+ * 直接把别人的任务标成 `done`。本轮把令终服务提升到 root 运行（cfg `uid: root`），
+ * 收口通知的身份随之变成 root；于是 system 的终态豁免可以撤掉。
+ * 这是一次**身份分离**而不是再加一层判断：能写终态的只剩“属主本人”和 root，
+ * 而 root 本来就是审批人。若今后把令终改回 `uid: system`，A 主线收口会立刻
+ * 以 `-4` 失败——这是有意留下的绊线，不是回归。
  */
 inline StatusWrite EvaluateTaskStatusWrite(int32_t callerUid, int32_t ownerUid,
     const std::string& from, const std::string& to)
@@ -135,7 +136,7 @@ inline StatusWrite EvaluateTaskStatusWrite(int32_t callerUid, int32_t ownerUid,
     const bool isRoot = callerUid == 0;
     const bool isSystem = callerUid == 1000;
     if (!isOwner && !isRoot) {
-        if (!isSystem || !(IsApprovalStatus(to) || IsTerminalTaskStatus(to))) {
+        if (!isSystem || !IsApprovalStatus(to)) {
             return StatusWrite::DENY_PERMISSION;
         }
     }

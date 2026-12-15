@@ -98,9 +98,13 @@ int main()
     Check("system_can_reject",
         Is(EvaluateTaskStatusWrite(kSystem, kOwner, "pending_approval", "rejected"),
             StatusWrite::ALLOW), 13);
-    Check("system_can_close_other_done",
+    // CR-024：system 非属主不再能写终态。收口通知的身份已改为 root（令终 cfg uid: root），
+    // 因此这里两条真实路径都必须被权限层拒掉，而不是靠状态机碰巧拦住。
+    Check("system_cannot_close_other_done",
         Is(EvaluateTaskStatusWrite(kSystem, kOwner, "approved", "done"),
-            StatusWrite::ALLOW), 14);
+            StatusWrite::DENY_PERMISSION) &&
+        Is(EvaluateTaskStatusWrite(kSystem, kOwner, "running", "done"),
+            StatusWrite::DENY_PERMISSION), 14);
     Check("system_cannot_mark_other_dispatched",
         Is(EvaluateTaskStatusWrite(kSystem, kOwner, "approved", "dispatched"),
             StatusWrite::DENY_PERMISSION), 15);

@@ -591,3 +591,16 @@ userdata 镜像里读回的真实落盘内容（root 对应 `/data`）：
 - 设备断言：guard `47/47 ok`、`guard_rc=0`，新增六条（失败码 73–78）：`read_owner_cross_denied`（`-4`、`owner=-1`）、`read_status_cross_denied`（`-4`、空串）、`read_status_missing_denied`（`-4`）、`read_owner_missing_denied`（`-4`）、`read_owner_own_ok`（`0`、`owner=2000 self=2000`）、`read_status_own_ok`（`0`）；百工 `25/25 ok`、`result=PASS`；demo 属主标记实测 `T-1797311532061899-172-9 uid:1000 state:done`。
 - 证据 [`evidence/2026-12-15-lingtai-read-acl/`](evidence/2026-12-15-lingtai-read-acl/)。
 - 边界：只覆盖灵台两个读接口；root/system 仍可读全部任务（A 主线依赖，且 uid 1000 是共享身份）；读拒绝只打 HiLog 不落审计；状态写入与注册表读写仍不进审计链；降级伪造矩阵未扩。
+
+## 35. 跨属主终态写：令终 root 化与 system 终态豁免撤销（CR-024，2026-12-15）
+
+- 起因：CR-021 给 system(1000) 留了终态白名单，因为 `LingzhongService::FinishTaskInternal` 以令终自己的 uid(1000) 通知灵台写 `done`，而属主可能是 root 或 2000。代价是任何 system 进程都能绕过令终，直接把别人的任务标成 `done`/`cancelled`（DoS、状态不一致；不能推进到 dispatched/running，也不能伪造 approved）。
+- 产品改动：① `lingzhong_service.cfg` 的 `uid/gid` 改为 `root`，令终的收口身份变成 root；② `lingtai_status_policy.h` 撤掉 system 的终态豁免，system 非属主只能写审批三态；能写终态的只剩属主与 root。若 cfg 被改回 `uid: system`，A 主线收口会立刻 `-4`（有意留下的绊线）。
+- 镜像注入：`uid` 在 init cfg 里，只换二进制不改身份。本轮把 `/system/etc/init/lingzhong_service.cfg` 一并注入并校验，产物 10 → 12（CR-023 已加 demo，本轮再加 cfg）。
+- 负向探针：demo(1000) 完成闭环后等 guard 写出自有任务 ID，调用 `UpdateTaskStatus(guardTask,"done")`，结果写 `/data/shuyuan_demo_close_probe.txt`；guard 断言 `guard_task_marker_ok`(79) 与 `system_terminal_cross_denied`(80)。
+- host 测试：`lingtai` `status_policy 32`（system 写终态改为 `DENY_PERMISSION`，覆盖 `approved→done` 与 `running→done` 两条路径）、`task_capacity 24`、`read_policy 17`；`security 188/188`；`closure checks=9`。
+- 镜像：`system_close_acl29.img` 104,857,600 B `cbce901c...`（`system_read_acl28.img` + 12 产物，`12/12 match`）；干净 `userdata_close_acl29.img` 运行前 `c7ecb3b4...`（运行后 `6a7fd1e1...`）；单次 285 s、`QEMU_RC=124`，panic 0、segfault 0。
+- 设备断言：guard 49 项全 `ok`、`guard_rc=0`（`guard_task_marker_ok`、`system_close_probe ret=-4 task=T-1797337864981975-165-20`、`system_terminal_cross_denied=ok`）；百工 `25/25 ok`、`result=PASS`——百工任务属主是 root，若令终仍是 1000，新策略会拒绝其收口通知，百工不可能 PASS，因此这条同时证明令终身份已切换。
+- 首跑失败（已修）：guard(2000) 不能写 `/data` 根目录，第一版任务标记 `/data/shuyuan_guard_task.txt` 创建失败、`guard_rc=79`；改到 `/data/local/tmp/shuyuan_guard_task.txt` 后通过。
+- 证据 [`evidence/2026-12-15-system-close-acl/`](evidence/2026-12-15-system-close-acl/)。
+- 边界：令终 root 化放大该进程自身缺陷的影响面（未做内存安全加固）；root 仍是唯一审批人；终态写入不进审计链；system 仍可写审批三态，两步伪造仍可骗过 PENDING 锁但执行仍要真实凭证；令终先落本地账本再通知灵台，通知失败靠重试幂等。

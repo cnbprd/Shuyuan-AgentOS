@@ -745,6 +745,59 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 > 证据 `evidence/2026-12-15-lingtai-read-acl/`；说明见 `42-百工首个受治理能力闭环.md` §5.15、
 > `14-QEMU五层SA验收记录.md` §34、`SECURITY_MODEL.md` INV-20。
 
+## CR-024（2026-12-15）：system(1000) 可绕过令终，把别人的任务直接标成终态
+
+> **2026-12-15 关闭（CR-024）：终态豁免把“收口服务”的权限借给了所有 system 进程**
+>
+> CR-021 的状态门禁给 system(1000) 留了一个终态白名单，原因是
+> `LingzhongService::FinishTaskInternal` 落完本地账本后，用**令终自己的 uid(1000)**
+> 通知灵台写 `done`，而任务属主可能是 root 或 2000；不放开这条，A 主线收口就会 `-4`。
+>
+> 但 `UpdateTaskStatus` 是公开 IPC，任务 ID 可枚举：任何 system(1000) 进程都能绕过令终、
+> 直接把别人的任务标成 `done` / `cancelled`。后果是 DoS 与状态不一致——派发被终态拒绝、
+> 任务死在半路；它不能把任务推进到 `dispatched/running`，也不能从非审批态伪造 `approved`。
+>
+> 修法是**身份分离**，不是再加一层判断：
+> - `lingzhong_service.cfg` 的 `uid/gid` 从 `system` 改为 `root`，令终的收口通知身份变成 root；
+> - `lingtai_status_policy.h` 撤掉 system 的终态豁免：system 非属主只能写审批三态；
+> - 能写终态的只剩“属主本人”和 root，而 root 本来就是审批人。
+>
+> **cfg 必须一起进镜像**：`uid` 写在 init cfg 里，只换二进制不会改进程身份。第一版漏注入
+> `/system/etc/init/lingzhong_service.cfg`，镜像里令终仍是 system；现在注入与校验都带上这个
+> 文件（产物 12 项）。若今后有人把 cfg 改回 `uid: system`，A 主线收口会立刻 `-4`——
+> 这是有意留下的绊线。
+>
+> 设备证据怎么证明身份真的切了：百工任务的属主是 root(0)。若令终仍是 system(1000)，
+> 新策略会把它的收口通知判成“system 非属主写终态” → `-4` → `FinishTask` 失败，
+> 百工不可能 25/25 PASS。demo 的任务属主是 1000，自己收口即使令终是 1000 也会被判成
+> “属主本人”，不能用来证明身份——证据链只取百工这一侧。
+>
+> 负向探针：demo(1000) 完成自己的闭环后，等 guard 写出自有任务 ID，调用
+> `UpdateTaskStatus(guardTask, "done")`，结果写 `/data/shuyuan_demo_close_probe.txt`。
+> 实测 `ret=-4 task=T-1797337864981975-165-20`；guard 断言
+> `guard_task_marker_ok`（79）、`system_terminal_cross_denied`（80）。
+>
+> host：`security 188/188`、`lingtai`（`24` + `32`，system 终态断言改为 `DENY_PERMISSION` +
+> `17`）、`closure checks=9` 全绿。
+>
+> 设备：`system_close_acl29.img` 104,857,600 B `cbce901c...`（`system_read_acl28.img`
+> + 12 产物，`12/12 match`）；干净 `userdata_close_acl29.img` 运行前 `c7ecb3b4...`
+> （运行后 `6a7fd1e1...`）；单次 285 s、`QEMU_RC=124`、panic 0、segfault 0。
+> guard 49 项断言全 `ok`、`guard_rc=0`；百工 `25/25 ok`、`result=PASS`。
+>
+> 首跑失败（已修）：guard(2000) 不能写 `/data` 根目录，第一版标记
+> `/data/shuyuan_guard_task.txt` 创建失败、`guard_rc=79`，demo 等不到标记、探针写 `ret=-5`；
+> 标记改到 `/data/local/tmp/shuyuan_guard_task.txt`（属主 2000、可写）后通过。
+>
+> 残余边界（明确不声明）：**令终以 root 运行放大了该进程自身缺陷的影响面**——它现在能读写的
+> 资源比 system 更多，本轮只保留既有的入参/属主/审批校验，没有做内存安全加固；root 仍是唯一
+> 审批人；终态写入仍不进审计链，只有 HiLog；system 仍可写审批三态，两步伪造
+> （`pending_approval→approved`）仍能骗过 PENDING 锁让和鸣派发，但执行前仍要真实凭证；
+> 令终“先落本地账本、再通知灵台”，通知失败时本地 `done`、灵台未 `done`，靠重试幂等。
+>
+> 证据 `evidence/2026-12-15-system-close-acl/`；说明见 `42-百工首个受治理能力闭环.md` §5.16、
+> `14-QEMU五层SA验收记录.md` §35、`SECURITY_MODEL.md` INV-21。
+
 ## 7. 2026-12-10 新增：3A6000 首启链路的两个刷机缺陷
 
 这一节只记已从源码/实测确认的缺陷，不把“真机没点亮”笼统写成 `vmlinux.efi` 问题。

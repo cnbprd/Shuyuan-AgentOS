@@ -259,5 +259,45 @@ int main()
         return g_failCode;
     }
 
+    // 9. CR-024：以 system(1000) 非属主身份尝试把 guard(2000) 的任务标成 done。
+    // 这一步不改任何真实状态：期望值就是被灵台权限层拒绝（-4）。旧实现里
+    // system 非属主可以写终态（为了让令终以 uid 1000 回写收口），任何 system 进程
+    // 都能绕过令终把别人的任务直接标成终态。令终改为 root 运行后，系统身份的
+    // 终态豁免被撤掉，这条路径必须 fail-closed。
+    g_failCode = 24;
+    std::printf("[shuyuan-demo] probing system cross-owner close as uid=%d\n",
+        static_cast<int>(getuid()));
+    std::string guardTask;
+    const auto probeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    while (std::chrono::steady_clock::now() < probeDeadline) {
+        std::FILE* taskFile = std::fopen("/data/local/tmp/shuyuan_guard_task.txt", "r");
+        if (taskFile != nullptr) {
+            char taskBuf[256] = {0};
+            if (std::fscanf(taskFile, "%255s", taskBuf) == 1) {
+                guardTask = taskBuf;
+            }
+            std::fclose(taskFile);
+        }
+        if (!guardTask.empty()) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+
+    int32_t closeRet = SHUYUAN_ERR_TIMEOUT;
+    if (!guardTask.empty()) {
+        closeRet = lingtaiProxy->UpdateTaskStatus(guardTask, "done");
+    }
+    // 结果写成标记给 guard 断言。拿不到任务 ID 时写 ret=-5，guard 会判 FAIL——
+    // “没测到”不能算通过。
+    std::FILE* probeFile = std::fopen("/data/shuyuan_demo_close_probe.txt", "w");
+    if (probeFile != nullptr) {
+        std::fprintf(probeFile, "ret=%d task=%s\n", static_cast<int>(closeRet), guardTask.c_str());
+        std::fclose(probeFile);
+        (void)chmod("/data/shuyuan_demo_close_probe.txt", 0644);
+    }
+    std::printf("[shuyuan-demo] system close probe ret=%d task=%s\n",
+        static_cast<int>(closeRet), guardTask.c_str());
+
     return 0;
 }

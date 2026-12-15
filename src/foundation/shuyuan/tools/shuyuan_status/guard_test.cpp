@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
@@ -98,6 +99,46 @@ bool ReadVictimMarker(VictimMarker &out)
     out.uid = uid;
     out.state = state;
     return true;
+}
+
+// CR-024：demo(uid 1000) 跨属主尝试把 guard 的任务标成 done 的结果标记。
+// 旧实现里 system 非属主可以写终态，这条探针会拿到 0；令终改为 root 运行后
+// 系统身份的终态豁免被撤掉，期望值必须是 -4。
+struct SystemCloseProbe {
+    int32_t ret = -999;
+    std::string taskId;
+};
+
+bool ReadSystemCloseProbe(SystemCloseProbe &out)
+{
+    std::FILE* fp = std::fopen("/data/shuyuan_demo_close_probe.txt", "r");
+    if (fp == nullptr) {
+        return false;
+    }
+    char task[256] = {0};
+    int ret = -999;
+    const int got = std::fscanf(fp, "ret=%d task=%255s", &ret, task);
+    std::fclose(fp);
+    if (got != 2) {
+        return false;
+    }
+    out.ret = ret;
+    out.taskId = task;
+    return true;
+}
+
+bool WaitSystemCloseProbe(const std::string &expectTask, int timeoutSec, SystemCloseProbe &out)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSec);
+    for (;;) {
+        if (ReadSystemCloseProbe(out) && out.taskId == expectTask) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
 }
 
 // 等 demo 把牺牲任务收口为 done。
@@ -444,6 +485,20 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     ret = lingtai->SubmitIntent("guard ownership intent", "guard", ownTask);
     std::printf("[shuyuan-guard] own_task_ret=%d task=%s\n", ret, ownTask.c_str());
     Check("own_task_created", ret == SHUYUAN_OK && !ownTask.empty(), 40);
+
+    // CR-024：把自有任务 ID 交给 demo(1000) 做“跨属主终态写”探针。
+    // 写不出标记就说明探针跑不起来，后面的断言会以“等不到标记”失败，不静默跳过。
+    bool guardMarkerOk = false;
+    std::FILE* guardTaskFile = std::fopen("/data/local/tmp/shuyuan_guard_task.txt", "w");
+    if (guardTaskFile != nullptr) {
+        std::fprintf(guardTaskFile, "%s\n", ownTask.c_str());
+        std::fclose(guardTaskFile);
+        (void)chmod("/data/local/tmp/shuyuan_guard_task.txt", 0644);
+        guardMarkerOk = true;
+    }
+    std::printf("[shuyuan-guard] guard_task_marker=%s task=%s\n",
+        guardMarkerOk ? "ok" : "FAIL", ownTask.c_str());
+    Check("guard_task_marker_ok", guardMarkerOk, 79);
     std::string ownCollab;
     ret = heming->DispatchPlan(ownTask, "guard-own", ownCollab);
     std::printf("[shuyuan-guard] own_dispatch_ret=%d collab=%s\n", ret, ownCollab.c_str());
@@ -599,6 +654,17 @@ int RunShuyuanGuardChecks(int argc, char **argv)
     ret = lingtai->UnregisterAgent("A-1001");
     std::printf("[shuyuan-guard] agent_cross_owner_ret=%d\n", ret);
     Check("agent_cross_owner_delete_denied", ret == SHUYUAN_ERR_PERMISSION_DENIED, 66);
+
+    // 14. CR-024：system(1000) 非属主不能把 guard 的任务标成终态。
+    // 旧实现里 system 的终态豁免是为了让令终（uid 1000）回写收口；代价是任何
+    // system 进程都能绕过令终直接改别人的任务。令终改为 root 运行后，这条豁免撤销，
+    // demo 的跨属主 `done` 必须拿到 -4。等不到探针结果按 FAIL 处理。
+    SystemCloseProbe closeProbe;
+    const bool closeProbeArrived = WaitSystemCloseProbe(ownTask, 90, closeProbe);
+    std::printf("[shuyuan-guard] system_close_probe ret=%d task=%s\n",
+        closeProbe.ret, closeProbe.taskId.c_str());
+    Check("system_terminal_cross_denied",
+        closeProbeArrived && closeProbe.ret == SHUYUAN_ERR_PERMISSION_DENIED, 80);
 
     std::printf("[shuyuan-guard] result=%s\n", g_pass ? "PASS" : "FAIL");
     return g_pass ? 0 : g_failCode;

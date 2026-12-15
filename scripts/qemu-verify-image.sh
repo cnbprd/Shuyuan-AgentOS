@@ -64,6 +64,7 @@ check /system/bin/shuyuan_baigong               "${BUILD_DIR}/shuyuan/shuyuan_st
 check /system/bin/shuyuan_closure_typed_client  "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_typed_client"
 check /system/bin/shuyuan_closure_client        "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_closure_client"
 check /system/bin/shuyuan_demo_client           "${BUILD_DIR}/shuyuan/shuyuan_demo_client/shuyuan_demo_client"
+check /system/etc/init/lingzhong_service.cfg    "${BUILD_DIR}/obj/foundation/shuyuan/lingzhong/services/etc/init/lingzhong_service.cfg"
 
 if [[ "${fail}" -ne 0 ]]; then
     echo "image verification FAILED" >&2

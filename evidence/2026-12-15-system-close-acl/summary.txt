@@ -1,0 +1,49 @@
+CR-024 跨属主终态写：撤销 system 的终态豁免，令终改为 root 运行
+================================================================
+
+日期：2026-12-15（Asia/Shanghai）
+
+一、host 测试
+  security   result=PASS total=188 failed=0
+  lingtai    task_capacity 24 / status_policy 32（改为断言 system 不能写终态）/ read_policy 17
+  closure    wal-fault-test result=PASS checks=9 failed=0
+
+二、镜像与产物
+  system_close_acl29.img  104857600 B
+    sha256 cbce901c490086b520f4ff6aa893fef8ff8f4ba0dce54bfdeab3520ea672c0e2
+    基线 system_read_acl28.img + 12 产物注入；qemu-verify-image.sh 12/12 match
+    （新增注入 /system/etc/init/lingzhong_service.cfg：uid 从 system 改为 root，
+      只换二进制不会改进程身份，cfg 必须一起进镜像）
+  userdata_close_acl29.img 运行前 c7ecb3b4e686f3a77a831ab73c40fcfe7478d49a89a77b1bcc3dc20d09d6b968
+                           运行后 6a7fd1e14b78418e42727ed5278825c22eca2ccbc129f63e71878c1d6107e874
+  产物
+    liblingtai_service.z.so       a69d10e3eb288ab3c512daad4e414759675f842661594d0b8626a7023c6ab18a
+    liblingzhong_service.z.so     bf00993bc40abb82e3ac0784dd80bf1b6e03800607cb36a57520b7bc205fd3a0
+    shuyuan_status               502e7b1a5dcea2c6d59fdf2bb4875844343292521e0bcdaae118bbb7dfe5dae3
+    shuyuan_demo_client          dd852dbe0afd779bbdd20462a1c5e9abef6c3f15603d83e53c7a3f33d4bbcc5b
+    lingzhong_service.cfg        d6308eef8ea7017a477dccaa174208d8d5bcfcfab4fc733f2c4db6f54ea825fa
+
+三、设备运行
+  timeout 285s，QEMU_RC=124（正常收尾）
+  Kernel panic 0；segfault 0；shuyuan 服务非 0 退出 0 个
+  guard  result=PASS，49 项断言全 ok，guard_rc=0
+  baigong result=PASS，25/25 ok
+  demo 跨属主终态写探针：
+    /data/shuyuan_demo_close_probe.txt
+    ret=-4 task=T-1797337864981975-165-20
+
+四、CR-024 新增断言（失败码 79–80）
+  79 guard_task_marker_ok           /data/local/tmp/shuyuan_guard_task.txt 写成功
+  80 system_terminal_cross_denied   demo(uid 1000) 把 guard(2000) 的任务标 done：ret=-4
+
+五、为什么 baigong PASS 能证明令终已经是 root
+  百工任务的属主是 root(0)。令终 FinishTaskInternal 收口后以自身 uid 通知灵台；
+  若令终仍是 system(1000)，新策略会把这条“system 非属主写终态”判为 -4，
+  FinishTask 直接失败，百工不可能 25/25 PASS。反过来，demo 的任务属主是 1000，
+  demo 自己收口不能证明身份——所以证据链只看百工这一侧。
+
+六、首跑失败（已修，记录在案）
+  第一版 guard 把任务标记写到 /data/shuyuan_guard_task.txt。guard 以 uid 2000 运行，
+  /data 根目录不允许它创建文件（demo 以 1000 运行则可以），于是
+  guard_task_marker=FAIL、guard_rc=79。标记改到 /data/local/tmp（属主 2000、可写），
+  demo(1000) 只读该文件，第二次运行通过。

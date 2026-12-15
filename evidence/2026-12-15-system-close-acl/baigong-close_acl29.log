@@ -1,0 +1,37 @@
+[shuyuan-baigong] uid=0 probe start
+[shuyuan-baigong] baigong_sa_ready=ok
+[shuyuan-baigong] audit_boot_seq=-1 tail=
+[shuyuan-baigong] baigong_audit_boot_read=ok ret=0 seq=-1
+[shuyuan-baigong] baigong_task_chain=ok task=T-1797337811770939-165-3 collab=C-3001
+[shuyuan-baigong] baigong_public_read_allow=ok ret=0 v=0 bytes=23 sha256:4a232819cd3743f1dc660bc47af6032ac5b4d8d242434fb9c741fa1a9d7bf9ff reason=public file read
+[shuyuan-baigong] baigong_undispatched_execute_denied=ok task=T-1797337812248005-165-4 ret=-7 stage=1
+[shuyuan-baigong] baigong_private_request_pending=ok approval=apr_b4baa29f99b77835
+[shuyuan-baigong] baigong_unconfirmed_pending=ok
+[shuyuan-baigong] baigong_approve_ok=ok ret=0
+[shuyuan-baigong] baigong_wrong_collab_denied=ok ret=-7 stage=1
+[shuyuan-baigong] baigong_execute_allow=ok bytes=34 sha256:26a0da88f2bb75e50279f194d7b8609170c7988bf90be9d8afb2b2f927d741c7
+[shuyuan-baigong] baigong_receipt_digest=ok
+[shuyuan-baigong] baigong_finish_done=ok ret=0 state=done
+[shuyuan-baigong] baigong_negative_task_prepared=ok task=T-1797337813592526-165-7
+[shuyuan-baigong] baigong_no_approval_pending=ok
+[shuyuan-baigong] baigong_replay_denied=ok
+[shuyuan-baigong] baigong_shell_denied=ok
+[shuyuan-baigong] baigong_mismatch_denied=ok
+[shuyuan-baigong] baigong_disguise_denied=ok
+[shuyuan-baigong] baigong_ttl_configured=ok ret=0 task=T-1797337814799760-165-8
+[shuyuan-baigong] baigong_ttl_issued=ok verdict=2 reason=sensitive file read requires approval
+[shuyuan-baigong] baigong_ttl_expired=ok ret=0 v=1 reason=approval expired
+[shuyuan-baigong] baigong_ttl_restored=ok ret=0
+[shuyuan-baigong] baigong_audit=ok ret=0
+[shuyuan-baigong] baigong_audit_stamped=ok ret=0 lines=8
+[shuyuan-baigong] baigong_audit_lane_routed=ok lane=root
+[shuyuan-baigong] audit_tail=11 07e8b1097de8e037 needs_approval root /data/shuyuan/baigong/private.txt
+12 5b60392751831513 needs_approval root /data/shuyuan/baigong/private.txt
+13 7edef753876f7496 deny root /data/shuyuan/baigong/private.txt
+14 0b5ac57203d5d560 needs_approval root /data/shuyuan/baigong/private.txt
+15 c4960910b8e2ebc5 deny root /data/shuyuan/baigong/private.txt
+16 03d829abfdcdb5eb recorded root uid:0 pid:134 baigong probe task=T-1797337811770939-165-3 result=PASS
+0 747d86fa06046315 allow system ipc:preauthorize
+1 6b7ce595ef12f5b3 recorded system uid:1000 pid:216 A-1001 allow:query:demo verdict=0
+[shuyuan-baigong] task=T-1797337811770939-165-3 collab=C-3001 uid=0 failed=0
+[shuyuan-baigong] result=PASS
