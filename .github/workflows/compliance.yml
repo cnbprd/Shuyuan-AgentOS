@@ -48,3 +48,15 @@ jobs:
         uses: actions/checkout@v5
       - name: Run compliance checks
         run: bash scripts/check-compliance.sh
+
+  # audit-unified-image.sh 依赖 OpenHarmony 源码树（/root/oh），CI runner 没有；
+  # 这里用仓库内 fixture 跑正/负向用例，保证 --strict 语义与 JSON 输出不退化的同时
+  # 不把“fixture 通过”说成“真实树审计通过”。
+  unified-image-audit-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+      - name: Run unified-image audit fixture tests
+        run: bash scripts/loongarch/tests/test-audit-unified-image.sh

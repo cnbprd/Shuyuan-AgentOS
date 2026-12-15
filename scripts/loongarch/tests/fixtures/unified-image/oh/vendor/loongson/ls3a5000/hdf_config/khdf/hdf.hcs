@@ -1,0 +1,9 @@
+// Fixture for audit-unified-image.sh.
+// Mirrors vendor/loongson/ls3a5000/hdf_config/khdf/hdf.hcs (4 tokens).
+#include "platform/rk3568_watchdog_config.hcs"
+#include "platform/rk3568_uart_config.hcs"
+#include "platform/rk3568_spi_config.hcs"
+
+root {
+    module = "rockchip,rk3568_chip";
+}

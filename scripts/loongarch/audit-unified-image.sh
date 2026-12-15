@@ -15,8 +15,16 @@
 # 用法：
 #   bash scripts/loongarch/audit-unified-image.sh
 #   bash scripts/loongarch/audit-unified-image.sh --strict
+#   bash scripts/loongarch/audit-unified-image.sh --strict --format json
 #   bash scripts/loongarch/audit-unified-image.sh --update-baseline
 #   bash scripts/loongarch/audit-unified-image.sh --root /root/oh --repo /path/to/repo
+#   bash scripts/loongarch/audit-unified-image.sh \
+#       --root scripts/loongarch/tests/fixtures/unified-image/oh \
+#       --repo scripts/loongarch/tests/fixtures/unified-image/repo --strict
+#
+# --format json 输出 schema=shuyuan.unified-image-hardcode-audit.v1 的单对象，
+# 供 CI/门禁消费；text 输出保持原格式不变。fixture 测试：
+#   bash scripts/loongarch/tests/test-audit-unified-image.sh
 
 set -uo pipefail
 
@@ -25,18 +33,33 @@ OH_ROOT=/root/oh
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 STRICT=0
 UPDATE_BASELINE=0
+FORMAT=text
 BASELINE="$SCRIPT_DIR/unified-image-hardcodes.baseline"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --root) OH_ROOT="$2"; shift 2 ;;
-        --repo) REPO_ROOT="$2"; shift 2 ;;
-        --baseline) BASELINE="$2"; shift 2 ;;
+        --root)
+            [ $# -ge 2 ] || { echo "missing value for --root" >&2; exit 2; }
+            OH_ROOT="$2"; shift 2 ;;
+        --repo)
+            [ $# -ge 2 ] || { echo "missing value for --repo" >&2; exit 2; }
+            REPO_ROOT="$2"; shift 2 ;;
+        --baseline)
+            [ $# -ge 2 ] || { echo "missing value for --baseline" >&2; exit 2; }
+            BASELINE="$2"; shift 2 ;;
+        --format)
+            [ $# -ge 2 ] || { echo "missing value for --format" >&2; exit 2; }
+            FORMAT="$2"; shift 2 ;;
         --strict) STRICT=1; shift ;;
         --update-baseline) UPDATE_BASELINE=1; shift ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
 done
+
+case "$FORMAT" in
+    text|json) ;;
+    *) echo "unknown format: $FORMAT (expected: text|json)" >&2; exit 2 ;;
+esac
 
 if [ ! -d "$OH_ROOT" ]; then
     echo "ERROR: OH_ROOT not found: $OH_ROOT" >&2
@@ -138,6 +161,16 @@ for f in "$OH_ROOT"/device/board/loongson/*/cfg/fstab.*; do
     scan_fstab "$f"
 done
 
+json_escape() {
+    local s="$1"
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/\\r}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
+}
+
 # 基线比较
 declare -A BASE=()
 if [ -f "$BASELINE" ]; then
@@ -148,12 +181,16 @@ fi
 
 BASELINE_HITS=0
 NEW_HITS=0
-echo "# 统一镜像硬编码审计"
-echo "# root: $OH_ROOT"
-echo "# repo: $REPO_ROOT"
-echo "# baseline: $BASELINE"
-echo "# date: $(date -Iseconds)"
-echo
+declare -a HIT_CLASS=() HIT_SIG=() HIT_SCOPE=() HIT_TOKEN=() HIT_LOC=()
+
+if [ "$FORMAT" = "text" ]; then
+    echo "# 统一镜像硬编码审计"
+    echo "# root: $OH_ROOT"
+    echo "# repo: $REPO_ROOT"
+    echo "# baseline: $BASELINE"
+    echo "# date: $(date -Iseconds)"
+    echo
+fi
 
 for msg in "${MESSAGES[@]:-}"; do
     [ -z "$msg" ] && continue
@@ -161,21 +198,80 @@ for msg in "${MESSAGES[@]:-}"; do
     loc=${msg#*@@}
     if [ -n "${BASE[$sig]:-}" ]; then
         BASELINE_HITS=$((BASELINE_HITS + 1))
-        printf 'BASELINE  %-28s %s\n' "$sig" "$loc"
+        HIT_CLASS+=("baseline")
+        if [ "$FORMAT" = "text" ]; then
+            printf 'BASELINE  %-28s %s\n' "$sig" "$loc"
+        fi
     else
         NEW_HITS=$((NEW_HITS + 1))
-        printf 'NEW       %-28s %s\n' "$sig" "$loc"
+        HIT_CLASS+=("new")
+        if [ "$FORMAT" = "text" ]; then
+            printf 'NEW       %-28s %s\n' "$sig" "$loc"
+        fi
     fi
+    HIT_SIG+=("$sig")
+    HIT_SCOPE+=("${sig%%|*}")
+    HIT_TOKEN+=("${sig#*|}")
+    HIT_LOC+=("$loc")
 done
 
-echo
-echo "BASELINE_HITS=$BASELINE_HITS"
-echo "NEW_HITS=$NEW_HITS"
-echo "TOTAL_HITS=$((BASELINE_HITS + NEW_HITS))"
-
+BASELINE_UPDATED=false
 if [ "$UPDATE_BASELINE" -eq 1 ]; then
     printf '%s\n' "${SIGS[@]:-}" | sed '/^$/d' | sort -u > "$BASELINE"
-    echo "BASELINE_UPDATED=$BASELINE"
+    BASELINE_UPDATED=true
+fi
+
+STATUS=pass
+if [ "$STRICT" -eq 1 ] && [ "$NEW_HITS" -gt 0 ]; then
+    STATUS=fail
+fi
+
+emit_json() {
+    local i=0 n=${#HIT_SIG[@]}
+    local strict_json=false
+    [ "$STRICT" -eq 1 ] && strict_json=true
+    printf '{\n'
+    printf '  "schema": "shuyuan.unified-image-hardcode-audit.v1",\n'
+    printf '  "date": "%s",\n' "$(json_escape "$(date -Iseconds)")"
+    printf '  "oh_root": "%s",\n' "$(json_escape "$OH_ROOT")"
+    printf '  "repo_root": "%s",\n' "$(json_escape "$REPO_ROOT")"
+    printf '  "baseline": "%s",\n' "$(json_escape "$BASELINE")"
+    printf '  "strict": %s,\n' "$strict_json"
+    printf '  "status": "%s",\n' "$STATUS"
+    printf '  "baseline_hits": %d,\n' "$BASELINE_HITS"
+    printf '  "new_hits": %d,\n' "$NEW_HITS"
+    printf '  "total_hits": %d,\n' "$((BASELINE_HITS + NEW_HITS))"
+    printf '  "baseline_updated": %s,\n' "$BASELINE_UPDATED"
+    printf '  "hits": ['
+    for ((i = 0; i < n; i++)); do
+        [ "$i" -gt 0 ] && printf ','
+        printf '\n    {"class": "%s", "scope": "%s", "token": "%s", "signature": "%s", "location": "%s"}' \
+            "${HIT_CLASS[$i]}" \
+            "$(json_escape "${HIT_SCOPE[$i]}")" \
+            "$(json_escape "${HIT_TOKEN[$i]}")" \
+            "$(json_escape "${HIT_SIG[$i]}")" \
+            "$(json_escape "${HIT_LOC[$i]}")"
+    done
+    if [ "$n" -gt 0 ]; then
+        printf '\n  '
+    fi
+    printf ']\n'
+    printf '}\n'
+}
+
+if [ "$FORMAT" = "json" ]; then
+    emit_json
+else
+    echo
+    echo "BASELINE_HITS=$BASELINE_HITS"
+    echo "NEW_HITS=$NEW_HITS"
+    echo "TOTAL_HITS=$((BASELINE_HITS + NEW_HITS))"
+    if [ "$UPDATE_BASELINE" -eq 1 ]; then
+        echo "BASELINE_UPDATED=$BASELINE"
+    fi
+fi
+
+if [ "$UPDATE_BASELINE" -eq 1 ]; then
     exit 0
 fi
 

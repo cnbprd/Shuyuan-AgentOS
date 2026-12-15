@@ -1,0 +1,5 @@
+# Fixture for audit-unified-image.sh.
+# Comments with fixed device paths must be skipped (looks like fstab.ls3a5000:3-8).
+# /dev/block/nvme0n1p8 /usr ext4 ro wait,required
+/dev/block/by-name/system /usr ext4 ro wait,required
+/dev/block/by-name/vendor /vendor ext4 ro wait,required

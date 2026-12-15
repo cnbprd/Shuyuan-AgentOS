@@ -1,0 +1,25 @@
+ok   baseline text exit 0
+ok   baseline text BASELINE_HITS=13
+ok   baseline text NEW_HITS=0
+ok   baseline text TOTAL_HITS=13
+ok   baseline json exit 0
+ok   baseline json schema and 13 baseline hits
+ok   update-baseline exit 0
+ok   update-baseline reports path
+ok   fixture signature set equals repo baseline
+ok   negative strict text exit 1
+ok   negative text BASELINE_HITS=13
+ok   negative text NEW_HITS=2
+ok   negative text skips comment 3a7000
+ok   negative text skips comment nvme0n1p8
+ok   negative strict json exit 1
+ok   negative json reports exactly 2 new hits
+ok   negative non-strict exit 0
+ok   negative non-strict still reports NEW_HITS=2
+ok   missing OH_ROOT exit 2
+ok   missing OH_ROOT message
+ok   unknown format exit 2
+ok   unknown format message
+ok   missing format value exit 2
+ok   missing format value message
+result=PASS total=24 failed=0

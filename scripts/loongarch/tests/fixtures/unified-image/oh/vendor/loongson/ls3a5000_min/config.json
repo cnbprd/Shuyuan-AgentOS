@@ -1,0 +1,10 @@
+{
+  "product_name": "ls3a5000_min",
+  "type": "standard",
+  "version": "3.0",
+  "device_company": "loongson",
+  "board": "ls3a5000",
+  "target_cpu": "loongarch64",
+  "enable_ramdisk": true,
+  "device_build_path": "device/board/loongson/ls3a5000"
+}

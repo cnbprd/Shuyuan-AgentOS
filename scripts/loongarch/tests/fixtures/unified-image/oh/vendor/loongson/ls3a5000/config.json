@@ -1,0 +1,10 @@
+{
+  "product_name": "ls3a5000",
+  "device_company": "loongson",
+  "device_build_path": "device/board/loongson/ls3a5000",
+  "target_cpu": "loongarch64",
+  "type": "standard",
+  "version": "3.0",
+  "board": "ls3a5000",
+  "api_version": 8
+}

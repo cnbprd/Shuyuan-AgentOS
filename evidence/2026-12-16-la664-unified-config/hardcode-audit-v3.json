@@ -1,0 +1,28 @@
+{
+  "schema": "shuyuan.unified-image-hardcode-audit.v1",
+  "date": "2026-12-16T01:41:24+08:00",
+  "oh_root": "/root/oh",
+  "repo_root": "/mnt/f/ShuyuanAgent OS",
+  "baseline": "/mnt/f/ShuyuanAgent OS/scripts/loongarch/unified-image-hardcodes.baseline",
+  "strict": true,
+  "status": "pass",
+  "baseline_hits": 13,
+  "new_hits": 0,
+  "total_hits": 13,
+  "baseline_updated": false,
+  "hits": [
+    {"class": "baseline", "scope": "grub-hardware", "token": "hardware=ls3a5000", "signature": "grub-hardware|hardware=ls3a5000", "location": "/mnt/f/ShuyuanAgent OS/release/7a2000-stage1-boot-20261209/grub.cfg:11"},
+    {"class": "baseline", "scope": "grub-fixed-mount", "token": "/dev/block/nvme0n1p2", "signature": "grub-fixed-mount|/dev/block/nvme0n1p2", "location": "/mnt/f/ShuyuanAgent OS/release/7a2000-stage1-boot-20261209/grub.cfg:11"},
+    {"class": "baseline", "scope": "grub-fixed-mount", "token": "/dev/block/nvme0n1p3", "signature": "grub-fixed-mount|/dev/block/nvme0n1p3", "location": "/mnt/f/ShuyuanAgent OS/release/7a2000-stage1-boot-20261209/grub.cfg:11"},
+    {"class": "baseline", "scope": "grub-fixed-mount", "token": "/dev/block/nvme0n1p7", "signature": "grub-fixed-mount|/dev/block/nvme0n1p7", "location": "/mnt/f/ShuyuanAgent OS/release/7a2000-stage1-boot-20261209/grub.cfg:11"},
+    {"class": "baseline", "scope": "hdf-root-model", "token": "module=\"rockchip,rk3568_chip\"", "signature": "hdf-root-model|module=\"rockchip,rk3568_chip\"", "location": "/root/oh/vendor/loongson/ls3a5000/hdf_config/khdf/hdf.hcs:27"},
+    {"class": "baseline", "scope": "hdf-rk3568-include", "token": "rk3568_watchdog_config.hcs", "signature": "hdf-rk3568-include|rk3568_watchdog_config.hcs", "location": "/root/oh/vendor/loongson/ls3a5000/hdf_config/khdf/hdf.hcs:4"},
+    {"class": "baseline", "scope": "hdf-rk3568-include", "token": "rk3568_uart_config.hcs", "signature": "hdf-rk3568-include|rk3568_uart_config.hcs", "location": "/root/oh/vendor/loongson/ls3a5000/hdf_config/khdf/hdf.hcs:5"},
+    {"class": "baseline", "scope": "hdf-rk3568-include", "token": "rk3568_spi_config.hcs", "signature": "hdf-rk3568-include|rk3568_spi_config.hcs", "location": "/root/oh/vendor/loongson/ls3a5000/hdf_config/khdf/hdf.hcs:8"},
+    {"class": "baseline", "scope": "product-name:ls3a5000", "token": "\"product_name\":\"ls3a5000\"", "signature": "product-name:ls3a5000|\"product_name\":\"ls3a5000\"", "location": "/root/oh/vendor/loongson/ls3a5000/config.json:2"},
+    {"class": "baseline", "scope": "product-board:ls3a5000", "token": "\"board\":\"ls3a5000\"", "signature": "product-board:ls3a5000|\"board\":\"ls3a5000\"", "location": "/root/oh/vendor/loongson/ls3a5000/config.json:8"},
+    {"class": "baseline", "scope": "product-build-path:ls3a5000", "token": "\"device_build_path\":\"device/board/loongson/ls3a5000\"", "signature": "product-build-path:ls3a5000|\"device_build_path\":\"device/board/loongson/ls3a5000\"", "location": "/root/oh/vendor/loongson/ls3a5000/config.json:4"},
+    {"class": "baseline", "scope": "product-board:ls3a5000_min", "token": "\"board\":\"ls3a5000\"", "signature": "product-board:ls3a5000_min|\"board\":\"ls3a5000\"", "location": "/root/oh/vendor/loongson/ls3a5000_min/config.json:6"},
+    {"class": "baseline", "scope": "product-build-path:ls3a5000_min", "token": "\"device_build_path\":\"device/board/loongson/ls3a5000\"", "signature": "product-build-path:ls3a5000_min|\"device_build_path\":\"device/board/loongson/ls3a5000\"", "location": "/root/oh/vendor/loongson/ls3a5000_min/config.json:11"}
+  ]
+}
