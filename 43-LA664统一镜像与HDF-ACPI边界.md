@@ -117,3 +117,14 @@ ohos.required_mount.userdata=/dev/block/nvme0n1p7
 | 同一内核镜像可覆盖 3A6000/3B6000 板级 | 3/10（无真机，QEMU 无板级模型） |
 | HDF 当前不具备 ACPI HID 动态匹配 | 8/10（公开文档与当前树口径；未逐行审 HDF framework） |
 | 建议的 A 方案（vendor 多 HCS + init 选择）可落地 | 7/10（架构上成立，未做原型） |
+
+## 7. 2026-12-16 追加校正（以 44 号设计稿为准）
+
+后续核对构建产物与 HDF 源码后，本文两处需要收窄：
+
+1. **当前 Stage 1 镜像有 HDF 用户态框架，但没有 HCB，也没有内核态 HDF。** `vendor/bin/hdf_devmgr`、`hdf_devhost` 在镜像里；`vendor/etc/hdfconfig` 只有 `hdf_pnp.cfg`，没有 `hdf_default.hcb`；内核 `.config` 为 `# CONFIG_DRIVERS_HDF is not set`，也没有 `hdf*.ko` 或 `hdf_hcs_hex.o`。因此 §2.1 的 A 方案不是当前启动阻塞项，不能给一个没有现成 HCB 的组件先写选择器。
+2. **A 方案只适用于用户态 HCB，不适用于内核态 HDF。** `khdf/Makefile` 把 `khdf/hdf.hcs` 编译成 `hdf_hcs_hex.o` 并链入内核/内核模块，运行期换 vendor 目录不能改这份设备树。只有用户态 `hdf_default.hcb` 存在 bind mount 选择的可能，且当前镜像尚未生成这份 HCB、也未验证挂载。
+
+另外，§2.3 的 11 条是**行级**口径；token 级为 13 条。其中 `nvme0n1p2/p3/p7` 应视为“固定 GPT 的镜像 ABI”，不是板名硬编码；`init.ls3a5000.cfg` 里仍有大量 RK3568 行为（`hisi_inno_phy`、`fe310000`、`ttyAMA2`、`mali`、`ispserver`），改名不等于统一。
+
+详细拆分、接口与 G0–G5 顺序见 `44-统一镜像硬编码收敛设计稿.md`。
