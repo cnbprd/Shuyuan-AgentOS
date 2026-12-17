@@ -5,6 +5,8 @@
 
 Stage 1: boot the installer USB (xHCI usb-storage) with a blank NVMe target disk;
          answer the interactive INSTALL prompt over the serial console.
+         With --multi-disk, attach two NVMe disks and choose candidate [2] to verify
+         the multi-disk selection branch leaves the other disk untouched.
 Stage 2: reboot with ONLY the NVMe target disk; verify target GRUB -> vmlinux.efi
          -> ramdisk.img -> stage1 init mounts nvme0n1p2/p3/p7.
 All writes go to regular image files in the release directory; no host block device is opened.
@@ -157,14 +159,18 @@ def main():
     ap.add_argument("--recreate-target", action="store_true")
     ap.add_argument("--install-timeout", type=int, default=1800)
     ap.add_argument("--boot-timeout", type=int, default=180)
+    ap.add_argument("--multi-disk", action="store_true",
+                    help="attach two NVMe disks, select candidate 2, verify the first disk is untouched")
     args = ap.parse_args()
 
     os.makedirs(args.work_dir, exist_ok=True)
     target = os.path.join(args.work_dir, "target-nvme.img")
+    decoy = os.path.join(args.work_dir, "decoy-nvme.img")
     need = int(args.target_gib * 1024 * 1024 * 1024)
-    if args.recreate_target or not os.path.exists(target) or os.path.getsize(target) < need:
-        with open(target, "wb") as f:
-            f.truncate(need)
+    for img in [target] + ([decoy] if args.multi_disk else []):
+        if args.recreate_target or not os.path.exists(img) or os.path.getsize(img) < need:
+            with open(img, "wb") as f:
+                f.truncate(need)
     install_log = os.path.join(args.work_dir, "install-serial.log")
     boot_log = os.path.join(args.work_dir, "target-boot-serial.log")
 
@@ -176,13 +182,25 @@ def main():
         "-device", "qemu-xhci,id=xhci",
         "-drive", "if=none,id=usbstick,format=raw,file=" + args.usb,
         "-device", "usb-storage,drive=usbstick,bus=xhci.0",
-        "-drive", "if=none,id=nvme0,format=raw,file=" + target,
-        "-device", "nvme,drive=nvme0,serial=syos0001",
     ]
+    if args.multi_disk:
+        install_args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + decoy,
+            "-device", "nvme,drive=nvme0,serial=syos0000",
+            "-drive", "if=none,id=nvme1,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme1,serial=syos0001",
+        ]
+        send_rules = [("Select target NVMe disk", b"2\n"), ("Type INSTALL to erase", b"INSTALL\n")]
+    else:
+        install_args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme0,serial=syos0001",
+        ]
+        send_rules = [("Type INSTALL to erase", b"INSTALL\n")]
 
-    print("== stage 1: installer USB boot + interactive INSTALL ==", flush=True)
-    text, rc, timed_out = run_qemu(install_args, install_log, args.install_timeout,
-                                   [("Type INSTALL to erase", b"INSTALL\n")])
+    mode = "multi-disk" if args.multi_disk else "single-disk"
+    print("== stage 1: installer USB boot + interactive INSTALL (%s) ==" % mode, flush=True)
+    text, rc, timed_out = run_qemu(install_args, install_log, args.install_timeout, send_rules)
     ok = "SY_INSTALL_OK" in text
     failed = "SY_INSTALL_FAIL" in text
     print("stage1 rc=%s timed_out=%s SY_INSTALL_OK=%s SY_INSTALL_FAIL=%s log=%s" % (rc, timed_out, ok, failed, install_log), flush=True)
@@ -190,6 +208,41 @@ def main():
         tail = "\n".join(text.splitlines()[-60:])
         print("---- installer serial tail ----\n" + tail)
         return 1
+    if args.multi_disk:
+        md_checks = {
+            "multi_disk_both_listed": ("candidate target: /dev/nvme0n1" in text and
+                                       "candidate target: /dev/nvme1n1" in text),
+            "multi_disk_selected_second": "selected target: /dev/nvme1n1" in text,
+        }
+        for k, v in md_checks.items():
+            print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+        if not all(md_checks.values()):
+            tail = "\n".join(text.splitlines()[-60:])
+            print("---- installer serial tail ----\n" + tail)
+            return 1
+        installed = []
+        untouched = []
+        for img in (decoy, target):
+            if inspect_target_image(img).get("target_gpt_primary"):
+                installed.append(img)
+            else:
+                untouched.append(img)
+        one_checks = {
+            "multi_disk_only_one_installed": len(installed) == 1,
+        }
+        if len(untouched) == 1:
+            with open(untouched[0], "rb") as f:
+                head = f.read(16 * 1024 * 1024)
+                f.seek(-4096, os.SEEK_END)
+                tail4k = f.read(4096)
+            one_checks["multi_disk_untouched_zero"] = not any(head) and not any(tail4k)
+        else:
+            one_checks["multi_disk_untouched_zero"] = False
+        for k, v in one_checks.items():
+            print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+        if not all(one_checks.values()):
+            return 1
+        target = installed[0]
     print("== post-install host checks on target image ==", flush=True)
     post_checks = inspect_target_image(target)
     for k, v in post_checks.items():
@@ -219,7 +272,7 @@ def main():
         tail = "\n".join(text2.splitlines()[-80:])
         print("---- target boot serial tail ----\n" + tail)
         return 1
-    print("QEMU_INSTALL_SMOKE_OK (QEMU flow closed loop only; 3A6000 real-board USB boot remains unverified)", flush=True)
+    print("QEMU_INSTALL_SMOKE_OK (%s; QEMU flow closed loop only; 3A6000 real-board USB boot remains unverified)" % mode, flush=True)
     return 0
 
 
