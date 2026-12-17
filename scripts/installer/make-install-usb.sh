@@ -1,65 +1,265 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
-# 构建可启动安装 U 盘 raw 镜像 shuyuan-install-usb.img：
-#   p1 ESP (512MiB, FAT32 模板来自候选发布 efi.img)
-#       - /vmlinux.efi（同源 6.6.76 内核）
-#       - /install-yingshi.img（营室：安装器最小根环境 initramfs）
-#       - /boot/grub/grub.cfg（安装器专用，引导 install-yingshi.img）
-#   p2 ext4 载荷分区（LABEL=SHUYUAN_PAYLOAD）
-#       - images/*.img + SHA256SUMS + policy/partition.json
-# 只在普通文件上操作，不写任何宿主块设备。
-# 用法: bash scripts/installer/make-install-usb.sh
+#
+# 枢元 OS 安装 U 盘制作脚本（营室安装盘写入器）
+# 默认把预构建的 raw 镜像以 DD 模式写入整块 U 盘；只支持 GPT + UEFI 启动。
+# 设计原则：默认只做 raw 镜像的 DD 写入，强制安全校验，支持干跑，
+#           不写死盘符，不依赖 Python；手动分区/组装只是备选。
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-RELEASE_DIR=${RELEASE_DIR:-$REPO_ROOT/release/7a2000-stage1-boot-20261216-p0fix}
-OUT_DIR=${OUT_DIR:-$REPO_ROOT/release/installer}
-INITRAMFS=${INITRAMFS:-$OUT_DIR/install-yingshi.img}
-OUT=${OUT:-$OUT_DIR/shuyuan-install-usb.img}
-PAYLOAD_MIB=${PAYLOAD_MIB:-2300}
-ESP_MIB=${ESP_MIB:-512}
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+DEFAULT_IMAGE="${ROOT_DIR}/release/installer/shuyuan-install-usb.img"
+DEFAULT_ASSEMBLE_DIR="${ROOT_DIR}/release/installer/usb-root"
+IMAGE="${DEFAULT_IMAGE}"
+DEVICE=""
+DRY_RUN=0
+VERIFY=0
+ASSUME_YES=0
+ASSEMBLE_DIR=""
+IMAGE_SIZE=0
+DEVICE_BYTES=0
 
-for f in "$RELEASE_DIR/efi.img" "$RELEASE_DIR/system.img" "$RELEASE_DIR/vendor.img" "$RELEASE_DIR/eng_system.img" "$RELEASE_DIR/vmlinux.efi" "$RELEASE_DIR/ramdisk.img" "$RELEASE_DIR/flash_tool/partition_config.json" "$INITRAMFS" "$SCRIPT_DIR/grub-installer.cfg"; do
-    [ -f "$f" ] || { echo "ERROR: missing $f" >&2; exit 1; }
+usage() {
+  cat <<'EOF'
+用法:
+  make-install-usb.sh --device /dev/sdX [--image path/to/shuyuan-install-usb.img]
+  make-install-usb.sh --device /dev/sdX --assemble release/installer/usb-root
+  make-install-usb.sh --dry-run --device /dev/sdX
+参数:
+  -d, --device DEV      目标整盘设备，如 /dev/sdb（不要写 /dev/sdb1）
+  -i, --image FILE      raw 安装盘镜像，默认 release/installer/shuyuan-install-usb.img
+  -a, --assemble DIR    从目录组装 raw 镜像后再写盘（当前为未启用骨架）
+      --dry-run         只检查并打印，不写入
+      --verify          写入后读回比对 SHA-256（慢，但对安装介质有用）
+  -y, --yes             跳过交互确认（仍会做安全检查）
+  -h, --help            显示帮助
+约束:
+  - 仅支持 Linux；WSL 无法直接访问物理 U 盘，请在 Linux Live 或原生 Linux 执行。
+  - 镜像必须是 GPT 布局，p1 为 ESP(EF00)。
+  - 写入会彻底清空目标 U 盘，请先备份；写入模式为 DD，不要用 ISO 模式。
+EOF
+}
+
+die()  { echo "[FAIL] $*" >&2; exit 1; }
+warn() { echo "[WARN] $*" >&2; }
+info() { echo "[INFO] $*"; }
+
+require_cmd() {
+  local c
+  for c in "$@"; do
+    command -v "$c" >/dev/null 2>&1 || die "缺少命令: $c"
+  done
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -d|--device)   [[ $# -ge 2 ]] || die "$1 缺少参数"; DEVICE="$2"; shift 2 ;;
+    -i|--image)    [[ $# -ge 2 ]] || die "$1 缺少参数"; IMAGE="$2"; shift 2 ;;
+    -a|--assemble) [[ $# -ge 2 ]] || die "$1 缺少参数"; ASSEMBLE_DIR="$2"; shift 2 ;;
+    --dry-run)     DRY_RUN=1; shift ;;
+    --verify)      VERIFY=1; shift ;;
+    -y|--yes)      ASSUME_YES=1; shift ;;
+    -h|--help)     usage; exit 0 ;;
+    *) die "未知参数: $1" ;;
+  esac
 done
-for tool in mcopy mdel mdir mke2fs python3; do
-    command -v "$tool" >/dev/null || { echo "ERROR: missing host tool $tool" >&2; exit 1; }
-done
 
-WORK=$(mktemp -d /tmp/sy-usb-build.XXXXXX)
-trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/payload/images" "$WORK/payload/policy" "$OUT_DIR"
+[[ -n "${DEVICE}" ]] || { usage; die "必须指定 --device"; }
 
-echo "[1/5] stage payload files"
-cp "$RELEASE_DIR/efi.img"        "$WORK/payload/images/efi.img"
-cp "$RELEASE_DIR/system.img"     "$WORK/payload/images/system.img"
-cp "$RELEASE_DIR/vendor.img"     "$WORK/payload/images/vendor.img"
-cp "$RELEASE_DIR/eng_system.img" "$WORK/payload/images/eng_system.img"
-cp "$RELEASE_DIR/vmlinux.efi"    "$WORK/payload/images/vmlinux.efi"
-cp "$RELEASE_DIR/ramdisk.img"    "$WORK/payload/images/ramdisk.img"
-cp "$RELEASE_DIR/flash_tool/partition_config.json" "$WORK/payload/policy/partition.json"
-( cd "$WORK/payload" && sha256sum images/* > SHA256SUMS )
-cat "$WORK/payload/SHA256SUMS"
+# WSL 检测：WSL 默认看不到物理 U 盘块设备。
+if grep -qi microsoft /proc/version 2>/dev/null || [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
+  warn "检测到 WSL 环境。WSL 通常无法直接访问物理 U 盘；请改用 Linux Live USB 或原生 Linux。"
+  if [[ "${DRY_RUN}" -ne 1 ]]; then
+    die "拒绝在 WSL 中执行真实写入。"
+  fi
+fi
 
-echo "[2/5] build installer ESP from efi.img template"
-cp "$RELEASE_DIR/efi.img" "$WORK/esp.img"
-mdel -i "$WORK/esp.img" ::/ramdisk.img >/dev/null 2>&1 || true
-mcopy -o -i "$WORK/esp.img" "$INITRAMFS" ::/install-yingshi.img
-mcopy -o -i "$WORK/esp.img" "$SCRIPT_DIR/grub-installer.cfg" ::/boot/grub/grub.cfg
-mdir -i "$WORK/esp.img" ::/ | sed 's/^/  /'
+require_cmd lsblk sha256sum dd sync stat findmnt readlink
 
-echo "[3/5] build p2 ext4 payload partition image (${PAYLOAD_MIB} MiB, LABEL=SHUYUAN_PAYLOAD)"
-truncate -s "${PAYLOAD_MIB}M" "$WORK/payload.ext4"
-MKE2FS_BIN=$(command -v mke2fs || command -v mkfs.ext4 || true)
-"$MKE2FS_BIN" -q -t ext4 -F -L SHUYUAN_PAYLOAD -d "$WORK/payload" "$WORK/payload.ext4"
+# 1. 设备安全检查
+check_device() {
+  [[ -b "${DEVICE}" ]] || die "${DEVICE} 不是块设备"
+  DEVICE="$(readlink -f "${DEVICE}")"
+  [[ -b "${DEVICE}" ]] || die "${DEVICE} 解析后不是块设备"
 
-echo "[4/5] assemble GPT raw image (p1 ESP + p2 payload)"
-python3 "$SCRIPT_DIR/mkusb_gpt.py" --out "$OUT" --esp "$WORK/esp.img" --payload "$WORK/payload.ext4" --esp-mib "$ESP_MIB"
+  local type
+  type="$(lsblk -ndo TYPE "${DEVICE}" 2>/dev/null || true)"
+  [[ "${type}" == "disk" ]] || die "${DEVICE} 不是整盘设备（TYPE=${type:-unknown}），不要指定分区"
 
-echo "[5/5] checksum"
-sha256sum "$OUT" | awk '{print $1}' > "$OUT.sha256"
-ls -l "$OUT"
-echo "SHA256=$(cat "$OUT.sha256")"
-echo "Note: unsigned P1 installer image; Secure Boot must be OFF; QEMU flow only, 3A6000 real-board USB boot unverified."
+  # 已挂载的盘或分区一律拒绝。
+  if lsblk -nr -o MOUNTPOINT "${DEVICE}" 2>/dev/null | grep -q '[^[:space:]]'; then
+    die "${DEVICE} 或其分区已挂载，请先 umount"
+  fi
+
+  # 拒绝 swap / LVM / LUKS / RAID 成员盘。
+  local fstypes
+  fstypes="$(lsblk -nr -o FSTYPE "${DEVICE}" 2>/dev/null || true)"
+  if grep -qE '^(swap|LVM2_member|crypto_LUKS|linux_raid_member)$' <<<"${fstypes}"; then
+    die "${DEVICE} 或其分区是 swap/LVM/LUKS/RAID 成员，拒绝写入"
+  fi
+
+  # 排除系统根盘：检查 DEVICE 是否包含 / 所在父设备。
+  local root_src root_parent
+  root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
+  if [[ -n "${root_src}" && -b "${root_src}" ]]; then
+    root_src="$(readlink -f "${root_src}" 2>/dev/null || echo "${root_src}")"
+    if [[ "${root_src}" == "${DEVICE}" ]]; then
+      die "拒绝写入系统根盘 ${DEVICE}"
+    fi
+    root_parent="$(lsblk -no PKNAME "${root_src}" 2>/dev/null | head -n1 || true)"
+    if [[ -n "${root_parent}" && "/dev/${root_parent}" == "${DEVICE}" ]]; then
+      die "拒绝写入系统根盘 ${DEVICE}"
+    fi
+  fi
+
+  # 传输类型提示（不强制，防止特殊测试环境误拦）。
+  local tran
+  tran="$(lsblk -ndo TRAN "${DEVICE}" 2>/dev/null || true)"
+  if [[ -n "${tran}" && "${tran}" != "usb" ]]; then
+    warn "设备传输类型为 ${tran}，不是 USB；请确认没有选错盘"
+  fi
+
+  # 排除明显过小的设备（安装盘至少 4GB；实际建议 8GB+）。
+  local bytes
+  if command -v blockdev >/dev/null 2>&1; then
+    bytes="$(blockdev --getsize64 "${DEVICE}" 2>/dev/null || echo 0)"
+  else
+    bytes="$(lsblk -bndo SIZE "${DEVICE}" 2>/dev/null | head -n1 || echo 0)"
+  fi
+  [[ "${bytes}" =~ ^[0-9]+$ ]] || bytes=0
+  if [[ "${bytes}" -lt $((4 * 1024 * 1024 * 1024)) ]]; then
+    die "${DEVICE} 容量小于 4GB（${bytes} bytes），不适合作为安装盘"
+  fi
+  DEVICE_BYTES="${bytes}"
+}
+
+# 2. 镜像检查
+check_image() {
+  [[ -f "${IMAGE}" ]] || die "镜像不存在: ${IMAGE}"
+  IMAGE_SIZE="$(stat -c '%s' "${IMAGE}")"
+  [[ "${IMAGE_SIZE}" -gt 0 ]] || die "镜像为空: ${IMAGE}"
+
+  # 拒绝把 Git LFS 指针当镜像写入。
+  if [[ "${IMAGE_SIZE}" -lt 4096 ]] && grep -q "git-lfs" "${IMAGE}" 2>/dev/null; then
+    die "镜像疑似 Git LFS 指针，不是真实 raw 镜像"
+  fi
+
+  # 如果存在旁路 .sha256，先校验镜像完整性。
+  if [[ -f "${IMAGE}.sha256" ]]; then
+    local want got
+    want="$(awk 'NR==1{print $1}' "${IMAGE}.sha256")"
+    want="${want,,}"
+    [[ "${want}" =~ ^[0-9a-f]{64}$ ]] || die "校验文件格式无效: ${IMAGE}.sha256"
+    got="$(sha256sum "${IMAGE}" | awk '{print $1}')"
+    [[ "${want}" == "${got}" ]] || die "镜像与 ${IMAGE}.sha256 不一致"
+    info "镜像 SHA-256 校验通过: ${got}"
+  else
+    warn "未找到 ${IMAGE}.sha256，跳过旁路校验"
+  fi
+
+  # GPT 与 p1 类型码校验。
+  if command -v sgdisk >/dev/null 2>&1; then
+    sgdisk -v "${IMAGE}" >/dev/null 2>&1 || die "镜像不是有效 GPT 布局: ${IMAGE}"
+    sgdisk -i 1 "${IMAGE}" 2>/dev/null | grep -qi 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B' \
+      || die "镜像 p1 不是 EFI System (EF00): ${IMAGE}"
+    info "镜像 GPT 与 p1=EF00 校验通过"
+  else
+    warn "未找到 sgdisk，改用原始字节校验 GPT 签名"
+    [[ "$(dd if="${IMAGE}" bs=1 skip=510 count=2 status=none | od -An -tx1 | tr -d ' \n')" == "55aa" ]] \
+      || die "镜像缺少 MBR 55AA 签名"
+    [[ "$(dd if="${IMAGE}" bs=1 skip=512 count=8 status=none)" == "EFI PART" ]] \
+      || die "镜像缺少 GPT 'EFI PART' 签名"
+    warn "无 sgdisk：已校验 GPT 签名，但未校验 p1 类型码 EF00"
+  fi
+}
+
+# 3. 组装模式（备选）：默认不启用，避免误删预构建 raw 镜像。
+assemble_image() {
+  [[ -d "${ASSEMBLE_DIR}" ]] || die "组装目录不存在: ${ASSEMBLE_DIR}"
+  die "--assemble 当前为未启用骨架（不替代预构建镜像）；请先运行 scripts/installer/build-install-usb-image.sh，再用 --image 指定 raw 镜像"
+}
+
+# 4. 写入
+write_image() {
+  info "目标设备: ${DEVICE}"
+  lsblk -o NAME,SIZE,MODEL,SERIAL,TRAN,MOUNTPOINT "${DEVICE}" || true
+  info "镜像: ${IMAGE}（${IMAGE_SIZE} bytes）"
+  sha256sum "${IMAGE}" || true
+
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    info "[dry-run] 检查通过，跳过确认与写入"
+    return 0
+  fi
+
+  if [[ "${ASSUME_YES}" -ne 1 ]]; then
+    echo
+    echo "即将彻底清空 ${DEVICE}，输入 INSTALL 确认："
+    local confirm=""
+    read -r confirm || true
+    [[ "${confirm}" == "INSTALL" ]] || die "用户取消"
+  fi
+
+  info "开始写入（DD 模式，bs=4M，conv=fsync）..."
+  dd if="${IMAGE}" of="${DEVICE}" bs=4M conv=fsync status=progress
+  sync
+  command -v blockdev >/dev/null 2>&1 && blockdev --flushbufs "${DEVICE}" 2>/dev/null || true
+
+  info "重读分区表"
+  command -v partprobe >/dev/null 2>&1 && partprobe "${DEVICE}" 2>/dev/null || true
+  command -v blockdev >/dev/null 2>&1 && blockdev --rereadpt "${DEVICE}" 2>/dev/null || true
+  sleep 1
+
+  info "分区表结果:"
+  lsblk -f "${DEVICE}" || true
+  if command -v sgdisk >/dev/null 2>&1; then
+    sgdisk -p "${DEVICE}" | sed -n '1,40p' || true
+    sgdisk -i 1 "${DEVICE}" 2>/dev/null | grep -qi 'C12A7328-F81F-11D2-BA4B-00A0C93EC93B' \
+      || die "写入后 p1 不是 EF00（EFI System），停止并检查镜像/设备"
+    info "写入后 p1 类型码校验通过: EF00 (EFI System)"
+  else
+    warn "未找到 sgdisk，跳过写入后 p1=EF00 的精确校验"
+  fi
+  if command -v partx >/dev/null 2>&1; then
+    partx -s "${DEVICE}" | head -n 20 || true
+  fi
+
+  local dev_bytes=0
+  if command -v blockdev >/dev/null 2>&1; then
+    dev_bytes="$(blockdev --getsize64 "${DEVICE}" 2>/dev/null || echo 0)"
+  else
+    dev_bytes="$(lsblk -bndo SIZE "${DEVICE}" 2>/dev/null | head -n1 || echo 0)"
+  fi
+  if [[ "${dev_bytes}" =~ ^[0-9]+$ ]] && [[ "${dev_bytes}" -gt "${IMAGE_SIZE}" ]]; then
+    warn "U 盘容量（${dev_bytes} B）大于镜像（${IMAGE_SIZE} B）：GPT 备份头位于镜像末尾而非设备末尾，多数固件按主 GPT 正常启动；如工具报警可用 sgdisk -e 手工修复（可选，会改变设备字节）"
+  fi
+}
+
+# 5. 可选的读回校验（只校验镜像长度范围）
+verify_image() {
+  [[ "${VERIFY}" -eq 1 ]] || return 0
+  [[ "${DRY_RUN}" -eq 0 ]] || return 0
+  info "读回校验（只校验镜像长度范围）..."
+  local src dst
+  src="$(sha256sum "${IMAGE}" | awk '{print $1}')"
+  dst="$(dd if="${DEVICE}" bs=4M iflag=count_bytes count="${IMAGE_SIZE}" status=none | sha256sum | awk '{print $1}')"
+  [[ "${src}" == "${dst}" ]] || die "读回校验不一致: src=${src} dst=${dst}"
+  info "读回校验通过"
+}
+
+main() {
+  check_device
+  if [[ -n "${ASSEMBLE_DIR}" ]]; then
+    assemble_image
+  fi
+  check_image
+  if [[ "${DEVICE_BYTES}" -gt 0 && "${IMAGE_SIZE}" -gt "${DEVICE_BYTES}" ]]; then
+    die "镜像（${IMAGE_SIZE} bytes）大于目标设备（${DEVICE_BYTES} bytes），拒绝写入"
+  fi
+  write_image
+  verify_image
+  info "完成。请在 3A6000 上：关闭 Secure Boot / CSM → 选择 UEFI U 盘启动 → 进入营室安装器。"
+}
+
+main "$@"

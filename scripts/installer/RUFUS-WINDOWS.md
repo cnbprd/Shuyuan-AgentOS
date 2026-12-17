@@ -1,0 +1,30 @@
+# Windows 制作枢元 OS 安装 U 盘（Rufus DD 模式）
+
+适用：3A6000 / LoongArch64 主板，UEFI 启动，镜像为 `release/installer/shuyuan-install-usb.img`（raw GPT 镜像，非 ISO）。
+
+## 固定操作卡
+
+1. 下载并打开 **Rufus**（官方版本）。
+2. **设备**：选择目标 U 盘整盘（建议 8GB 及以上；至少 4GB，容量必须大于镜像）。
+3. **引导类型选择**：选择 `shuyuan-install-usb.img`。
+4. **分区类型**：`GPT`。
+5. **目标系统类型**：`UEFI (non-CSM)`。
+6. **文件系统**：保持默认 `FAT32`（DD 模式下可能置灰，属正常）。
+7. **写入模式**：必须选择 **DD 镜像模式**，不要选 ISO 模式。
+8. 点击“开始”，确认清空 U 盘；提示设备将被格式化/覆盖时确认。
+9. 写入完成后等待进度归零，安全弹出 U 盘。
+
+## 3A6000 启动设置
+
+1. 进入固件设置：关闭 **Secure Boot**、关闭 **CSM**、启动模式设为 **UEFI only**。
+2. 开机按启动菜单键（常见 F8/F12，按主板实际为准），选择带 **`UEFI:` 前缀**的 U 盘。
+3. 应看到安装器 GRUB 菜单并进入营室安装器；若卡在 GRUB，检查 `timeout` 或手动回车。
+4. 安装器要求输入确认词 `INSTALL` 才会写目标盘。
+
+## 注意
+
+- 写入会**彻底清空** U 盘数据，先备份。
+- 不要用 ISO 模式；本镜像不是 ISO9660，DD 模式才能保留 GPT + ESP 引导结构。
+- 当前安装镜像未签名，Secure Boot 必须关闭。
+- 在 Linux 原生/Linux Live 下可用 `bash scripts/installer/make-install-usb.sh --device /dev/sdX`（默认 DD、支持 `--dry-run` 与 `--verify`）；WSL 不能直接写物理 U 盘。
+- 真机 U 盘启动仍待 3A6000 点亮后验证（UEFI 串口日志、`acpidump`、HDF 枚举），本操作卡不构成“真机已支持”声明。

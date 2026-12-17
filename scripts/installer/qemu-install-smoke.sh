@@ -18,7 +18,7 @@ INSTALL_TIMEOUT=${INSTALL_TIMEOUT:-1800}
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-180}
 TARGET_GIB=${TARGET_GIB:-10}
 
-[ -f "$USB" ] || { echo "ERROR: missing $USB (run make-install-usb.sh first)" >&2; exit 1; }
+[ -f "$USB" ] || { echo "ERROR: missing $USB (run build-install-usb-image.sh first)" >&2; exit 1; }
 mkdir -p "$WORK_DIR" "$LOG_DIR"
 set +e
 python3 "$SCRIPT_DIR/qemu_install_smoke.py" \
