@@ -1,20 +1,21 @@
 #!/bin/bash
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
-# 构建枢元 OS 安装器 initramfs（文本/串口首版）。
+# 构建枢元 OS「营室」（安装器环境，initramfs；文本/串口首版）。
+# 系统正常启动用的 ramdisk.img（庐旅/initramfs）保持不动，营室只用于安装 U 盘。
 # 复用现有 7a2000 ramdisk 的 toybox/musl 底座，替换 /init，补入：
 #   - 同源内核模块 sd_mod.ko / usb-storage.ko / uas.ko（6.6.76，源配置不改）
 #   - OH 暂存 system 的 mke2fs / e2fsck 及其 musl 依赖库
 #   - 自编译 freestanding GPT 写入工具 sy-gpt
 #   - 由 policy/partition_config.json 生成的 /etc/sy-layout
-# 用法: bash scripts/installer/build-install-initramfs.sh
+# 用法: bash scripts/installer/build-yingshi-initramfs.sh
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 RELEASE_DIR=${RELEASE_DIR:-$REPO_ROOT/release/7a2000-stage1-boot-20261216-p0fix}
 OUT_DIR=${OUT_DIR:-$REPO_ROOT/release/installer}
-OUT=${OUT:-$OUT_DIR/install-initramfs.img}
+OUT=${OUT:-$OUT_DIR/install-yingshi.img}
 OH_ROOT=${OH_ROOT:-/root/oh}
 KERNEL_OUT=${KERNEL_OUT:-$OH_ROOT/out/kernel/OBJ-7a2000-boot/linux-6.6}
 SYSTEM_DIR=${SYSTEM_DIR:-$OH_ROOT/out/ls3a5000/packages/phone/system}

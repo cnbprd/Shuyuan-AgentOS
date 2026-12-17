@@ -4,8 +4,8 @@
 # 构建可启动安装 U 盘 raw 镜像 shuyuan-install-usb.img：
 #   p1 ESP (512MiB, FAT32 模板来自候选发布 efi.img)
 #       - /vmlinux.efi（同源 6.6.76 内核）
-#       - /install-initramfs.img（安装器最小根文件系统）
-#       - /boot/grub/grub.cfg（安装器专用，引导 install-initramfs.img）
+#       - /install-yingshi.img（营室：安装器最小根环境 initramfs）
+#       - /boot/grub/grub.cfg（安装器专用，引导 install-yingshi.img）
 #   p2 ext4 载荷分区（LABEL=SHUYUAN_PAYLOAD）
 #       - images/*.img + SHA256SUMS + policy/partition.json
 # 只在普通文件上操作，不写任何宿主块设备。
@@ -16,7 +16,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 RELEASE_DIR=${RELEASE_DIR:-$REPO_ROOT/release/7a2000-stage1-boot-20261216-p0fix}
 OUT_DIR=${OUT_DIR:-$REPO_ROOT/release/installer}
-INITRAMFS=${INITRAMFS:-$OUT_DIR/install-initramfs.img}
+INITRAMFS=${INITRAMFS:-$OUT_DIR/install-yingshi.img}
 OUT=${OUT:-$OUT_DIR/shuyuan-install-usb.img}
 PAYLOAD_MIB=${PAYLOAD_MIB:-2300}
 ESP_MIB=${ESP_MIB:-512}
@@ -46,7 +46,7 @@ cat "$WORK/payload/SHA256SUMS"
 echo "[2/5] build installer ESP from efi.img template"
 cp "$RELEASE_DIR/efi.img" "$WORK/esp.img"
 mdel -i "$WORK/esp.img" ::/ramdisk.img >/dev/null 2>&1 || true
-mcopy -o -i "$WORK/esp.img" "$INITRAMFS" ::/install-initramfs.img
+mcopy -o -i "$WORK/esp.img" "$INITRAMFS" ::/install-yingshi.img
 mcopy -o -i "$WORK/esp.img" "$SCRIPT_DIR/grub-installer.cfg" ::/boot/grub/grub.cfg
 mdir -i "$WORK/esp.img" ::/ | sed 's/^/  /'
 

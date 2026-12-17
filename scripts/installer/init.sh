@@ -1,8 +1,8 @@
 #!/bin/sh
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
-# 枢元 OS 安装器 /init（首版：文本/串口界面，无图形栈）
-# 放在 install-initramfs.img 中，由安装器专用 GRUB 引导。
+# 枢元 OS「营室」（安装器环境，文本/串口界面，无图形栈）
+# 放在 install-yingshi.img 中，由安装器专用 GRUB 引导。
 # 流程：校验内核版本 -> 加载同源 USB/SCSI 模块 -> 挂载并校验 U 盘载荷
 #       -> 探测目标盘（只选 NVMe 整盘，不选 U 盘自身）-> 人工确认 INSTALL
 #       -> sy-gpt 建 GPT（p1 EF00 / p2-p6 8300 / p7 8305）
