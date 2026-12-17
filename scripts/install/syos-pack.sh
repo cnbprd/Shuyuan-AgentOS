@@ -80,6 +80,8 @@ for f in sys_prod.img chip_prod.img userdata.img; do
 done
 cp -a "$IMAGES/flash_tool/partition_config.json" "$STAGE/policy/partition.json"
 cp -a "$IMAGES/flash_tool/." "$STAGE/flash_tool/"
+cp -a "$REPO_ROOT/scripts/install/flash_shuyuan.sh" "$STAGE/install.sh"
+chmod +x "$STAGE/install.sh"
 for f in BUILD_INFO.txt grub.cfg kernel.config loongarch64_la664_defconfig qemu-la664-boot.log SHA256SUMS; do
     if [[ -f "$IMAGES/$f" ]]; then
         if [[ "$f" == "SHA256SUMS" ]]; then cp -a "$IMAGES/$f" "$STAGE/docs/SOURCE_SHA256SUMS.txt"; else cp -a "$IMAGES/$f" "$STAGE/docs/$f"; fi
@@ -105,20 +107,24 @@ cat > "$STAGE/README-INSTALL.txt" <<EOF
 --------
 manifest.json            包元数据、镜像哈希、缺件与警告
 SHA256SUMS               包内全部文件的 SHA-256
+install.sh               一键安装入口（默认只读计划，--apply --erase-disk 才写盘）
 images/                  flash.sh 直接可用的镜像目录（含 vmlinux.efi / ramdisk.img）
 policy/partition.json    7 分区表定义（与 flash_tool/partition_config.json 一致）
 flash_tool/              已修补的 flash.sh 与分区配置
 docs/                    构建信息、GRUB 配置、内核配置、QEMU 记录、源包 SHA256SUMS
 
-刷写（必须用于 Ubuntu Live USB / Linux 救援环境，不要在 WSL 里刷）
-----------------------------------------------------------------
-1. 解包并校验：
+一键安装（必须用于 Ubuntu Live USB / Linux 救援环境，不要在 WSL 里刷）
+----------------------------------------------------------------------
+1. 解包：
    mkdir -p shuyuan-install && tar --zstd -xf ${BUILD_ID}.syos -C shuyuan-install
    cd shuyuan-install
-   sha256sum -c SHA256SUMS
-2. 确认目标盘（会清盘，必须是整盘块设备）：
-   lsblk -o NAME,MODEL,SERIAL,SIZE,MOUNTPOINT
-3. 刷写（-r 重新分区并格式化；不要加 -u）：
+2. 先看只读计划（会校验 SHA256SUMS、列盘型/序列号/分区计划，不写盘）：
+   sudo ./install.sh --device /dev/nvme0n1
+3. 真正写盘（会再次显示型号/序列号，要求输入序列号后四位确认）：
+   sudo ./install.sh --device /dev/nvme0n1 --apply --erase-disk
+
+手动刷写（等价，但无写后读回校验）
+----------------------------------
    sudo ./flash_tool/flash.sh -d /dev/nvme0n1 -i ./images -c ./policy/partition.json -r
 
 注意
@@ -191,8 +197,10 @@ manifest = {
     "partition_table": "policy/partition.json",
     "flash_tool": {"script": "flash_tool/flash.sh", "config": "policy/partition.json"},
     "install": {
+        "entry": "install.sh",
+        "dry_run_command": "sudo ./install.sh --device /dev/nvme0n1",
         "note": "Run from Ubuntu Live USB; confirm target disk first; do NOT pass -u for this package.",
-        "command": "sudo ./flash_tool/flash.sh -d /dev/nvme0n1 -i ./images -c ./policy/partition.json -r",
+        "command": "sudo ./install.sh --device /dev/nvme0n1 --apply --erase-disk",
     },
     "requires": {"min_disk_gb": 64, "firmware": "uefi"},
     "signature": {"algo": "ed25519", "key_id": "shuyuan-dev-2026", "status": "unsigned", "file": None},

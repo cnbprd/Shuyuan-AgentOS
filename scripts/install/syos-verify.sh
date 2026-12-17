@@ -51,7 +51,7 @@ trap 'rm -rf "$TMP"' EXIT
 tar --zstd -xf "$PKG" -C "$TMP" || { fail "解包失败"; exit 1; }
 pass "解包完成"
 
-for f in manifest.json SHA256SUMS README-INSTALL.txt policy/partition.json flash_tool/flash.sh images/efi.img images/system.img images/vendor.img images/eng_system.img images/vmlinux.efi images/ramdisk.img; do
+for f in manifest.json SHA256SUMS README-INSTALL.txt install.sh policy/partition.json flash_tool/flash.sh images/efi.img images/system.img images/vendor.img images/eng_system.img images/vmlinux.efi images/ramdisk.img; do
     if [[ -f "$TMP/$f" ]]; then pass "存在 $f"; else fail "缺少 $f"; fi
 done
 
