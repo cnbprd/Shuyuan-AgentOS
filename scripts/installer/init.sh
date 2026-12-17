@@ -58,6 +58,8 @@ while [ "$i" -lt 25 ]; do
     for d in /sys/class/block/sd*; do
         [ -e "$d" ] || continue
         sd=$(basename "$d")
+        # 只尝试分区节点（如 sda1/sda2）；跳过整盘 sda，避免对无分区表/整盘挂载做无效尝试。
+        [ -e "$d/partition" ] || continue
         [ -b "/dev/$sd" ] || continue
         mount_err=$(mount -t ext4 -o ro "/dev/$sd" "$PAYLOAD" 2>&1)
         mount_rc=$?
@@ -91,8 +93,10 @@ done < "$PAYLOAD/SHA256SUMS"
 
 # 目标盘探测：只接受 NVMe 整盘（nvmeXnY，排除 nvmeXnYpZ 分区），
 # 不接受 sd*（那是安装 U 盘自身），也不写死 /dev/nvme0n1。
+# 单盘自动选中；多盘列出候选并要求按编号选择，避免猜盘误写。
 log "probing target NVMe disks (excluding installation media)"
 COUNT=0
+CANDS=""
 for d in /sys/class/block/nvme*n*; do
     [ -e "$d" ] || continue
     dev=$(basename "$d")
@@ -102,14 +106,35 @@ for d in /sys/class/block/nvme*n*; do
     esac
     [ -b "/dev/$dev" ] || continue
     sz=$(cat "$d/size" 2>/dev/null)
-    log "candidate target: /dev/$dev sectors=$sz"
-    if [ "$COUNT" = "0" ]; then
-        TARGET="$dev"
-    fi
+    [ -n "$sz" ] || sz=0
+    mib=$((sz / 2048))
+    log "candidate target: /dev/$dev sectors=$sz (${mib}MiB)"
+    if [ -z "$CANDS" ]; then CANDS="$dev"; else CANDS="$CANDS $dev"; fi
     COUNT=$((COUNT + 1))
 done
 [ "$COUNT" -gt 0 ] || fail "no target NVMe whole disk found"
-[ "$COUNT" = "1" ] || fail "multiple NVMe disks found; refusing to guess target"
+if [ "$COUNT" = "1" ]; then
+    TARGET="$CANDS"
+else
+    log "multiple NVMe disks found; refusing to guess target"
+    i=0
+    for dev in $CANDS; do
+        i=$((i + 1))
+        log "  [$i] /dev/$dev"
+    done
+    printf "Select target NVMe disk [1-%d]: " "$COUNT"
+    read sel
+    case "$sel" in
+        ''|*[!0-9]*) fail "invalid target disk selection: $sel" ;;
+    esac
+    [ "$sel" -ge 1 ] && [ "$sel" -le "$COUNT" ] || fail "target disk selection out of range: $sel"
+    i=0
+    for dev in $CANDS; do
+        i=$((i + 1))
+        [ "$i" = "$sel" ] && TARGET="$dev"
+    done
+    [ -n "$TARGET" ] || fail "target disk selection failed"
+fi
 log "selected target: /dev/$TARGET"
 
 # 可选无人值守参数（仅 QEMU 冒烟/批量测试使用；最终 U 盘 grub.cfg 默认不带）。
@@ -126,14 +151,19 @@ fi
 log "partitioning /dev/$TARGET from /etc/sy-layout"
 sy-gpt "/dev/$TARGET" /etc/sy-layout || fail "sy-gpt failed"
 
-# 等内核/设备节点出现（sy-gpt 已发 BLKRRPART）。
+# 等内核/设备节点出现（sy-gpt 已发 BLKRRPART）；等待全部 7 个分区节点，避免只等部分节点导致写盘竞争。
 i=0
+MISSING=""
 while [ "$i" -lt 20 ]; do
-    [ -b "/dev/${TARGET}p2" ] && [ -b "/dev/${TARGET}p3" ] && [ -b "/dev/${TARGET}p7" ] && break
+    MISSING=""
+    for pn in 1 2 3 4 5 6 7; do
+        [ -b "/dev/${TARGET}p${pn}" ] || MISSING="$MISSING p${pn}"
+    done
+    [ -z "$MISSING" ] && break
     sleep 1
     i=$((i + 1))
 done
-[ -b "/dev/${TARGET}p2" ] || fail "partition nodes did not appear after sy-gpt"
+[ -z "$MISSING" ] || fail "partition nodes did not appear after sy-gpt:$MISSING"
 
 write_part() {
     W_PN=$1
@@ -156,7 +186,7 @@ write_part() {
     log "p$W_PN: readback sha256 ok $W_SRC"
 }
 
-# 分区与镜像对应关系来自 policy/partition.json（构建 make-install-usb.sh 时写入）。
+# 分区与镜像对应关系来自 policy/partition.json（构建 build-install-usb-image.sh 时写入）。
 # p1=efi.img p2=system.img p3=vendor.img p4=sys_prod(img 缺) p5=chip_prod(img 缺) p6=eng_system.img p7=userdata(img 缺)
 write_part 1 efi.img
 write_part 2 system.img

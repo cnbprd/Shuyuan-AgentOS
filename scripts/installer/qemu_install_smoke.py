@@ -13,12 +13,66 @@ import argparse
 import os
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import time
+import uuid
+import zlib
 
 QEMU = os.environ.get("QEMU_BIN") or shutil.which("qemu-system-loongarch64") or "/usr/local/bin/qemu-system-loongarch64"
 EFI_FW = os.environ.get("EFI_FW", "/usr/share/edk2/loongarch64/QEMU_EFI.fd")
+GPT_TYPE_ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+GPT_TYPE_LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+GPT_TYPE_8305 = "B921B045-1DF0-41C3-AF44-4C6F280D3FAE"
+
+
+def inspect_target_image(target):
+    """Host-side verification of the installed target disk (GPT + p7 ext4 + target GRUB)."""
+    checks = {}
+    with open(target, "rb") as f:
+        f.seek(512)
+        hdr = f.read(512)
+        hdr_ok = len(hdr) == 512 and hdr[:8] == b"EFI PART"
+        checks["target_gpt_primary"] = hdr_ok
+        if not hdr_ok:
+            return checks
+        saved = struct.unpack_from("<I", hdr, 16)[0]
+        hcopy = bytearray(hdr[:92])
+        hcopy[16:20] = b"\x00" * 4
+        checks["target_gpt_header_crc"] = (zlib.crc32(bytes(hcopy)) & 0xFFFFFFFF) == saved
+        backup_lba = struct.unpack_from("<Q", hdr, 32)[0]
+        entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
+        num = struct.unpack_from("<I", hdr, 80)[0]
+        esz = struct.unpack_from("<I", hdr, 84)[0]
+        entries_crc = struct.unpack_from("<I", hdr, 88)[0]
+        f.seek(entries_lba * 512)
+        entries = f.read(num * esz)
+        checks["target_gpt_entries_crc"] = (zlib.crc32(entries) & 0xFFFFFFFF) == entries_crc
+        f.seek(backup_lba * 512)
+        checks["target_gpt_backup"] = f.read(8) == b"EFI PART"
+        parts = []
+        if esz >= 128:
+            for i in range(num):
+                e = entries[i * esz:(i + 1) * esz]
+                if len(e) < 128 or e[:16] == b"\x00" * 16:
+                    continue
+                first, last = struct.unpack_from("<QQ", e, 32)
+                name = e[56:128].decode("utf-16le", "replace").split("\x00", 1)[0]
+                parts.append((str(uuid.UUID(bytes_le=bytes(e[:16]))).upper(), first, last, name))
+        expected = [GPT_TYPE_ESP] + [GPT_TYPE_LINUX] * 5 + [GPT_TYPE_8305]
+        checks["target_gpt_7_partitions"] = len(parts) == 7
+        checks["target_gpt_type_codes"] = len(parts) >= 7 and [p[0] for p in parts[:7]] == expected
+        checks["target_p7_name"] = len(parts) >= 7 and parts[6][3] == "p7"
+        if len(parts) >= 7:
+            p7_first, p7_last = parts[6][1], parts[6][2]
+            f.seek(p7_first * 512 + 1080)
+            checks["target_p7_ext4_magic"] = f.read(2) == b"\x53\xef"
+            p1_first, p1_last = parts[0][1], parts[0][2]
+            f.seek(p1_first * 512)
+            p1 = f.read(min((p1_last - p1_first + 1) * 512, 128 * 1024 * 1024))
+            checks["target_p1_grub_nvme_cfg"] = (b"nvme0n1p2" in p1 and b"vmlinux.efi" in p1)
+    return checks
 
 
 def run_qemu(args, log_path, timeout, send_rules, stop_tokens=()):
@@ -135,6 +189,12 @@ def main():
     if not ok:
         tail = "\n".join(text.splitlines()[-60:])
         print("---- installer serial tail ----\n" + tail)
+        return 1
+    print("== post-install host checks on target image ==", flush=True)
+    post_checks = inspect_target_image(target)
+    for k, v in post_checks.items():
+        print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(post_checks.values()):
         return 1
 
     print("== stage 2: target-only NVMe boot ==", flush=True)
