@@ -16,6 +16,8 @@ build/
 
 # ---- 临时与日志 ----
 *.log
+# 安装失败报告包里的 install.log 是核心证据，必须入库（覆盖上面的 *.log）
+!install-logs/*/install.log
 *.tmp
 *.temp
 *.bak

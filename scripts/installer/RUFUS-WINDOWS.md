@@ -29,7 +29,7 @@
 2. 开机按启动菜单键（常见 F8/F12，按主板实际为准），选择带 **`UEFI:` 前缀**的 U 盘。
 3. 应看到安装器 GRUB 菜单并进入营室安装器；若卡在 GRUB，检查 `timeout` 或手动回车。
 4. 安装器要求输入确认词 `INSTALL` 才会写目标盘。
-5. **若安装报错**：安装器打印 `SY_INSTALL_FAIL reason=...` 与 `SY_LOG_SAVED dir=...`，报告包在 U 盘 ESP 的 `/SY-LOGS/<report-id>/`。装回 Windows 后必须以管理员 PowerShell 运行 `scripts\installer\windows\collect-install-log.ps1`（加 `-Upload` 直接提交推送），日志库规则见 `install-logs/README.md`。**日落条款**：该要求只在第一版正式版发布前有效，正式版发布后取消仓库入库，改为新位置上传（待定）。
+5. **若安装报错**：安装器打印 `SY_INSTALL_FAIL reason=...` 与 `SY_LOG_SAVED dir=...`，报告包在 U 盘 ESP 的 `/SY-LOGS/<report-id>/`。装回 Windows 后必须以管理员 PowerShell 运行 `scripts\installer\windows\collect-install-log.ps1`（加 `-Upload` 直接提交推送），日志库规则见 `install-logs/README.md`。**日落条款**：该要求只在第一版正式版发布前有效，正式版发布后取消仓库入库，由 `upload-install-log.sh` 自动改走 http 归集端（`scripts/installer/log-destination.conf` 的 `ENDPOINT=`，参考接收器 `scripts/installer/log-receiver.py`）。
 
 ## 注意
 

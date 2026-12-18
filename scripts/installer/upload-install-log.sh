@@ -1,13 +1,22 @@
 #!/bin/bash
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
-# 把一份安装失败报告包（install-logs/<report-id>/）提交并推送到仓库。
-# 这是“安装报错必须上传日志”流程的最后一步；只允许提交 install-logs/ 下的目录。
-# 日落条款：本流程只适用于第一版正式版发布前。仓库出现正式版 tag（v[0-9]* 且不带
-#   -rc/-dev 等后缀）后默认拒绝提交（exit 3），改为上传到新的日志归集位置（待定）；
-#   过渡期确需提交设 SY_LOG_ALLOW_AFTER_RELEASE=1。
-# 用法: bash scripts/installer/upload-install-log.sh install-logs/<report-id>
-#   环境变量 SY_LOG_NO_PUSH=1 只提交不推送（自测用）。
+# 上传一份安装失败报告包（目录内含 meta.txt / install.log / dmesg.txt / probe.txt）。
+#
+# 两个后端：
+#   repo  第一版正式版发布前：提交并推送到仓库 install-logs/<report-id>/
+#   http  第一版正式版发布后：把报告目录打成 tar.gz，POST 到日志归集服务（ENDPOINT）
+#
+# 配置优先级（高 → 低）：环境变量 → scripts/installer/log-destination.conf → 自动。
+#   环境变量：SY_LOG_BACKEND=repo|http  SY_LOG_ENDPOINT=<url>  SY_LOG_TOKEN=<bearer>
+#   自动规则：仓库出现正式版 tag（v[0-9]* 且不带 -rc/-dev 等预发布后缀）→ http，否则 → repo。
+#   过渡期确需在正式版后继续用 repo 后端：SY_LOG_ALLOW_AFTER_RELEASE=1。
+#   repo 后端自测：SY_LOG_NO_PUSH=1 只提交不推送。
+#
+# 用法: bash scripts/installer/upload-install-log.sh <report-dir>
+#   repo 后端要求 <report-dir> 位于 <repo>/install-logs/ 下；
+#   http 后端接受任意路径下含四件套的报告目录。
+# 退出码: 0 成功；1 报告包无效（缺文件/超限）；2 参数或配置错误；3 正式版后 repo 入库已日落；4 上传失败。
 set -euo pipefail
 
 REPORT_ARG=${1:-}
@@ -19,32 +28,62 @@ fi
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO_ROOT"
 
-# 日落条款：第一版正式版发布后，install-logs/ 入库要求取消。
-if [ "${SY_LOG_ALLOW_AFTER_RELEASE:-0}" != "1" ]; then
-    RELEASE_TAG=$(git tag -l 'v[0-9]*' | grep -Ev -- '-' | sort -V | tail -n 1 || true)
+# ---- 读取可选配置 scripts/installer/log-destination.conf ----
+CONF_BACKEND=""
+CONF_ENDPOINT=""
+CONF_TOKEN=""
+CONF="$REPO_ROOT/scripts/installer/log-destination.conf"
+if [ -f "$CONF" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case "$line" in ''|'#'*) continue ;; esac
+        case "$line" in *=*) ;; *) continue ;; esac
+        key=${line%%=*}
+        val=${line#*=}
+        # 去首尾空白
+        key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        val=$(printf '%s' "$val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        case "$key" in
+            BACKEND)  CONF_BACKEND=$val ;;
+            ENDPOINT) CONF_ENDPOINT=$val ;;
+            TOKEN)    CONF_TOKEN=$val ;;
+        esac
+    done < "$CONF"
+fi
+
+BACKEND=${SY_LOG_BACKEND:-$CONF_BACKEND}
+ENDPOINT=${SY_LOG_ENDPOINT:-$CONF_ENDPOINT}
+TOKEN=${SY_LOG_TOKEN:-$CONF_TOKEN}
+
+# ---- 正式版 tag 检测（日落条款判定）----
+RELEASE_TAG=$(git tag -l 'v[0-9]*' | grep -Ev -- '-' | sort -V | tail -n 1 || true)
+
+if [ -z "$BACKEND" ]; then
     if [ -n "$RELEASE_TAG" ]; then
-        echo "ERROR: formal release tag '$RELEASE_TAG' exists; uploading to install-logs/ is retired after the first formal release. Use the new log destination (override for transition only: SY_LOG_ALLOW_AFTER_RELEASE=1)." >&2
-        exit 3
+        BACKEND=http
+    else
+        BACKEND=repo
     fi
 fi
-echo "NOTE: install-logs/ 是第一版正式版发布前的临时日志库；正式版发布后此入库要求取消，改为新位置上传。"
 
+# ---- 定位并校验报告包 ----
 case "$REPORT_ARG" in
     /*) ABS="$REPORT_ARG" ;;
-    *) ABS="$REPO_ROOT/$REPORT_ARG" ;;
+    *)
+        if [ -d "$REPORT_ARG" ]; then
+            ABS=$(cd "$REPORT_ARG" && pwd)
+        else
+            ABS="$REPO_ROOT/$REPORT_ARG"
+        fi
+        ;;
 esac
 [ -d "$ABS" ] || { echo "ERROR: report dir not found: $REPORT_ARG" >&2; exit 2; }
 ABS=$(cd "$ABS" && pwd)
-case "$ABS" in
-    "$REPO_ROOT/install-logs/"*) ;;
-    *) echo "ERROR: report must be inside $REPO_ROOT/install-logs" >&2; exit 2 ;;
-esac
-REL=${ABS#"$REPO_ROOT"/}
 NAME=$(basename "$ABS")
-[ "$NAME" != "install-logs" ] || { echo "ERROR: refusing to commit install-logs/ root" >&2; exit 2; }
+REL=${ABS#"$REPO_ROOT"/}
 
 for f in meta.txt install.log dmesg.txt probe.txt; do
-    [ -s "$ABS/$f" ] || { echo "ERROR: missing or empty $f in $REL" >&2; exit 1; }
+    [ -s "$ABS/$f" ] || { echo "ERROR: missing or empty $f in $NAME" >&2; exit 1; }
 done
 
 SIZE_KB=$(du -sk "$ABS" | cut -f1)
@@ -56,19 +95,119 @@ fi
 RESULT=$(sed -n 's/^result=//p' "$ABS/meta.txt" | head -1)
 REASON=$(sed -n 's/^reason=//p' "$ABS/meta.txt" | head -1 | cut -c1-120)
 
-git add -- "$REL"
-if git diff --cached --quiet -- "$REL"; then
-    echo "NOTE: $REL already committed; nothing to do"
-else
-    git commit -m "install-logs: add $NAME (result=${RESULT:-unknown})" \
-               -m "reason: ${REASON:-n/a}"
-fi
+case "$BACKEND" in
+    repo)
+        if [ -n "$RELEASE_TAG" ] && [ "${SY_LOG_ALLOW_AFTER_RELEASE:-0}" != "1" ]; then
+            echo "ERROR: formal release tag '$RELEASE_TAG' exists; uploading to install-logs/ is retired after the first formal release. Configure the new log destination (ENDPOINT in scripts/installer/log-destination.conf or SY_LOG_ENDPOINT; override for transition only: SY_LOG_ALLOW_AFTER_RELEASE=1)." >&2
+            exit 3
+        fi
+        case "$ABS" in
+            "$REPO_ROOT/install-logs/"*) ;;
+            *) echo "ERROR: report must be inside $REPO_ROOT/install-logs" >&2; exit 2 ;;
+        esac
+        [ "$NAME" != "install-logs" ] || { echo "ERROR: refusing to commit install-logs/ root" >&2; exit 2; }
 
-if [ "${SY_LOG_NO_PUSH:-0}" = "1" ]; then
-    echo "SY_LOG_COMMIT=$(git rev-parse --short HEAD) (push skipped: SY_LOG_NO_PUSH=1)"
-    exit 0
-fi
+        if [ -z "$RELEASE_TAG" ]; then
+            echo "NOTE: install-logs/ 是第一版正式版发布前的临时日志库；正式版发布后自动切换为 http 归集端。"
+        else
+            echo "WARN: 正式版 tag '$RELEASE_TAG' 已存在，SY_LOG_ALLOW_AFTER_RELEASE=1 过渡放行 repo 后端。"
+        fi
 
-BRANCH=$(git rev-parse --abbrev-ref HEAD)
-git push origin "$BRANCH"
-echo "SY_LOG_UPLOADED dir=$REL commit=$(git rev-parse --short HEAD) branch=$BRANCH"
+        git add -- "$REL"
+        # 防呆：四个必需文件必须真的进了暂存区（例如 *.log 规则曾把 install.log 吞掉）
+        for f in meta.txt install.log dmesg.txt probe.txt; do
+            if ! git ls-files --error-unmatch "$REL/$f" >/dev/null 2>&1; then
+                echo "ERROR: $REL/$f was not staged by git add (ignored by .gitignore?)" >&2
+                exit 1
+            fi
+        done
+        if git diff --cached --quiet -- "$REL"; then
+            echo "NOTE: $REL already committed; nothing to do"
+        else
+            git commit -m "install-logs: add $NAME (result=${RESULT:-unknown})" \
+                       -m "reason: ${REASON:-n/a}"
+        fi
+
+        if [ "${SY_LOG_NO_PUSH:-0}" = "1" ]; then
+            echo "SY_LOG_COMMIT=$(git rev-parse --short HEAD) (push skipped: SY_LOG_NO_PUSH=1)"
+            exit 0
+        fi
+
+        BRANCH=$(git rev-parse --abbrev-ref HEAD)
+        git push origin "$BRANCH"
+        echo "SY_LOG_UPLOADED backend=repo dir=$REL commit=$(git rev-parse --short HEAD) branch=$BRANCH"
+        ;;
+
+    http)
+        if [ -z "$ENDPOINT" ]; then
+            if [ -n "$RELEASE_TAG" ]; then
+                echo "ERROR: formal release tag '$RELEASE_TAG' exists; repo upload is retired after the first formal release. Configure the new log destination: ENDPOINT= in scripts/installer/log-destination.conf (or SY_LOG_ENDPOINT=http://host:port/v1/install-logs)." >&2
+                exit 3
+            fi
+            echo "ERROR: backend=http requires ENDPOINT (scripts/installer/log-destination.conf or SY_LOG_ENDPOINT)" >&2
+            exit 2
+        fi
+        command -v curl >/dev/null 2>&1 || { echo "ERROR: curl not found (required for http backend)" >&2; exit 2; }
+        command -v tar >/dev/null 2>&1 || { echo "ERROR: tar not found (required for http backend)" >&2; exit 2; }
+
+        TMP=$(mktemp -d "${TMPDIR:-/tmp}/sy-log-upload.XXXXXX")
+        trap 'rm -rf "$TMP"' EXIT
+        BUNDLE="$TMP/$NAME.tar.gz"
+        tar -czf "$BUNDLE" -C "$(dirname "$ABS")" "$NAME"
+        BUNDLE_SHA=$(sha256sum "$BUNDLE" | cut -d' ' -f1)
+        BUNDLE_BYTES=$(wc -c < "$BUNDLE" | tr -d '[:space:]')
+        RESP="$TMP/response.txt"
+        ERR="$TMP/curl.err"
+
+        CURL_ARGS=(-sS --connect-timeout 10 --max-time 180
+            -o "$RESP" -w '%{http_code}'
+            -X POST "$ENDPOINT"
+            -H "Content-Type: application/gzip"
+            -H "X-Sy-Report-Id: $NAME"
+            -H "X-Sy-Sha256: $BUNDLE_SHA"
+            -H "Idempotency-Key: $BUNDLE_SHA"
+            --data-binary "@$BUNDLE")
+        if [ -n "$TOKEN" ]; then
+            CURL_ARGS+=(-H "Authorization: Bearer $TOKEN")
+        fi
+
+        ATTEMPT=1
+        MAX_ATTEMPTS=3
+        HTTP_CODE="000"
+        while :; do
+            CURL_RC=0
+            HTTP_CODE=$(curl "${CURL_ARGS[@]}" 2>"$ERR") || CURL_RC=$?
+            if [ "$CURL_RC" -eq 0 ]; then
+                case "$HTTP_CODE" in
+                    2*) break ;;
+                    429|5*) : ;;
+                    *)
+                        echo "ERROR: log receiver rejected upload: HTTP $HTTP_CODE" >&2
+                        [ -s "$RESP" ] && head -c 2000 "$RESP" >&2 && echo >&2
+                        exit 4
+                        ;;
+                esac
+            fi
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+                echo "ERROR: http upload failed after $MAX_ATTEMPTS attempts (curl rc=$CURL_RC http=$HTTP_CODE)" >&2
+                [ -s "$ERR" ] && head -c 1000 "$ERR" >&2 && echo >&2
+                [ -s "$RESP" ] && head -c 2000 "$RESP" >&2 && echo >&2
+                exit 4
+            fi
+            SLEEP=$((ATTEMPT * 2))
+            echo "WARN: upload attempt $ATTEMPT failed (curl rc=$CURL_RC http=$HTTP_CODE), retry in ${SLEEP}s" >&2
+            sleep "$SLEEP"
+            ATTEMPT=$((ATTEMPT + 1))
+        done
+
+        echo "SY_LOG_UPLOADED backend=http report=$NAME endpoint=$ENDPOINT http=$HTTP_CODE bytes=$BUNDLE_BYTES sha256=$BUNDLE_SHA"
+        if [ -s "$RESP" ]; then
+            echo "SY_LOG_RESPONSE $(head -c 500 "$RESP" | tr '\n' ' ')"
+        fi
+        ;;
+
+    *)
+        echo "ERROR: unknown backend '$BACKEND' (expected repo or http)" >&2
+        exit 2
+        ;;
+esac

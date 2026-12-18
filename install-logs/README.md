@@ -5,9 +5,26 @@
 ## 适用期限（日落条款，2026-12-18 定）
 
 - 本目录是**第一版正式版发布前**（pre-1.0 预发布阶段）的临时日志库，上面这条“必须收集到 `install-logs/` 并提交推送”的硬性要求**只在此期间有效**。
-- **第一版正式版（v1.0.0）发布后，本要求取消**：不再向仓库 `install-logs/` 提交报错日志，改为上传到新的日志归集位置（待定，正式版发布前另行设计并同步改收集/上传脚本）。届时本目录归档只读保留，不再接收新报告。
-- 判定：仓库出现正式版 tag（匹配 `v[0-9]*` 且不带 `-rc`/`-dev` 等预发布后缀）即视为已发布。`scripts/installer/upload-install-log.sh` 检测到正式版 tag 后默认拒绝提交；过渡期确需提交须显式设 `SY_LOG_ALLOW_AFTER_RELEASE=1`。
-- 待办（正式版前完成）：确定新的日志归集位置（候选：对象存储 / 独立日志仓库 / issue 附件），并改造 `collect-install-log.*` 与 `upload-install-log.sh`。
+- **第一版正式版（v1.0.0）发布后，本要求取消**：`upload-install-log.sh` 自动切换到 `http` 归集端，把报告目录打成 tar.gz POST 到 `ENDPOINT`（见下两节），不再提交到仓库 `install-logs/`。届时本目录归档只读保留，不再接收新报告。
+- 判定：仓库出现正式版 tag（匹配 `v[0-9]*` 且不带 `-rc`/`-dev` 等预发布后缀）即视为已发布。此后默认后端为 `http`，`repo` 后端默认拒绝（exit 3，`SY_LOG_ALLOW_AFTER_RELEASE=1` 仅供过渡）；正式版 tag 之前默认 `repo`。
+- 后端选择优先级（高 → 低）：环境变量 `SY_LOG_BACKEND` / `SY_LOG_ENDPOINT` / `SY_LOG_TOKEN` → `scripts/installer/log-destination.conf` 的 `BACKEND=` / `ENDPOINT=` / `TOKEN=` → 自动（正式 tag 前 repo，之后 http）。
+- 剩余待办（运维）：部署一个接收端，把地址填进 `scripts/installer/log-destination.conf` 的 `ENDPOINT=` 并提交；token 走环境变量 `SY_LOG_TOKEN`，不要写进仓库文件。代码侧已就绪，见下节。
+
+## 正式版后的归集端（http 后端，代码已就绪）
+
+- 参考接收器：`scripts/installer/log-receiver.py`（Python 3 标准库，无第三方依赖），落盘目录与 `install-logs/` 同构：
+
+  ```bash
+  python3 scripts/installer/log-receiver.py --dir /var/lib/sy-install-logs --host 0.0.0.0 --port 8080 --token <TOKEN>
+  # 或 SY_LOG_TOKEN=<TOKEN> python3 scripts/installer/log-receiver.py --dir ...
+  # 健康检查: GET /healthz
+  ```
+
+- 上传协议：`POST <ENDPOINT>`（默认路径 `/v1/install-logs`），`Content-Type: application/gzip`，body 为 `<report-id>/` 目录的 tar.gz（四件套 + `collected.json` 原样打包）。
+  - 请求头：`X-Sy-Report-Id: <report-id>`、`X-Sy-Sha256: <tar.gz 的 SHA-256>`、`Idempotency-Key: <SHA-256>`；配置了 token 时带 `Authorization: Bearer <TOKEN>`。
+  - 响应：`201` 新接收、`200` 已存在（幂等，同 report-id 不重复落盘）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。
+- 换用其它归集端（对象存储、自建服务等）只要实现同一 POST 契约即可，不必改收集脚本。
+- 迁移：正式版发布前只需部署接收端并把 `ENDPOINT=` 填进配置；正式版 tag 一打，上传自动走 http。
 
 ## 报告包从哪来
 
@@ -63,3 +80,5 @@ bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 - 安装器写包逻辑：`scripts/installer/init.sh`（`save_report` / `write_report`）。
 - U 盘 ESP 标记文件：`SY-INSTALL-TAG`（由 `build-install-usb-image.sh` 写入）。
 - QEMU 回归：`CANCEL_CHECK=1` / `SMALL_DISK_CHECK=1` 会校验报告包能从 U 盘副本中取出。
+- 上传分发：`scripts/installer/upload-install-log.sh`（repo/http 双后端）；配置 `scripts/installer/log-destination.conf`；参考接收器 `scripts/installer/log-receiver.py`。
+- `.gitignore` 全局 `*.log` 会吞掉 `install.log`，已用 `!install-logs/*/install.log` 反排除；上传脚本提交前会断言四个必需文件确实进入暂存区。

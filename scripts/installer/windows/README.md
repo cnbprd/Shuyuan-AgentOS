@@ -26,7 +26,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 脚本做的事：只枚举 USB 磁盘 → 给无盘符的 FAT32 分区临时分配盘符 → 找 `SY-LOGS`（参考 `SY-INSTALL-TAG`）→ 复制到仓库 `install-logs/` → 补 `collected.json`（主机、U 盘型号/序列号、备注）→ 移除临时盘符。规则见 `install-logs/README.md`。
 
-**日落条款**：本要求只在第一版正式版发布前有效；正式版（正式 tag）发布后取消向仓库 `install-logs/` 提交，改为上传到新的日志归集位置（待定）。届时 `upload-install-log.sh` 会拒绝提交（exit 3）。
+**日落条款**：本要求只在第一版正式版发布前有效；正式版（正式 tag）发布后 `upload-install-log.sh` 自动改走 http 归集端（把报告包 POST 到 `scripts/installer/log-destination.conf` 的 `ENDPOINT=`，参考接收器 `scripts/installer/log-receiver.py`），不再提交仓库；未配置 `ENDPOINT` 时在正式版 tag 后会拒绝（exit 3）。`-Upload` 调用的仍是同一个脚本，参数不变。
 
 ## SmartScreen 蓝色弹窗（未签名 exe）
 

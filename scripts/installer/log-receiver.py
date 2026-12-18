@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+"""枢元 OS 安装失败日志——参考接收器（新日志归集位置的最小实现）。
+
+用途：第一版正式版发布后，`scripts/installer/upload-install-log.sh` 的 http 后端
+会把报告目录打成 tar.gz POST 过来；本脚本把它落盘到 `--dir/<report-id>/`，
+目录结构与仓库 `install-logs/` 同构（四件套 + collected.json 原样保留）。
+
+用法：
+    python3 scripts/installer/log-receiver.py --dir /var/lib/sy-install-logs \
+        --host 0.0.0.0 --port 8080 --token <TOKEN>
+    （token 也可由环境变量 SY_LOG_TOKEN 提供；不设则不做鉴权，仅建议本机/内网使用）
+
+接口：
+    GET  /healthz            -> 200 {"ok": true, ...}
+    POST /v1/install-logs
+         Content-Type: application/gzip，body 为 <report-id>/ 目录的 tar.gz
+         请求头：X-Sy-Report-Id: <report-id>
+                 X-Sy-Sha256: <tar.gz 的 sha256>（可选，给了就校验）
+                 Idempotency-Key: <同 sha256>（可选）
+                 Authorization: Bearer <TOKEN>（服务端设了 token 时必需）
+         响应：201 新接收；200 已存在（幂等，不覆盖）；400 载荷非法；401 鉴权失败；
+               413 过大；500 落盘失败。
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+MAX_BODY = 32 * 1024 * 1024       # tar.gz 上限 32 MiB（源目录上限 20 MiB）
+MAX_UNPACKED = 64 * 1024 * 1024   # 解包后上限，防压缩炸弹
+MAX_MEMBERS = 200
+REQUIRED = ("meta.txt", "install.log", "dmesg.txt", "probe.txt")
+REPORT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+CFG = {"storage": "./received-logs", "token": ""}
+
+
+class ApiError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def parse_meta(text):
+    out = {}
+    for line in text.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def store_bundle(body, report_id, sha_header):
+    """校验并落盘；返回 (http_code, payload_dict)。"""
+    actual_sha = hashlib.sha256(body).hexdigest()
+    if sha_header and sha_header.lower() != actual_sha:
+        raise ApiError(400, "sha256 mismatch: header=%s actual=%s" % (sha_header, actual_sha))
+
+    storage = CFG["storage"]
+    os.makedirs(storage, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".incoming-", dir=storage)
+    try:
+        total = 0
+        count = 0
+        try:
+            tf = tarfile.open(fileobj=io.BytesIO(body), mode="r:gz")
+        except (tarfile.TarError, OSError) as exc:
+            raise ApiError(400, "not a valid tar.gz: %s" % exc)
+        with tf:
+            for m in tf.getmembers():
+                count += 1
+                if count > MAX_MEMBERS:
+                    raise ApiError(400, "too many members (> %d)" % MAX_MEMBERS)
+                name = m.name
+                while name.startswith("./"):
+                    name = name[2:]
+                if "\\" in name or name.startswith("/"):
+                    raise ApiError(400, "unsafe member path: %r" % m.name)
+                parts = [p for p in name.split("/") if p not in ("", ".")]
+                if not parts or any(p == ".." for p in parts):
+                    raise ApiError(400, "unsafe member path: %r" % m.name)
+                if parts[0] != report_id:
+                    raise ApiError(400, "member %r outside report dir %r" % (m.name, report_id))
+                dest = os.path.join(staging, *parts)
+                if m.isdir():
+                    os.makedirs(dest, exist_ok=True)
+                    continue
+                if not m.isfile():
+                    raise ApiError(400, "only regular files and directories allowed: %r" % m.name)
+                total += m.size
+                if total > MAX_UNPACKED:
+                    raise ApiError(413, "unpacked size exceeds %d bytes" % MAX_UNPACKED)
+                fh = tf.extractfile(m)
+                if fh is None:
+                    raise ApiError(400, "cannot read member %r" % m.name)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "wb") as out:
+                    shutil.copyfileobj(fh, out)
+
+        report_dir = os.path.join(staging, report_id)
+        for f in REQUIRED:
+            p = os.path.join(report_dir, f)
+            if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                raise ApiError(400, "missing or empty required file: %s" % f)
+        with open(os.path.join(report_dir, "meta.txt"), "r", encoding="utf-8", errors="replace") as f:
+            meta = parse_meta(f.read())
+
+        final = os.path.join(storage, report_id)
+        if os.path.exists(final):
+            return 200, {
+                "ok": True,
+                "status": "already-exists",
+                "report_id": report_id,
+                "bytes": len(body),
+                "sha256": actual_sha,
+            }
+        os.replace(report_dir, final)
+        return 201, {
+            "ok": True,
+            "status": "created",
+            "report_id": report_id,
+            "result": meta.get("result", ""),
+            "reason": meta.get("reason", "")[:200],
+            "bytes": len(body),
+            "sha256": actual_sha,
+        }
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "sy-log-receiver/1"
+
+    def log_message(self, fmt, *args):  # 统一走一行式日志
+        sys.stdout.write("[log-receiver] %s - %s\n" % (self.address_string(), fmt % args))
+        sys.stdout.flush()
+
+    def _send_json(self, code, obj):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _authorized(self):
+        token = CFG["token"]
+        if not token:
+            return True
+        got = self.headers.get("Authorization", "")
+        return got == "Bearer " + token
+
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path in ("/healthz", "/health"):
+            self._send_json(200, {"ok": True, "service": "sy-log-receiver"})
+        else:
+            self._send_json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path != "/v1/install-logs":
+            self._send_json(404, {"ok": False, "error": "not found"})
+            return
+        if not self._authorized():
+            self._send_json(401, {"ok": False, "error": "unauthorized"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._send_json(411, {"ok": False, "error": "Content-Length required"})
+            return
+        if length <= 0:
+            self._send_json(400, {"ok": False, "error": "empty body"})
+            return
+        if length > MAX_BODY:
+            self._send_json(413, {"ok": False, "error": "body exceeds %d bytes" % MAX_BODY})
+            return
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self._send_json(400, {"ok": False, "error": "short body"})
+            return
+        report_id = (self.headers.get("X-Sy-Report-Id") or "").strip()
+        if not REPORT_ID_RE.match(report_id) or report_id in (".", ".."):
+            self._send_json(400, {"ok": False, "error": "invalid or missing X-Sy-Report-Id"})
+            return
+        try:
+            code, payload = store_bundle(body, report_id, (self.headers.get("X-Sy-Sha256") or "").strip())
+        except ApiError as exc:
+            self._send_json(exc.code, {"ok": False, "error": exc.message, "report_id": report_id})
+            return
+        except Exception as exc:  # 落盘异常一律 500，不泄露堆栈
+            self._send_json(500, {"ok": False, "error": "storage error: %s" % exc.__class__.__name__})
+            return
+        self._send_json(code, payload)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="枢元 OS 安装失败日志参考接收器")
+    ap.add_argument("--dir", default="./received-logs", help="落盘根目录（默认 ./received-logs）")
+    ap.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    ap.add_argument("--port", type=int, default=8080, help="监听端口（默认 8080）")
+    ap.add_argument("--token", default=os.environ.get("SY_LOG_TOKEN", ""),
+                    help="Bearer token；空=不鉴权；默认取环境变量 SY_LOG_TOKEN")
+    args = ap.parse_args(argv)
+
+    CFG["storage"] = os.path.abspath(args.dir)
+    CFG["token"] = args.token or ""
+    os.makedirs(CFG["storage"], exist_ok=True)
+    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    print("[log-receiver] listening on http://%s:%d dir=%s auth=%s" % (
+        args.host, args.port, CFG["storage"], "on" if CFG["token"] else "off"), flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
