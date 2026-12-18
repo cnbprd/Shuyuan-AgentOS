@@ -7,6 +7,8 @@ Stage 1: boot the installer USB (xHCI usb-storage) with a blank NVMe target disk
          answer the interactive INSTALL prompt over the serial console.
          With --multi-disk, attach two NVMe disks and choose candidate [2] to verify
          the multi-disk selection branch leaves the other disk untouched.
+         With --cancel-check, answer the confirmation prompt with CANCEL and verify
+         the installer aborts without partitioning or writing the target disk.
 Stage 2: reboot with ONLY the NVMe target disk; verify target GRUB -> vmlinux.efi
          -> ramdisk.img -> stage1 init mounts nvme0n1p2/p3/p7.
 All writes go to regular image files in the release directory; no host block device is opened.
@@ -115,7 +117,7 @@ def run_qemu(args, log_path, timeout, send_rules, stop_tokens=()):
                                     pass
                         # 安装器失败/成功令牌：失败立即收尾，成功留 15 秒等 poweroff 退出。
                         if "SY_INSTALL_FAIL" in text:
-                            stop_at = now + 1.0
+                            stop_at = now + 2.0
                         elif "SY_INSTALL_OK" in text and stop_at is None:
                             stop_at = now + 15.0
                         # 阶段二只需要验证到 init second stage（此前 p2/p3/p7 已挂载），
@@ -159,8 +161,11 @@ def main():
     ap.add_argument("--recreate-target", action="store_true")
     ap.add_argument("--install-timeout", type=int, default=1800)
     ap.add_argument("--boot-timeout", type=int, default=180)
-    ap.add_argument("--multi-disk", action="store_true",
-                    help="attach two NVMe disks, select candidate 2, verify the first disk is untouched")
+    mode_group = ap.add_mutually_exclusive_group()
+    mode_group.add_argument("--multi-disk", action="store_true",
+                            help="attach two NVMe disks, select candidate 2, verify the first disk is untouched")
+    mode_group.add_argument("--cancel-check", action="store_true",
+                            help="answer INSTALL prompt with CANCEL, verify installer aborts without writing target")
     args = ap.parse_args()
 
     os.makedirs(args.work_dir, exist_ok=True)
@@ -183,6 +188,38 @@ def main():
         "-drive", "if=none,id=usbstick,format=raw,file=" + args.usb,
         "-device", "usb-storage,drive=usbstick,bus=xhci.0",
     ]
+    if args.cancel_check:
+        with open(target, "wb") as f:
+            f.truncate(need)
+        install_args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme0,serial=syos0001",
+        ]
+        print("== cancel-check: installer USB boot + reject confirmation ==", flush=True)
+        text, rc, timed_out = run_qemu(install_args, install_log, args.install_timeout,
+                                       [("Type INSTALL to erase", b"CANCEL\n")])
+        failed = "SY_INSTALL_FAIL" in text
+        print("cancel rc=%s timed_out=%s SY_INSTALL_FAIL=%s log=%s" % (rc, timed_out, failed, install_log), flush=True)
+        with open(target, "rb") as f:
+            head = f.read(16 * 1024 * 1024)
+            f.seek(-4096, os.SEEK_END)
+            tail4k = f.read(4096)
+        checks = {
+            "cancel_fail_reason": "SY_INSTALL_FAIL reason=user did not type INSTALL (cancelled)" in text,
+            "cancel_no_install_ok": "SY_INSTALL_OK" not in text,
+            "cancel_no_partitioning": "partitioning /dev/" not in text,
+            "cancel_target_untouched_zero": (not any(head)) and (not any(tail4k)),
+            "cancel_power_down": "reboot: Power down" in text,
+        }
+        for k, v in checks.items():
+            print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+        if not all(checks.values()):
+            tail = "\n".join(text.splitlines()[-80:])
+            print("---- installer serial tail ----\n" + tail)
+            return 1
+        print("QEMU_INSTALL_CANCEL_CHECK_OK (QEMU flow closed loop only; 3A6000 real-board USB boot remains unverified)", flush=True)
+        return 0
+
     if args.multi_disk:
         install_args += [
             "-drive", "if=none,id=nvme0,format=raw,file=" + decoy,
