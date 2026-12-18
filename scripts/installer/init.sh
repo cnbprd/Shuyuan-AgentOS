@@ -13,19 +13,198 @@ export PATH
 
 PROMPT_TAG="[sy-install]"
 PAYLOAD=/mnt/payload
+ESP_MNT=/mnt/esp
+PAYLOAD_RW_MNT=/mnt/syusb
+LOG_ROOT_NAME=SY-LOGS
+# 底座 ramdisk 没有 /tmp；先建运行目录，失败则退回根目录，最后退回 /dev/null，
+# 保证“日志不可写”绝不能反过来把安装器打死（: 是特殊内建，重定向失败会退出 shell）。
+RUNDIR=/tmp
+mkdir -p "$RUNDIR" 2>/dev/null || RUNDIR=/
+LOG_BUF="$RUNDIR/sy-install.log"
+touch "$LOG_BUF" 2>/dev/null || LOG_BUF=/dev/null
+REPORT_ID=""
+REPORT_DIR=""
+RP_RESULT=""
+RP_REASON=""
 TARGET=""
 PAYLOAD_OK=0
+PAYLOAD_DEV=""
 AUTO_CONFIRM=0
 KVER_EXPECT=6.6.76
 
+now() {
+    date +%Y-%m-%dT%H:%M:%S 2>/dev/null || echo unknown-time
+}
+
 log() {
     echo "$PROMPT_TAG $*"
+    echo "$(now) $PROMPT_TAG $*" >> "$LOG_BUF" 2>/dev/null
+}
+
+# 把一次安装的现场写成报告包：文本记录 + 内核日志 + 探针信息。
+# 需求：安装时无论何种报错都必须留下可上传的日志；ESP(FAT32) 优先，Windows 可直接读；
+# ESP 不可写时退回 U 盘载荷分区(ext4)。
+report_probe() {
+    PROBE_OUT="$1"
+    {
+        echo "# Shuyuan OS installer probe"
+        echo "report_id=$REPORT_ID"
+        echo "result=$RP_RESULT"
+        echo "reason=$RP_REASON"
+        echo "time_local=$(date 2>/dev/null)"
+        echo "time_utc=$(date -u 2>/dev/null)"
+        echo "kernel=$(uname -r 2>/dev/null)"
+        echo "target=${TARGET:-none}"
+        echo "payload_dev=${PAYLOAD_DEV:-none}"
+        echo "auto_confirm=$AUTO_CONFIRM"
+        echo
+        echo "## uname -a"
+        uname -a 2>&1
+        echo
+        echo "## /proc/cmdline"
+        cat /proc/cmdline 2>&1
+        echo
+        echo "## /proc/partitions"
+        cat /proc/partitions 2>&1
+        echo
+        echo "## block devices (sysfs size in 512B sectors)"
+        for b in /sys/class/block/*; do
+            [ -e "$b" ] || continue
+            printf '%s sectors=%s\n' "$(basename "$b")" "$(cat "$b/size" 2>/dev/null)"
+        done
+        echo
+        echo "## /etc/sy-layout (name type size_MiB)"
+        cat /etc/sy-layout 2>&1
+        echo
+        echo "## payload listing"
+        ls -l "$PAYLOAD" 2>&1
+        ls -l "$PAYLOAD/images" 2>&1
+        echo
+        echo "## payload SHA256SUMS"
+        cat "$PAYLOAD/SHA256SUMS" 2>&1
+    } > "$PROBE_OUT" 2>&1
+}
+
+write_report() {
+    WR_ROOT="$1"
+    WR_DIR="$WR_ROOT/$LOG_ROOT_NAME/$REPORT_ID"
+    mkdir -p "$WR_DIR" 2>/dev/null || return 1
+    cp "$LOG_BUF" "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+    # ESP 只剩十几 MiB：dmesg 只保留尾部 2000 行，避免写满引导分区。
+    dmesg 2>/dev/null | tail -n 2000 > "$WR_DIR/dmesg.txt" 2>/dev/null
+    report_probe "$WR_DIR/probe.txt"
+    {
+        echo "report_id=$REPORT_ID"
+        echo "result=$RP_RESULT"
+        echo "reason=$RP_REASON"
+        echo "time_local=$(date 2>/dev/null)"
+        echo "time_utc=$(date -u 2>/dev/null)"
+        echo "kernel=$(uname -r 2>/dev/null)"
+        echo "target=${TARGET:-none}"
+        echo "payload_dev=${PAYLOAD_DEV:-none}"
+        echo "auto_confirm=$AUTO_CONFIRM"
+        echo "log_version=1"
+    } > "$WR_DIR/meta.txt"
+    cat > "$WR_DIR/README.txt" <<'EOT'
+Shuyuan OS installer error report
+=================================
+This folder is written by the Shuyuan OS installer ("Yingshi") when an
+installation fails. Please upload it to the repository so the failure can
+be diagnosed:
+
+  1. Windows: run scripts/installer/windows/collect-install-log.ps1
+     (or the same script with -Upload to commit+push into install-logs/).
+  2. Linux/WSL: run scripts/installer/collect-install-log.sh --from-path <this folder>
+     then scripts/installer/upload-install-log.sh install-logs/<report-id>.
+
+Contents:
+  install.log  installer transcript (steps, errors, reasons)
+  dmesg.txt    kernel ring buffer (USB/NVMe/IO errors)
+  probe.txt    cmdline, partitions, block devices, layout, payload listing
+  meta.txt     report id, result, reason, kernel, target disk
+
+Do not edit the files. If the report may contain sensitive data, say so in
+the upload commit message; never publish this folder outside the repository.
+EOT
+    sync
+    echo "$WR_DIR"
+}
+
+mount_esp_rw() {
+    ESP_MODDIR="${MODDIR:-/lib/modules/$(uname -r)}"
+    mkdir -p "$ESP_MNT"
+    mountpoint -q "$ESP_MNT" && umount "$ESP_MNT" 2>/dev/null
+    [ -f "$ESP_MODDIR/fat.ko" ] && insmod "$ESP_MODDIR/fat.ko" 2>/dev/null
+    [ -f "$ESP_MODDIR/vfat.ko" ] && insmod "$ESP_MODDIR/vfat.ko" 2>/dev/null
+    if [ -n "$PAYLOAD_DEV" ]; then
+        ESP_DEV="${PAYLOAD_DEV%[0-9]}1"
+        [ -b "$ESP_DEV" ] || return 1
+        # 本内核 FAT 默认 codepage 是 936 但只内建了 437；显式指定内建值，避免
+        # "FAT-fs (sda1): codepage cp936 not found" 导致 ESP 挂不上。
+        mount -t vfat -o rw,iocharset=utf8,codepage=437 "$ESP_DEV" "$ESP_MNT" 2>"$RUNDIR/sy-esp-mount.err" || return 1
+        return 0
+    fi
+    # 载荷分区还没找到就失败（内核版本/模块错误）时，按 SY-INSTALL-TAG 标记扫描 U 盘 ESP。
+    for d in /sys/class/block/sd*; do
+        [ -e "$d" ] || continue
+        [ -e "$d/partition" ] || continue
+        ESP_DEV="/dev/$(basename "$d")"
+        [ -b "$ESP_DEV" ] || continue
+        mount -t vfat -o rw "$ESP_DEV" "$ESP_MNT" 2>/dev/null || continue
+        if [ -f "$ESP_MNT/SY-INSTALL-TAG" ]; then
+            return 0
+        fi
+        umount "$ESP_MNT" 2>/dev/null
+        ESP_DEV=""
+    done
+    return 1
+}
+
+mount_payload_rw() {
+    mount -o remount,rw "$PAYLOAD" 2>/dev/null && {
+        PAYLOAD_RW_ROOT="$PAYLOAD"
+        return 0
+    }
+    mkdir -p "$PAYLOAD_RW_MNT"
+    mount -t ext4 -o rw "$PAYLOAD_DEV" "$PAYLOAD_RW_MNT" 2>/dev/null && {
+        PAYLOAD_RW_ROOT="$PAYLOAD_RW_MNT"
+        return 0
+    }
+    return 1
+}
+
+save_report() {
+    RP_RESULT="$1"
+    RP_REASON="$2"
+    REPORT_ID="$(date +%Y%m%dT%H%M%S 2>/dev/null || echo unknown)-$$"
+    REPORT_DIR=""
+    SAVED_WHERE=""
+    if mount_esp_rw; then
+        REPORT_DIR=$(write_report "$ESP_MNT") && SAVED_WHERE="esp:$ESP_DEV"
+    else
+        log "log: ESP not writable ($ESP_DEV), trying payload"
+    fi
+    if [ -z "$REPORT_DIR" ] && mount_payload_rw; then
+        REPORT_DIR=$(write_report "$PAYLOAD_RW_ROOT") && SAVED_WHERE="payload:$PAYLOAD_DEV"
+    fi
+    if [ -n "$REPORT_DIR" ]; then
+        log "SY_LOG_SAVED dir=$REPORT_DIR where=$SAVED_WHERE"
+        log "SY_LOG_NEXT power off, unplug the USB disk, run scripts/installer/windows/collect-install-log.ps1 on Windows, upload to repo install-logs/"
+    else
+        log "SY_LOG_SAVED dir=none (no writable USB partition; capture the serial console instead)"
+    fi
+    sync
 }
 
 fail() {
-    echo "$PROMPT_TAG FAIL: $*"
-    echo "SY_INSTALL_FAIL reason=$*"
+    FAIL_REASON="$*"
+    log "FAIL: $FAIL_REASON"
+    log "SY_INSTALL_FAIL reason=$FAIL_REASON"
+    save_report fail "$FAIL_REASON"
+    echo "SY_INSTALL_FAIL reason=$FAIL_REASON"
     umount "$PAYLOAD" 2>/dev/null
+    umount "$ESP_MNT" 2>/dev/null
+    umount "$PAYLOAD_RW_MNT" 2>/dev/null
     sync
     poweroff -f
     exit 1
@@ -50,9 +229,18 @@ for mod in sd_mod usb-storage uas; do
     insmod "$MODDIR/$mod.ko" || fail "insmod $mod.ko failed"
 done
 
+# FAT/VFAT 仅用于把安装失败日志写进 U 盘 ESP（FAT32，Windows 可读）；
+# 模块缺失不阻断安装，日志会退回载荷分区。
+for mod in fat vfat; do
+    if [ -f "$MODDIR/$mod.ko" ]; then
+        log "insmod $mod.ko (for ESP log)"
+        insmod "$MODDIR/$mod.ko" 2>/dev/null || log "WARN insmod $mod.ko failed; ESP logging unavailable"
+    fi
+done
+
 # 内核在 kernel.config 中 USB_STORAGE=m / BLK_DEV_SD=m；模块加载后 USB 盘才出现。
 log "probing USB payload (ext4, label SHUYUAN_PAYLOAD)"
-mkdir -p "$PAYLOAD" /mnt/esp
+mkdir -p "$PAYLOAD" "$ESP_MNT"
 i=0
 while [ "$i" -lt 25 ]; do
     for d in /sys/class/block/sd*; do
@@ -172,7 +360,11 @@ if [ "$AUTO_CONFIRM" != "1" ]; then
 fi
 
 log "partitioning /dev/$TARGET from /etc/sy-layout"
-sy-gpt "/dev/$TARGET" /etc/sy-layout || fail "sy-gpt failed"
+sy-gpt "/dev/$TARGET" /etc/sy-layout > "$RUNDIR/sy-gpt.out" 2>&1
+GPT_RC=$?
+cat "$RUNDIR/sy-gpt.out"
+cat "$RUNDIR/sy-gpt.out" >> "$LOG_BUF" 2>/dev/null
+[ "$GPT_RC" -eq 0 ] || fail "sy-gpt failed rc=$GPT_RC"
 
 # 等内核/设备节点出现（sy-gpt 已发 BLKRRPART）；等待全部 7 个分区节点，避免只等部分节点导致写盘竞争。
 i=0
@@ -201,7 +393,10 @@ write_part() {
     W_SIZE=$1
     [ -n "$W_SIZE" ] || fail "cannot get size of $W_IMG"
     log "p$W_PN: writing $W_IMG ($W_SIZE bytes) -> $W_DEV"
-    dd if="$PAYLOAD/images/$W_IMG" of="$W_DEV" bs=4194304 2>/dev/null || fail "dd $W_IMG failed"
+    if ! dd if="$PAYLOAD/images/$W_IMG" of="$W_DEV" bs=4194304 2>"$RUNDIR/sy-dd.err"; then
+        cat "$RUNDIR/sy-dd.err" >> "$LOG_BUF" 2>/dev/null
+        fail "dd $W_IMG failed: $(cat "$RUNDIR/sy-dd.err" 2>/dev/null)"
+    fi
     sync
     W_SRC=$(sha256sum "$PAYLOAD/images/$W_IMG" | cut -d' ' -f1)
     W_GOT=$(head -c "$W_SIZE" "$W_DEV" | sha256sum | cut -d' ' -f1)
@@ -227,13 +422,20 @@ log "target GRUB: p1 contains target efi.img (grub.cfg -> ${TARGET}p2/p3/p7, vml
 # 保证目标系统启动时 /data 可挂载。若将来提供 userdata.img，上面的 write_part 会覆盖写入。
 if [ ! -f "$PAYLOAD/images/userdata.img" ]; then
     log "p7: no userdata.img -> mkfs.ext4 fresh userdata on /dev/${TARGET}p7"
-    mke2fs -t ext4 -F -L userdata "/dev/${TARGET}p7" >/dev/null 2>&1 || fail "mke2fs userdata failed"
-    e2fsck -fn "/dev/${TARGET}p7" >/dev/null 2>&1 || fail "e2fsck userdata failed"
+    if ! mke2fs -t ext4 -F -L userdata "/dev/${TARGET}p7" > "$RUNDIR/sy-mkfs.out" 2>&1; then
+        cat "$RUNDIR/sy-mkfs.out" >> "$LOG_BUF" 2>/dev/null
+        fail "mke2fs userdata failed: $(cat "$RUNDIR/sy-mkfs.out" 2>/dev/null)"
+    fi
+    if ! e2fsck -fn "/dev/${TARGET}p7" > "$RUNDIR/sy-fsck.out" 2>&1; then
+        cat "$RUNDIR/sy-fsck.out" >> "$LOG_BUF" 2>/dev/null
+        fail "e2fsck userdata failed: $(cat "$RUNDIR/sy-fsck.out" 2>/dev/null)"
+    fi
     log "p7: userdata ext4 formatted and fsck clean"
 fi
 
 sync
 log "SY_INSTALL_OK device=/dev/$TARGET verified=sha256 partitions=7"
+log "SY_LOG_NOTE result=ok report=none (reports are written on failure only)"
 log "remove installation USB disk, then power off/reboot"
 
 umount "$PAYLOAD" 2>/dev/null

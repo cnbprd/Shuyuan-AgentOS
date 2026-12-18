@@ -81,11 +81,82 @@ def inspect_target_image(target):
     return checks
 
 
+def gpt_partitions(img):
+    """Return [(type_guid, first_lba, last_lba, name), ...] from the primary GPT."""
+    with open(img, "rb") as f:
+        f.seek(512)
+        hdr = f.read(512)
+        if hdr[:8] != b"EFI PART":
+            return []
+        entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
+        num = struct.unpack_from("<I", hdr, 80)[0]
+        esz = struct.unpack_from("<I", hdr, 84)[0]
+        f.seek(entries_lba * 512)
+        entries = f.read(num * esz)
+    parts = []
+    for i in range(num):
+        e = entries[i * esz:(i + 1) * esz]
+        if len(e) < 128 or e[:16] == b"\x00" * 16:
+            continue
+        first, last = struct.unpack_from("<QQ", e, 32)
+        name = e[56:128].decode("utf-16le", "replace").split("\x00", 1)[0]
+        parts.append((str(uuid.UUID(bytes_le=bytes(e[:16]))).upper(), first, last, name))
+    return parts
+
+
+def inspect_usb_logs(usb_img, expect_reason):
+    """Read the installer failure report from the USB ESP (FAT32) with mtools.
+
+    The installer must leave /SY-LOGS/<report-id>/{meta,install.log,dmesg,probe}.txt
+    on the ESP so a Windows host can collect and upload it.
+    """
+    checks = {}
+    mdir = shutil.which("mdir")
+    mcopy = shutil.which("mcopy")
+    checks["usb_log_tools_available"] = bool(mdir and mcopy)
+    if not checks["usb_log_tools_available"]:
+        return checks
+    parts = gpt_partitions(usb_img)
+    if not parts:
+        checks["usb_log_esp_found"] = False
+        return checks
+    checks["usb_log_esp_found"] = True
+    img_spec = "%s@@%d" % (usb_img, parts[0][1] * 512)
+
+    def run(args):
+        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    listing = run([mdir, "-i", img_spec, "::/SY-LOGS"])
+    text = listing.stdout.decode("utf-8", "replace")
+    checks["usb_log_dir_exists"] = listing.returncode == 0
+    if not checks["usb_log_dir_exists"]:
+        return checks
+    dirs = [ln.split()[-1] for ln in text.splitlines() if "<DIR>" in ln]
+    dirs = [d for d in dirs if d not in (".", "..")]
+    checks["usb_log_report_present"] = len(dirs) >= 1
+    if not dirs:
+        return checks
+
+    base = "::/SY-LOGS/%s/" % sorted(dirs)[-1]
+    for name in ("meta.txt", "install.log", "dmesg.txt", "probe.txt"):
+        r = run([mcopy, "-i", img_spec, base + name, "-"])
+        checks["usb_log_%s" % name.replace(".", "_")] = (r.returncode == 0 and len(r.stdout) > 0)
+    meta = run([mcopy, "-i", img_spec, base + "meta.txt", "-"]).stdout.decode("utf-8", "replace")
+    checks["usb_log_meta_result_fail"] = "result=fail" in meta
+    if expect_reason:
+        checks["usb_log_meta_reason_matches"] = expect_reason in meta
+    log = run([mcopy, "-i", img_spec, base + "install.log", "-"]).stdout.decode("utf-8", "replace")
+    checks["usb_log_install_log_has_fail"] = "SY_INSTALL_FAIL" in log and (
+        (expect_reason in log) if expect_reason else True)
+    return checks
+
+
 def run_qemu(args, log_path, timeout, send_rules, stop_tokens=()):
     """Run QEMU; stream serial output to log; send inputs when tokens first appear."""
     sent = set()
     chunks = []
     stop_at = None
+    fail_seen = False
     start = time.time()
     timed_out = False
     with open(log_path, "wb") as logf:
@@ -119,9 +190,18 @@ def run_qemu(args, log_path, timeout, send_rules, stop_tokens=()):
                                     pass
                         # 安装器失败/成功令牌：失败立即收尾，成功留 15 秒等 poweroff 退出。
                         if "SY_INSTALL_FAIL" in text:
+                            if not fail_seen:
+                                fail_seen = True
+                                # 失败后安装器要写失败报告（ESP/载荷 + sync），
+                                # 等它打印 SY_LOG_SAVED 再收尾，最多等 25 秒。
+                                stop_at = now + 25.0
+                        elif "Kernel panic" in text and stop_at is None:
+                            # 初始化脚本/内核先崩时不要空等 install-timeout。
                             stop_at = now + 2.0
                         elif "SY_INSTALL_OK" in text and stop_at is None:
                             stop_at = now + 15.0
+                        if fail_seen and "SY_LOG_SAVED" in text and now + 2.0 < stop_at:
+                            stop_at = now + 2.0
                         # 阶段二只需要验证到 init second stage（此前 p2/p3/p7 已挂载），
                         # 留 3 秒收尾后提前停 QEMU，避免空等完整 boot-timeout。
                         if stop_at is None and any(tok in text for tok in stop_tokens):
@@ -217,6 +297,7 @@ def main():
             "small_target_untouched_zero": (not any(head)) and (not any(tail4k)),
             "small_power_down": "reboot: Power down" in text,
         }
+        checks.update(inspect_usb_logs(args.usb, "target too small:"))
         for k, v in checks.items():
             print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
         if not all(checks.values()):
@@ -249,6 +330,7 @@ def main():
             "cancel_target_untouched_zero": (not any(head)) and (not any(tail4k)),
             "cancel_power_down": "reboot: Power down" in text,
         }
+        checks.update(inspect_usb_logs(args.usb, "user did not type INSTALL (cancelled)"))
         for k, v in checks.items():
             print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
         if not all(checks.values()):
@@ -320,6 +402,10 @@ def main():
         target = installed[0]
     print("== post-install host checks on target image ==", flush=True)
     post_checks = inspect_target_image(target)
+    usb_checks = inspect_usb_logs(args.usb, "")
+    if usb_checks.get("usb_log_tools_available") and usb_checks.get("usb_log_esp_found"):
+        # 成功安装不写报告包：避免把日志塞进正式安装 U 盘。
+        post_checks["usb_no_report_on_success"] = not usb_checks.get("usb_log_dir_exists", False)
     for k, v in post_checks.items():
         print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
     if not all(post_checks.values()):

@@ -48,6 +48,9 @@ cp "$RELEASE_DIR/efi.img" "$WORK/esp.img"
 mdel -i "$WORK/esp.img" ::/ramdisk.img >/dev/null 2>&1 || true
 mcopy -o -i "$WORK/esp.img" "$INITRAMFS" ::/install-yingshi.img
 mcopy -o -i "$WORK/esp.img" "$SCRIPT_DIR/grub-installer.cfg" ::/boot/grub/grub.cfg
+# 标记文件：安装器失败时用它识别“这是枢元安装 U 盘的 ESP”，Windows 收集脚本也用它定位。
+printf 'shuyuan-install-usb\nlog_dir=SY-LOGS\n' > "$WORK/SY-INSTALL-TAG"
+mcopy -o -i "$WORK/esp.img" "$WORK/SY-INSTALL-TAG" ::/SY-INSTALL-TAG
 mdir -i "$WORK/esp.img" ::/ | sed 's/^/  /'
 
 echo "[3/5] build p2 ext4 payload partition image (${PAYLOAD_MIB} MiB, LABEL=SHUYUAN_PAYLOAD)"

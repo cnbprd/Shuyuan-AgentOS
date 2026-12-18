@@ -154,6 +154,7 @@
 | [`29-LG110-gsgpu静态预研.md`](29-LG110-gsgpu静态预研.md) | LG110/7A2000 开源栈静态预研：`gsgpu` 是 DC-enabled 全栈 KMS 而非 GPU-only、B 路线代码级复核（DC 耦合、render-only 再端口而非裁剪）、HDF `drmOpen("loongson")`→`"gsgpu"` 接口点、三条路线与 S0–S4 门禁；测试内核 #3（EFI 28,587,008 B）与六模块（含 `ttm`）已实编，`system-gsgpu-test.img`/`efi-gsgpu-test.img`/`flash-test/` 已备，门禁 PASS（0 FAIL, 0 WARN），但未 `insmod`、未 probe、未真机启动 |
 | [`30-开机动画太极演道分镜.md`](30-开机动画太极演道分镜.md) | 《太极演道》五阶段 48 秒概念片分镜、48 帧 bootpic 生产映射、桌面首启 overlay 三轨交付；显性太极/八卦/红印与 `DESIGN.md` 冻结基线的冲突裁决；bootpic 无文字/音频、末帧保持、`bootevent` 退出边界 |
 | [`31-安装与工具部署路线.md`](31-安装与工具部署路线.md) | 安装部署三阶段工程路线：`.syos` 部署包与签名、`flash_shuyuan.sh` 安全预检、PXE 边界、Live ISO/ArkUI 安装器门槛、A/B OTA 与 Recovery；含阶段 0 主机侧回刷验证与各阶段信心评分 |
+| [`install-logs/README.md`](install-logs/README.md) | 安装失败日志库：安装器写 `SY-LOGS/<report-id>/` 的规则、收集/上传命令、脱敏与保留要求 |
 | [`32-纯磁贴意图流桌面.md`](32-纯磁贴意图流桌面.md) | 无任务栏桌面的实施细化：意图流有界优先队列、磁贴数量/排序/布局规则、四类磁贴状态、`24` 手势命中区、百工视窗/简书/少府/通政司命名裁决、灵枢 2.5D 状态机与闪烁红线 |
 | [`33-太极归藏关机流程.md`](33-太极归藏关机流程.md) | 拟人化关机：灵枢奏对、岁除清单、知止审计、双印章与 `DESIGN` 冻结基线的冲突裁决、`QUIESCE/SURVEY/TRIAGE/REVIEW/APPROVE/EXECUTE/VERIFY/DRAIN/CLOSE/ANIMATE` 状态机、真实退场日志与无 GPU/动画失败兜底 |
 | [`34-灵枢唤醒与奏报机制.md`](34-灵枢唤醒与奏报机制.md) | 灵枢三通道：用户唤起（语音/玉簪/画弧/右缘）、温和奏报（令终/算力）、强制知止；`枢元` 第二唤醒词、双指画弧、双眼红/止字印的冲突裁决；待机玉簪微光与隐私边界 |

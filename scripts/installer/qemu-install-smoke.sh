@@ -41,7 +41,18 @@ TARGET_GIB=${TARGET_GIB:-10}
 
 [ -f "$USB" ] || { echo "ERROR: missing $USB (run build-install-usb-image.sh first)" >&2; exit 1; }
 mkdir -p "$WORK_DIR" "$LOG_DIR"
-PY_ARGS=(--usb "$USB" --work-dir "$WORK_DIR" --target-gib "$TARGET_GIB"
+
+# 安装器失败时会把报告包写进 U 盘 ESP。QEMU 直接用 release 镜像会被写脏、哈希漂移，
+# 所以默认复制一份到 WORK_DIR 再挂载；USB_COPY=0 可关闭（只用于临时排查）。
+USB_COPY=${USB_COPY:-1}
+USB_RUN="$USB"
+if [ "$USB_COPY" = "1" ]; then
+    USB_RUN="$WORK_DIR/install-usb.img"
+    echo "[smoke] copying USB image -> $USB_RUN (release image stays pristine)"
+    cp -f "$USB" "$USB_RUN"
+fi
+
+PY_ARGS=(--usb "$USB_RUN" --work-dir "$WORK_DIR" --target-gib "$TARGET_GIB"
          --recreate-target --install-timeout "$INSTALL_TIMEOUT" --boot-timeout "$BOOT_TIMEOUT")
 [ "$MULTI_NVME" = "1" ] && PY_ARGS+=(--multi-disk)
 [ "$CANCEL_CHECK" = "1" ] && PY_ARGS+=(--cancel-check)

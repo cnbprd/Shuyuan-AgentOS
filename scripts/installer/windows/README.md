@@ -7,8 +7,24 @@
 - `release/installer/windows/shuyuan-usb-maker.exe`
 - `release/installer/windows/shuyuan-usb-maker.exe.sha256`
 - `release/installer/windows/run-unblocked.cmd`（解除网络锁定标记并启动 exe）
+- `scripts/installer/windows/collect-install-log.ps1`（收集安装失败报告包到 `install-logs/`）
 - 源码：`scripts/installer/windows/ShuyuanUsbMaker.cs`
 - 构建：`powershell -ExecutionPolicy Bypass -File scripts\installer\windows\build-exe.ps1`
+
+## 安装失败日志（必须上传）
+
+安装器（营室）在 `SY_INSTALL_FAIL` 时会把报告包写到安装 U 盘 ESP 的 `/SY-LOGS/<report-id>/`（`meta.txt`、`install.log`、`dmesg.txt`、`probe.txt`）；ESP 不可写时退回载荷分区（ext4，Windows 读不到）。
+
+收集并入库（管理员 PowerShell，插好出错的那支 U 盘）：
+
+```powershell
+# 只收集到仓库 install-logs\<report-id>\
+powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-install-log.ps1
+# 核对后直接提交并推送
+powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-install-log.ps1 -Upload
+```
+
+脚本做的事：只枚举 USB 磁盘 → 给无盘符的 FAT32 分区临时分配盘符 → 找 `SY-LOGS`（参考 `SY-INSTALL-TAG`）→ 复制到仓库 `install-logs/` → 补 `collected.json`（主机、U 盘型号/序列号、备注）→ 移除临时盘符。规则见 `install-logs/README.md`。
 
 ## SmartScreen 蓝色弹窗（未签名 exe）
 

@@ -42,16 +42,21 @@ chmod 0755 "$ROOTFS/init"
 echo "[3/7] modules (same 6.6.76 build tree/config)"
 MODDIR=$ROOTFS/lib/modules/$KVER
 mkdir -p "$MODDIR"
-for spec in "drivers/scsi/sd_mod.ko" "drivers/usb/storage/usb-storage.ko" "drivers/usb/storage/uas.ko"; do
+# fs/fat 仅用于把安装失败日志写进 U 盘 ESP（FAT32，Windows 可直接读取）。
+# NLS 在本内核是内建（CONFIG_NLS_CODEPAGE_437=y / CONFIG_NLS_UTF8=y），不需要额外模块。
+for spec in "drivers/scsi/sd_mod.ko" "drivers/usb/storage/usb-storage.ko" "drivers/usb/storage/uas.ko" "fs/fat/fat.ko" "fs/fat/vfat.ko"; do
     ko="$KERNEL_OUT/$spec"
     if [ ! -f "$ko" ]; then
         rel=${spec#drivers/}
         echo "  building $rel ..."
-        if [ "$rel" = "scsi/sd_mod.ko" ]; then
-            make -C "$KERNEL_OUT" -j4 ARCH=loongarch CROSS_COMPILE="$CROSS_COMPILE" M=drivers/scsi sd_mod.ko >/dev/null
-        else
-            make -C "$KERNEL_OUT" -j4 ARCH=loongarch CROSS_COMPILE="$CROSS_COMPILE" M=drivers/usb/storage modules >/dev/null
-        fi
+        case "$spec" in
+            drivers/scsi/sd_mod.ko)
+                make -C "$KERNEL_OUT" -j4 ARCH=loongarch CROSS_COMPILE="$CROSS_COMPILE" M=drivers/scsi sd_mod.ko >/dev/null ;;
+            drivers/usb/storage/*)
+                make -C "$KERNEL_OUT" -j4 ARCH=loongarch CROSS_COMPILE="$CROSS_COMPILE" M=drivers/usb/storage modules >/dev/null ;;
+            fs/fat/*)
+                make -C "$KERNEL_OUT" -j4 ARCH=loongarch CROSS_COMPILE="$CROSS_COMPILE" M=fs/fat modules >/dev/null ;;
+        esac
         [ -f "$ko" ] || { echo "ERROR: failed to build $ko" >&2; exit 1; }
     fi
     cp "$ko" "$MODDIR/"
