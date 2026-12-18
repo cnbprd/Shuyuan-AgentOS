@@ -10,7 +10,9 @@
 用法：
     python3 scripts/installer/log-receiver.py --dir /var/lib/sy-install-logs \
         --host 0.0.0.0 --port 8080 --token <TOKEN>
+        [--tls-cert fullchain.pem --tls-key privkey.pem]   # 直接提供 HTTPS（TLS≥1.2）
     （token 也可由环境变量 SY_LOG_TOKEN 提供；不设则不做鉴权，仅建议本机/内网使用）
+    部署与反代示例见 scripts/installer/LOG-RECEIVER-DEPLOY.md。
 
 接口：
     GET  /healthz            -> 200 {"ok": true, ...}
@@ -24,12 +26,14 @@
                413 过大；500 落盘失败。
 """
 import argparse
+import errno
 import hashlib
 import io
 import json
 import os
 import re
 import shutil
+import ssl
 import sys
 import tarfile
 import tempfile
@@ -125,7 +129,20 @@ def store_bundle(body, report_id, sha_header):
                 "bytes": len(body),
                 "sha256": actual_sha,
             }
-        os.replace(report_dir, final)
+        try:
+            # rename 目录到最终位置：并发同 report-id 时只有一个能成功，另一个
+            # 拿到 EEXIST/ENOTEMPTY，按幂等返回 200 而不是 500。
+            os.rename(report_dir, final)
+        except OSError as exc:
+            if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                return 200, {
+                    "ok": True,
+                    "status": "already-exists",
+                    "report_id": report_id,
+                    "bytes": len(body),
+                    "sha256": actual_sha,
+                }
+            raise
         return 201, {
             "ok": True,
             "status": "created",
@@ -213,14 +230,26 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8080, help="监听端口（默认 8080）")
     ap.add_argument("--token", default=os.environ.get("SY_LOG_TOKEN", ""),
                     help="Bearer token；空=不鉴权；默认取环境变量 SY_LOG_TOKEN")
+    ap.add_argument("--tls-cert", default="", help="PEM 证书链路径；与 --tls-key 同给时直接提供 HTTPS")
+    ap.add_argument("--tls-key", default="", help="PEM 私钥路径；与 --tls-cert 同给时直接提供 HTTPS")
     args = ap.parse_args(argv)
 
     CFG["storage"] = os.path.abspath(args.dir)
     CFG["token"] = args.token or ""
     os.makedirs(CFG["storage"], exist_ok=True)
+    if bool(args.tls_cert) != bool(args.tls_key):
+        ap.error("--tls-cert and --tls-key must be given together")
     httpd = ThreadingHTTPServer((args.host, args.port), Handler)
-    print("[log-receiver] listening on http://%s:%d dir=%s auth=%s" % (
-        args.host, args.port, CFG["storage"], "on" if CFG["token"] else "off"), flush=True)
+    scheme = "http"
+    if args.tls_cert and args.tls_key:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(args.tls_cert, args.tls_key)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        scheme = "https"
+    print("[log-receiver] listening on %s://%s:%d dir=%s auth=%s tls=%s" % (
+        scheme, args.host, args.port, CFG["storage"],
+        "on" if CFG["token"] else "off", "on" if scheme == "https" else "off"), flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

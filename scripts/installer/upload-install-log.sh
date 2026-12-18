@@ -9,6 +9,7 @@
 #
 # 配置优先级（高 → 低）：环境变量 → scripts/installer/log-destination.conf → 自动。
 #   环境变量：SY_LOG_BACKEND=repo|http  SY_LOG_ENDPOINT=<url>  SY_LOG_TOKEN=<bearer>
+#             SY_LOG_CACERT=<pem>（可选：自签/私有 CA 的 HTTPS 证书，传给 curl --cacert）
 #   自动规则：仓库出现正式版 tag（v[0-9]* 且不带 -rc/-dev 等预发布后缀）→ http，否则 → repo。
 #   过渡期确需在正式版后继续用 repo 后端：SY_LOG_ALLOW_AFTER_RELEASE=1。
 #   repo 后端自测：SY_LOG_NO_PUSH=1 只提交不推送。
@@ -32,6 +33,7 @@ cd "$REPO_ROOT"
 CONF_BACKEND=""
 CONF_ENDPOINT=""
 CONF_TOKEN=""
+CONF_CACERT=""
 CONF="$REPO_ROOT/scripts/installer/log-destination.conf"
 if [ -f "$CONF" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
@@ -47,6 +49,7 @@ if [ -f "$CONF" ]; then
             BACKEND)  CONF_BACKEND=$val ;;
             ENDPOINT) CONF_ENDPOINT=$val ;;
             TOKEN)    CONF_TOKEN=$val ;;
+            CACERT)   CONF_CACERT=$val ;;
         esac
     done < "$CONF"
 fi
@@ -54,6 +57,7 @@ fi
 BACKEND=${SY_LOG_BACKEND:-$CONF_BACKEND}
 ENDPOINT=${SY_LOG_ENDPOINT:-$CONF_ENDPOINT}
 TOKEN=${SY_LOG_TOKEN:-$CONF_TOKEN}
+CACERT=${SY_LOG_CACERT:-$CONF_CACERT}
 
 # ---- 正式版 tag 检测（日落条款判定）----
 RELEASE_TAG=$(git tag -l 'v[0-9]*' | grep -Ev -- '-' | sort -V | tail -n 1 || true)
@@ -169,6 +173,9 @@ case "$BACKEND" in
             --data-binary "@$BUNDLE")
         if [ -n "$TOKEN" ]; then
             CURL_ARGS+=(-H "Authorization: Bearer $TOKEN")
+        fi
+        if [ -n "$CACERT" ]; then
+            CURL_ARGS+=(--cacert "$CACERT")
         fi
 
         ATTEMPT=1

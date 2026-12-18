@@ -1,0 +1,33 @@
+# 枢元 OS 安装失败日志接收器 systemd 单元（参考）
+# SPDX-License-Identifier: Apache-2.0
+#
+# 安装步骤见 scripts/installer/LOG-RECEIVER-DEPLOY.md；默认只监听回环 127.0.0.1:8080，
+# 由反向代理终止 TLS（也可在 ExecStart 加 --host 0.0.0.0 --tls-cert ... --tls-key ... 直接 HTTPS）。
+# 鉴权 token 放在 /etc/sy-log-receiver/env（0600，不入库）：SY_LOG_TOKEN=<TOKEN>
+
+[Unit]
+Description=Shuyuan AgentOS install-failure log receiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/sy-log-receiver/log-receiver.py --dir /var/lib/sy-install-logs --host 127.0.0.1 --port 8080
+EnvironmentFile=-/etc/sy-log-receiver/env
+Restart=on-failure
+RestartSec=2
+User=sy-log-receiver
+Group=sy-log-receiver
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/sy-install-logs
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

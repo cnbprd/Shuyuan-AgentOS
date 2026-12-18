@@ -15,14 +15,20 @@
 - 参考接收器：`scripts/installer/log-receiver.py`（Python 3 标准库，无第三方依赖），落盘目录与 `install-logs/` 同构：
 
   ```bash
-  python3 scripts/installer/log-receiver.py --dir /var/lib/sy-install-logs --host 0.0.0.0 --port 8080 --token <TOKEN>
-  # 或 SY_LOG_TOKEN=<TOKEN> python3 scripts/installer/log-receiver.py --dir ...
-  # 健康检查: GET /healthz
+  # 形态 A：本机回环 + 反代终止 TLS
+  python3 scripts/installer/log-receiver.py --dir /var/lib/sy-install-logs --host 127.0.0.1 --port 8080 --token <TOKEN>
+  # 形态 B：直接 HTTPS（TLS≥1.2）
+  python3 scripts/installer/log-receiver.py --dir /var/lib/sy-install-logs --host 0.0.0.0 --port 443 \
+      --token <TOKEN> --tls-cert fullchain.pem --tls-key privkey.pem
+  # token 也可用环境变量 SY_LOG_TOKEN；健康检查: GET /healthz
   ```
+
+- 部署与运维：systemd 单元 `scripts/installer/log-receiver.service`、反向代理（Caddy/Nginx）示例、备份/保留/排障步骤见 `scripts/installer/LOG-RECEIVER-DEPLOY.md`。
 
 - 上传协议：`POST <ENDPOINT>`（默认路径 `/v1/install-logs`），`Content-Type: application/gzip`，body 为 `<report-id>/` 目录的 tar.gz（四件套 + `collected.json` 原样打包）。
   - 请求头：`X-Sy-Report-Id: <report-id>`、`X-Sy-Sha256: <tar.gz 的 SHA-256>`、`Idempotency-Key: <SHA-256>`；配置了 token 时带 `Authorization: Bearer <TOKEN>`。
-  - 响应：`201` 新接收、`200` 已存在（幂等，同 report-id 不重复落盘）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。
+  - HTTPS：默认跟随系统信任库；自签/私有 CA 时客户端设 `SY_LOG_CACERT=<ca.pem>`（或 `log-destination.conf` 的 `CACERT=`），证书不匹配会被 curl 拒绝（脚本重试 3 次后 exit 4）。
+  - 响应：`201` 新接收、`200` 已存在（幂等，同 report-id 不重复落盘；并发上传同 report-id 也只有一个 201，其余 200）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。
 - 换用其它归集端（对象存储、自建服务等）只要实现同一 POST 契约即可，不必改收集脚本。
 - 迁移：正式版发布前只需部署接收端并把 `ENDPOINT=` 填进配置；正式版 tag 一打，上传自动走 http。
 
