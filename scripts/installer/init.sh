@@ -137,6 +137,29 @@ else
 fi
 log "selected target: /dev/$TARGET"
 
+# 预检目标盘容量（在请求 INSTALL 确认之前失败，避免用户确认后才发现盘太小）。
+[ -f /etc/sy-layout ] || fail "missing /etc/sy-layout"
+REQ_FIXED_MIB=0
+while read -r _name _type mib; do
+    case "${mib:-}" in
+        ''|*[!0-9]*) continue ;;
+    esac
+    if [ "$mib" -gt 0 ]; then
+        REQ_FIXED_MIB=$((REQ_FIXED_MIB + mib))
+    fi
+done < /etc/sy-layout
+TARGET_SECTORS=$(cat "/sys/class/block/$TARGET/size" 2>/dev/null || echo 0)
+case "$TARGET_SECTORS" in
+    ''|*[!0-9]*) TARGET_SECTORS=0 ;;
+esac
+TARGET_MIB=$((TARGET_SECTORS / 2048))
+# 固定分区之外至少预留 64 MiB 给 p7（userdata）与 GPT 对齐/备份头开销。
+MIN_TARGET_MIB=$((REQ_FIXED_MIB + 64))
+if [ "$TARGET_MIB" -lt "$MIN_TARGET_MIB" ]; then
+    fail "target too small: /dev/$TARGET has ${TARGET_MIB} MiB, need at least ${MIN_TARGET_MIB} MiB"
+fi
+log "target capacity ok: ${TARGET_MIB} MiB >= required ${MIN_TARGET_MIB} MiB (fixed ${REQ_FIXED_MIB} MiB + 64 MiB for p7/userdata)"
+
 # 可选无人值守参数（仅 QEMU 冒烟/批量测试使用；最终 U 盘 grub.cfg 默认不带）。
 case " $(cat /proc/cmdline) " in
     *" sy.auto=1 "*) AUTO_CONFIRM=1; log "sy.auto=1: skip interactive INSTALL prompt" ;;

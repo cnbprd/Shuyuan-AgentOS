@@ -9,6 +9,8 @@ Stage 1: boot the installer USB (xHCI usb-storage) with a blank NVMe target disk
          the multi-disk selection branch leaves the other disk untouched.
          With --cancel-check, answer the confirmation prompt with CANCEL and verify
          the installer aborts without partitioning or writing the target disk.
+         With --small-disk-check, attach a 4 GiB target disk and verify the
+         preflight capacity check fails before INSTALL/partitioning.
 Stage 2: reboot with ONLY the NVMe target disk; verify target GRUB -> vmlinux.efi
          -> ramdisk.img -> stage1 init mounts nvme0n1p2/p3/p7.
 All writes go to regular image files in the release directory; no host block device is opened.
@@ -166,14 +168,19 @@ def main():
                             help="attach two NVMe disks, select candidate 2, verify the first disk is untouched")
     mode_group.add_argument("--cancel-check", action="store_true",
                             help="answer INSTALL prompt with CANCEL, verify installer aborts without writing target")
+    mode_group.add_argument("--small-disk-check", action="store_true",
+                            help="attach a 4 GiB target disk, verify capacity preflight fails before INSTALL/partitioning")
     args = ap.parse_args()
+    if args.small_disk_check:
+        args.target_gib = 4.0
 
     os.makedirs(args.work_dir, exist_ok=True)
     target = os.path.join(args.work_dir, "target-nvme.img")
     decoy = os.path.join(args.work_dir, "decoy-nvme.img")
     need = int(args.target_gib * 1024 * 1024 * 1024)
     for img in [target] + ([decoy] if args.multi_disk else []):
-        if args.recreate_target or not os.path.exists(img) or os.path.getsize(img) < need:
+        if (args.recreate_target or args.small_disk_check or not os.path.exists(img)
+                or os.path.getsize(img) != need):
             with open(img, "wb") as f:
                 f.truncate(need)
     install_log = os.path.join(args.work_dir, "install-serial.log")
@@ -188,6 +195,37 @@ def main():
         "-drive", "if=none,id=usbstick,format=raw,file=" + args.usb,
         "-device", "usb-storage,drive=usbstick,bus=xhci.0",
     ]
+    if args.small_disk_check:
+        install_args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme0,serial=syos0001",
+        ]
+        print("== small-disk-check: 4 GiB target must fail capacity preflight ==", flush=True)
+        text, rc, timed_out = run_qemu(install_args, install_log, min(args.install_timeout, 180),
+                                       [("Type INSTALL to erase", b"INSTALL\n")])
+        failed = "SY_INSTALL_FAIL" in text
+        print("small rc=%s timed_out=%s SY_INSTALL_FAIL=%s log=%s" % (rc, timed_out, failed, install_log), flush=True)
+        with open(target, "rb") as f:
+            head = f.read(16 * 1024 * 1024)
+            f.seek(-4096, os.SEEK_END)
+            tail4k = f.read(4096)
+        checks = {
+            "small_fail_reason": "SY_INSTALL_FAIL reason=target too small:" in text,
+            "small_no_install_ok": "SY_INSTALL_OK" not in text,
+            "small_no_install_prompt": "Type INSTALL to erase" not in text,
+            "small_no_partitioning": "partitioning /dev/" not in text,
+            "small_target_untouched_zero": (not any(head)) and (not any(tail4k)),
+            "small_power_down": "reboot: Power down" in text,
+        }
+        for k, v in checks.items():
+            print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+        if not all(checks.values()):
+            tail = "\n".join(text.splitlines()[-80:])
+            print("---- installer serial tail ----\n" + tail)
+            return 1
+        print("QEMU_INSTALL_SMALL_DISK_CHECK_OK (QEMU flow closed loop only; 3A6000 real-board USB boot remains unverified)", flush=True)
+        return 0
+
     if args.cancel_check:
         with open(target, "wb") as f:
             f.truncate(need)

@@ -6,6 +6,7 @@
 # 用法: bash scripts/installer/qemu-install-smoke.sh
 # 多盘选择分支: MULTI_NVME=1 bash scripts/installer/qemu-install-smoke.sh
 # 取消确认负向回归: CANCEL_CHECK=1 bash scripts/installer/qemu-install-smoke.sh
+# 小容量盘预检负向回归: SMALL_DISK_CHECK=1 bash scripts/installer/qemu-install-smoke.sh
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -14,13 +15,17 @@ OUT_DIR=${OUT_DIR:-$REPO_ROOT/release/installer}
 USB=${USB:-$OUT_DIR/shuyuan-install-usb.img}
 MULTI_NVME=${MULTI_NVME:-0}
 CANCEL_CHECK=${CANCEL_CHECK:-0}
-if [ "$MULTI_NVME" = "1" ] && [ "$CANCEL_CHECK" = "1" ]; then
-    echo "ERROR: MULTI_NVME=1 and CANCEL_CHECK=1 are mutually exclusive" >&2
+SMALL_DISK_CHECK=${SMALL_DISK_CHECK:-0}
+if [ $((MULTI_NVME + CANCEL_CHECK + SMALL_DISK_CHECK)) -gt 1 ]; then
+    echo "ERROR: MULTI_NVME=1, CANCEL_CHECK=1 and SMALL_DISK_CHECK=1 are mutually exclusive" >&2
     exit 1
 fi
 # 目标 NVMe 裸镜像必须放在 WSL ext4（/tmp），不能放 /mnt/f（drvfs）：
 # 实测 QEMU NVMe 对 drvfs 稀疏文件的首笔写会 I/O timeout（nvme0 QID 1 timeout -> reset）。
-if [ "$CANCEL_CHECK" = "1" ]; then
+if [ "$SMALL_DISK_CHECK" = "1" ]; then
+    WORK_DIR=${WORK_DIR:-/tmp/sy-qemu-smoke-small}
+    LOG_DIR=${LOG_DIR:-$OUT_DIR/qemu-smoke-small}
+elif [ "$CANCEL_CHECK" = "1" ]; then
     WORK_DIR=${WORK_DIR:-/tmp/sy-qemu-smoke-cancel}
     LOG_DIR=${LOG_DIR:-$OUT_DIR/qemu-smoke-cancel}
 elif [ "$MULTI_NVME" = "1" ]; then
@@ -40,6 +45,7 @@ PY_ARGS=(--usb "$USB" --work-dir "$WORK_DIR" --target-gib "$TARGET_GIB"
          --recreate-target --install-timeout "$INSTALL_TIMEOUT" --boot-timeout "$BOOT_TIMEOUT")
 [ "$MULTI_NVME" = "1" ] && PY_ARGS+=(--multi-disk)
 [ "$CANCEL_CHECK" = "1" ] && PY_ARGS+=(--cancel-check)
+[ "$SMALL_DISK_CHECK" = "1" ] && PY_ARGS+=(--small-disk-check)
 set +e
 python3 "$SCRIPT_DIR/qemu_install_smoke.py" "${PY_ARGS[@]}"
 rc=$?
