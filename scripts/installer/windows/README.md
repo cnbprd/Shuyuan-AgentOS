@@ -1,8 +1,8 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.3**：启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.4**：启动警告与点击“开始”后的写入前提醒均改为显式选项弹窗；启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码）；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。
 
-仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.3` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
+仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.4` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
 
@@ -45,10 +45,10 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ## 使用步骤
 
 1. 将 `shuyuan-usb-maker.exe` 放在安装镜像同目录，或放在 `release/installer/windows/`（工具会自动向上找 `shuyuan-install-usb.img`）。
-2. 双击运行：图形界面启动时立即弹出 UAC 管理员授权（点“是”）；选中/拖入镜像后**自动校验**（也可手动点 **校验镜像**）；校验 `.sha256`、SHA-256、MBR/GPT 签名、GPT 主/备头 CRC32、备份 GPT 头、p1 EF00。
+2. 双击运行：图形界面启动时立即弹出 UAC 管理员授权（点“是”），随后弹出**启动警告弹窗**（写入会彻底清空整块 U 盘、不可恢复；选项 `我已了解，继续使用` / `退出工具`）；选“继续使用”后，选中/拖入镜像后**自动校验**（也可手动点 **校验镜像**）；校验 `.sha256`、SHA-256、MBR/GPT 签名、GPT 主/备头 CRC32、备份 GPT 头、p1 EF00。
 3. 插入 U 盘（至少 4 GiB 且大于镜像），点击 **刷新设备**，确认目标为 USB 整盘（下拉里显示型号、容量、盘符；系统盘已排除）。
-4. 在确认框输入 `INSTALL`，点击右下角 **开始**（就绪后状态横幅变绿）。
-5. 启动时已通过 UAC 获得管理员权限；点击“开始”会直接进入最终确认，不会关闭重启窗口，也不需要重新输入 `INSTALL`。写入前确认目标磁盘型号/容量/盘符（默认按钮为“否”）。
+4. 在确认框输入 `INSTALL`，点击右下角 **开始**（就绪后状态横幅变绿）；会弹出**“写入前再次提醒”弹窗**，列出目标磁盘型号/容量/盘符、镜像路径/大小、写入模式、读回校验与刷新分区表设置，选择 `继续写入（清空该 U 盘）` 或 `取消`（红色危险按钮为继续写入；默认焦点在“取消”，Enter/Esc 即取消）。
+5. 启动时已通过 UAC 获得管理员权限；点击“开始”不会关闭重启窗口，也不需要重新输入 `INSTALL`。写入前提醒弹窗确认后才会执行写入。
 6. 默认勾选 **写入后读回校验 SHA-256** 与 **写入后刷新 Windows 分区表**；进度区显示速度与剩余时间，日志面板可复制/保存。完成后安全弹出并重新插拔 U 盘。
 7. 3A6000 上关闭 Secure Boot 与 CSM，启动菜单选择带 `UEFI:` 前缀的 U 盘。
 
@@ -78,6 +78,14 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 未借鉴/不适用项：ISO 模式与文件系统格式化（本镜像必须 DD 原样写入）、持久化分区、坏块多遍扫描、Windows To Go、下载 ISO（均与枢元安装盘无关或超出当前范围）。
 
+## v2.0.4：警告弹窗化与写入前显式选项弹窗（2026-12-18）
+
+- **启动警告弹窗**：移除设备区红色内嵌警告文字（`lblDiskWarn`），窗口整体上移收紧布局（`ClientSize` 900×768）；主窗口 `Shown` 时弹出自定义 `ChoiceDialog`「重要警告」，说明 DD 写入会彻底清空整块 U 盘且不可恢复，并给出 `我已了解，继续使用` / `退出工具` 两个显式选项；选择退出则关闭程序。事件写入日志（`显示启动警告弹窗` / `用户已确认启动警告` / `用户在启动警告弹窗选择退出`）。
+- **点击“开始”后的提醒弹窗**：`ChoiceDialog` 替换原 `MessageBox Yes/No`，标题「写入前再次提醒」，列出 PhysicalDrive 编号、型号、容量、盘符、镜像路径与大小、写入模式、读回校验、刷新分区表；按钮为红色危险按钮 `继续写入（清空该 U 盘）` 与 `取消`，默认焦点与 Enter/Esc 均为“取消”，避免误触；取消时日志记录 `用户在写入前提醒弹窗选择取消`。
+- **版本与产物**：2.0.3 → 2.0.4；exe 67,584 B，SHA-256 `aa579c1cf8d253ae27bc648bbce105480cc7e4d77681b3f191cf8b25b0ee34a7`。
+- **实测**：临时目录编译通过；`--version --silent` → `shuyuan-usb-maker 2.0.4`（rc=0）；`--check-image --silent` 对真实镜像 rc=0；临时 UI harness 截图核对两个弹窗与主窗口（启动警告弹窗可由测试定时器点击“我已了解，继续使用”关闭，日志写入 `显示启动警告弹窗`、`用户已确认启动警告`；主窗口布局无重叠、无红色警告行）。
+- **边界**：其余写入逻辑/图标/v2.0.3 启动提权逻辑不变；未重新执行物理 U 盘写入。
+
 ## v2.0.3：启动即请求管理员权限，去掉“点开始时关闭重启”（2026-12-18）
 
 - **原因**：v2.0.2 为 `asInvoker`，用户在普通权限窗口点“开始”并确认后，工具关闭当前窗口并以 `runas` 重新启动新窗口；用户观感为“闪退重启”，且新窗口不保留已输入的 `INSTALL`，需要重输一次，属于反直觉流程。
@@ -104,7 +112,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.3（不需要管理员权限）
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.4（不需要管理员权限）
 ```
 
 ## 已知边界

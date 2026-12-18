@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.0.3（Windows WinForms，.NET Framework 4.x，C# 5）
+// 枢元 OS 安装 U 盘制作工具 v2.0.4（Windows WinForms，.NET Framework 4.x，C# 5）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -25,8 +25,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.0.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.3.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.4.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -706,12 +706,13 @@ namespace ShuyuanUsbMaker
             InitializeComponent();
             try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             this.Load += OnFormLoad;
+            this.Shown += OnFormShown;
         }
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.3";
-            this.ClientSize = new Size(900, 790);
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.4";
+            this.ClientSize = new Size(900, 768);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
             this.StartPosition = FormStartPosition.CenterScreen;
@@ -722,7 +723,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.3";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.4";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -736,7 +737,7 @@ namespace ShuyuanUsbMaker
             // ---- 1. 设备（Rufus 顶部“设备”区）----
             GroupBox gbDevice = new GroupBox();
             gbDevice.Text = "设备";
-            gbDevice.SetBounds(16, 64, 868, 124);
+            gbDevice.SetBounds(16, 64, 868, 102);
             this.Controls.Add(gbDevice);
 
             Label lblDev = new Label();
@@ -761,16 +762,10 @@ namespace ShuyuanUsbMaker
             lblDiskInfo.SetBounds(12, 74, 844, 20);
             gbDevice.Controls.Add(lblDiskInfo);
 
-            Label lblDiskWarn = new Label();
-            lblDiskWarn.Text = "警告：写入会彻底清空整块 U 盘（包括所有分区与数据）；请确认不是系统盘或数据备份盘。";
-            lblDiskWarn.ForeColor = Color.Firebrick;
-            lblDiskWarn.SetBounds(12, 96, 844, 20);
-            gbDevice.Controls.Add(lblDiskWarn);
-
             // ---- 2. 镜像文件（Rufus “引导选择”）----
             GroupBox gbImage = new GroupBox();
             gbImage.Text = "镜像文件（引导选择）";
-            gbImage.SetBounds(16, 194, 868, 144);
+            gbImage.SetBounds(16, 172, 868, 144);
             this.Controls.Add(gbImage);
 
             txtImage = new TextBox();
@@ -801,7 +796,7 @@ namespace ShuyuanUsbMaker
             // ---- 3. 写入设置（Rufus 风格的分区方案/目标系统展示 + 高级选项）----
             GroupBox gbSettings = new GroupBox();
             gbSettings.Text = "写入设置";
-            gbSettings.SetBounds(16, 344, 868, 126);
+            gbSettings.SetBounds(16, 322, 868, 126);
             this.Controls.Add(gbSettings);
 
             Label lblSpec = new Label();
@@ -841,7 +836,7 @@ namespace ShuyuanUsbMaker
             // ---- 4. 状态（Rufus 的大状态横幅 + 进度）----
             GroupBox gbStatus = new GroupBox();
             gbStatus.Text = "状态";
-            gbStatus.SetBounds(16, 476, 868, 118);
+            gbStatus.SetBounds(16, 454, 868, 118);
             this.Controls.Add(gbStatus);
 
             lblBanner = new Label();
@@ -876,7 +871,7 @@ namespace ShuyuanUsbMaker
             // ---- 5. 日志（借鉴 Rufus 的活动日志）----
             GroupBox gbLog = new GroupBox();
             gbLog.Text = "日志";
-            gbLog.SetBounds(16, 600, 868, 152);
+            gbLog.SetBounds(16, 578, 868, 152);
             this.Controls.Add(gbLog);
 
             txtLog = new TextBox();
@@ -909,7 +904,7 @@ namespace ShuyuanUsbMaker
             lblFooter = new Label();
             lblFooter.Text = "发现 0 个 USB 设备";
             lblFooter.ForeColor = Color.DimGray;
-            lblFooter.SetBounds(16, 760, 868, 20);
+            lblFooter.SetBounds(16, 738, 868, 20);
             this.Controls.Add(lblFooter);
 
             validateWorker = new BackgroundWorker();
@@ -941,9 +936,37 @@ namespace ShuyuanUsbMaker
             StartValidate();
         }
 
+        private void OnFormShown(object sender, EventArgs e)
+        {
+            string msg =
+                "本工具将以 DD 原始模式写入整块 U 盘，彻底清空所选 U 盘上的所有分区与数据，且无法恢复。\r\n\r\n" +
+                "写入前请确认：\r\n" +
+                "  • 目标磁盘是 U 盘，不是系统盘或数据备份盘\r\n" +
+                "  • U 盘内的全部重要数据已备份\r\n" +
+                "  • 安装镜像来源可信（将通过 SHA-256 校验）\r\n\r\n" +
+                "请选择要执行的操作：";
+            Log("显示启动警告弹窗");
+            bool proceed = ShowChoice("重要警告", msg, "我已了解，继续使用", "退出工具", true, false);
+            if (!proceed)
+            {
+                Log("用户在启动警告弹窗选择退出");
+                this.Close();
+                return;
+            }
+            Log("用户已确认启动警告");
+        }
+
+        private bool ShowChoice(string title, string message, string acceptText, string cancelText, bool acceptIsDefault, bool destructiveAccept)
+        {
+            using (ChoiceDialog dlg = new ChoiceDialog(title, message, acceptText, cancelText, acceptIsDefault, destructiveAccept))
+            {
+                return dlg.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.0.3 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.0.4 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1284,11 +1307,25 @@ namespace ShuyuanUsbMaker
 
             string letters = string.IsNullOrEmpty(d.Letters) ? "无盘符" : d.Letters;
             string msg = string.Format(
-                "即将把安装镜像写入以下整块磁盘，并彻底清空其全部数据：\r\n\r\nPhysicalDrive{0}\r\n{1}\r\n容量: {2:F2} GiB\r\n盘符: {3}\r\n镜像: {4:F2} GiB\r\n\r\n写入模式: DD 镜像模式（raw 直写，GPT + UEFI）\r\n写入后读回校验: {5}\r\n写入后刷新分区表: {6}\r\n\r\n确定继续吗？",
-                d.Index, d.Model, d.Size / 1073741824.0, letters, imageInfo.Size / 1073741824.0,
+                "即将把安装镜像写入以下整块磁盘，并彻底清空其全部数据（不可恢复）：\r\n\r\n" +
+                "目标磁盘: PhysicalDrive{0}\r\n" +
+                "型号: {1}\r\n" +
+                "容量: {2:F2} GiB\r\n" +
+                "盘符: {3}\r\n" +
+                "镜像: {4}\r\n" +
+                "镜像大小: {5:F2} GiB\r\n" +
+                "写入模式: DD 镜像模式（raw 直写，GPT + UEFI）\r\n" +
+                "写入后读回校验 SHA-256: {6}\r\n" +
+                "写入后刷新 Windows 分区表: {7}\r\n\r\n" +
+                "请再次核对目标磁盘，并选择要执行的操作：",
+                d.Index, d.Model, d.Size / 1073741824.0, letters, imageInfo.Path, imageInfo.Size / 1073741824.0,
                 chkVerify.Checked ? "是" : "否", chkUpdate.Checked ? "是" : "否");
-            DialogResult confirm = MessageBox.Show(this, msg, "最终确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            if (confirm != DialogResult.Yes) return;
+            bool proceed = ShowChoice("写入前再次提醒", msg, "继续写入（清空该 U 盘）", "取消", false, true);
+            if (!proceed)
+            {
+                Log("用户在写入前提醒弹窗选择取消");
+                return;
+            }
 
             busy = true;
             doneMessage = null;
@@ -1406,6 +1443,73 @@ namespace ShuyuanUsbMaker
         }
     }
 
+    /// <summary>
+    /// 统一的自定义确认/警告弹窗：显式按钮文案（避免“是/否”含义不清），默认按钮与取消键可配置。
+    /// </summary>
+    internal sealed class ChoiceDialog : Form
+    {
+        public ChoiceDialog(string title, string message, string acceptText, string cancelText, bool acceptIsDefault, bool destructiveAccept)
+        {
+            this.Text = title;
+            this.FormBorderStyle = FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.ShowInTaskbar = false;
+            this.StartPosition = FormStartPosition.CenterParent;
+            this.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
+            this.BackColor = Color.White;
+            this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+
+            PictureBox pic = new PictureBox();
+            pic.Image = SystemIcons.Warning.ToBitmap();
+            pic.Size = new Size(32, 32);
+            pic.Location = new Point(22, 24);
+            this.Controls.Add(pic);
+
+            const int TextWidth = 520;
+            Label lbl = new Label();
+            lbl.Text = message;
+            lbl.Font = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
+            lbl.AutoSize = false;
+            Size textSize = TextRenderer.MeasureText(message, lbl.Font, new Size(TextWidth, 2000), TextFormatFlags.WordBreak);
+            lbl.Size = new Size(TextWidth, textSize.Height + 6);
+            lbl.Location = new Point(68, 22);
+            this.Controls.Add(lbl);
+
+            Font btnFont = new Font("Microsoft YaHei UI", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
+            Button btnAccept = new Button();
+            btnAccept.Text = acceptText;
+            btnAccept.Font = new Font(btnFont, destructiveAccept ? FontStyle.Bold : FontStyle.Regular);
+            if (destructiveAccept)
+            {
+                btnAccept.BackColor = Color.FromArgb(180, 35, 35);
+                btnAccept.ForeColor = Color.White;
+                btnAccept.FlatStyle = FlatStyle.Flat;
+                btnAccept.FlatAppearance.BorderColor = Color.FromArgb(140, 20, 20);
+            }
+            int acceptWidth = Math.Max(150, TextRenderer.MeasureText(acceptText, btnAccept.Font).Width + 34);
+            int cancelWidth = Math.Max(110, TextRenderer.MeasureText(cancelText, btnFont).Width + 34);
+            int buttonTop = lbl.Top + lbl.Height + 16;
+            int clientWidth = Math.Max(600, 68 + TextWidth + 26);
+            btnAccept.SetBounds(clientWidth - 24 - cancelWidth - 12 - acceptWidth, buttonTop, acceptWidth, 32);
+            btnAccept.DialogResult = DialogResult.None;
+            btnAccept.Click += delegate { this.DialogResult = DialogResult.OK; this.Close(); };
+            this.Controls.Add(btnAccept);
+
+            Button btnCancel = new Button();
+            btnCancel.Text = cancelText;
+            btnCancel.Font = btnFont;
+            btnCancel.SetBounds(clientWidth - 24 - cancelWidth, buttonTop, cancelWidth, 32);
+            btnCancel.DialogResult = DialogResult.Cancel;
+            this.Controls.Add(btnCancel);
+
+            this.ClientSize = new Size(clientWidth, buttonTop + 32 + 20);
+            this.CancelButton = btnCancel;
+            this.AcceptButton = acceptIsDefault ? btnAccept : btnCancel;
+            this.ActiveControl = acceptIsDefault ? (Control)btnAccept : btnCancel;
+        }
+    }
+
     internal static class Program
     {
         internal static bool IsAdministrator()
@@ -1440,7 +1544,7 @@ namespace ShuyuanUsbMaker
             }
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.0.3";
+                string v = "shuyuan-usb-maker 2.0.4";
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
