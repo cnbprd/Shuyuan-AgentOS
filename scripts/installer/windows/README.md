@@ -26,6 +26,8 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 脚本做的事：只枚举 USB 磁盘 → 给无盘符的 FAT32 分区临时分配盘符 → 找 `SY-LOGS`（参考 `SY-INSTALL-TAG`）→ 复制到仓库 `install-logs/` → 补 `collected.json`（主机、U 盘型号/序列号、备注）→ 移除临时盘符。规则见 `install-logs/README.md`。
 
+**日落条款**：本要求只在第一版正式版发布前有效；正式版（正式 tag）发布后取消向仓库 `install-logs/` 提交，改为上传到新的日志归集位置（待定）。届时 `upload-install-log.sh` 会拒绝提交（exit 3）。
+
 ## SmartScreen 蓝色弹窗（未签名 exe）
 
 本 exe 未做代码签名。通过浏览器或聊天工具下载后首次运行时，Windows 可能显示蓝色“Windows 已保护你的电脑（未知发布者）”。这是 Windows 对“带网络锁定标记（Zone.Identifier）的未签名程序”的 SmartScreen 拦截，不是镜像或工具校验失败。

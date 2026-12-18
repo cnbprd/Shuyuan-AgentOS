@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # 把一份安装失败报告包（install-logs/<report-id>/）提交并推送到仓库。
 # 这是“安装报错必须上传日志”流程的最后一步；只允许提交 install-logs/ 下的目录。
+# 日落条款：本流程只适用于第一版正式版发布前。仓库出现正式版 tag（v[0-9]* 且不带
+#   -rc/-dev 等后缀）后默认拒绝提交（exit 3），改为上传到新的日志归集位置（待定）；
+#   过渡期确需提交设 SY_LOG_ALLOW_AFTER_RELEASE=1。
 # 用法: bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 #   环境变量 SY_LOG_NO_PUSH=1 只提交不推送（自测用）。
 set -euo pipefail
@@ -15,6 +18,16 @@ fi
 
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO_ROOT"
+
+# 日落条款：第一版正式版发布后，install-logs/ 入库要求取消。
+if [ "${SY_LOG_ALLOW_AFTER_RELEASE:-0}" != "1" ]; then
+    RELEASE_TAG=$(git tag -l 'v[0-9]*' | grep -Ev -- '-' | sort -V | tail -n 1 || true)
+    if [ -n "$RELEASE_TAG" ]; then
+        echo "ERROR: formal release tag '$RELEASE_TAG' exists; uploading to install-logs/ is retired after the first formal release. Use the new log destination (override for transition only: SY_LOG_ALLOW_AFTER_RELEASE=1)." >&2
+        exit 3
+    fi
+fi
+echo "NOTE: install-logs/ 是第一版正式版发布前的临时日志库；正式版发布后此入库要求取消，改为新位置上传。"
 
 case "$REPORT_ARG" in
     /*) ABS="$REPORT_ARG" ;;
