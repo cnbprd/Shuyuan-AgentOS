@@ -6,8 +6,20 @@
 
 - `release/installer/windows/shuyuan-usb-maker.exe`
 - `release/installer/windows/shuyuan-usb-maker.exe.sha256`
+- `release/installer/windows/run-unblocked.cmd`（解除网络锁定标记并启动 exe）
 - 源码：`scripts/installer/windows/ShuyuanUsbMaker.cs`
 - 构建：`powershell -ExecutionPolicy Bypass -File scripts\installer\windows\build-exe.ps1`
+
+## SmartScreen 蓝色弹窗（未签名 exe）
+
+本 exe 未做代码签名。通过浏览器或聊天工具下载后首次运行时，Windows 可能显示蓝色“Windows 已保护你的电脑（未知发布者）”。这是 Windows 对“带网络锁定标记（Zone.Identifier）的未签名程序”的 SmartScreen 拦截，不是镜像或工具校验失败。
+
+- 仅本次运行：点 **更多信息** → **仍要运行**。
+- 解除本机对该文件的后续拦截：右键 `shuyuan-usb-maker.exe` → **属性** → 勾选 **解除锁定** → 确定。
+- 或直接运行同目录 `run-unblocked.cmd`：它会调用 `Unblock-File` 解除 exe 的锁定标记并启动工具（该 cmd 自身若被系统询问一次，允许运行即可）。
+- 或手动执行：`powershell -NoProfile -Command "Unblock-File -LiteralPath '<exe路径>\shuyuan-usb-maker.exe'"`。
+- 若从本机 `release\installer\windows\` 直接运行，且文件无 `Zone.Identifier` 流，通常不会触发该弹窗（已核查当前构建产物无此流）。
+- 面向其他用户彻底消除未知发布者提示，需要 OV/EV 代码签名证书对 exe 签名；当前仓库未配置证书，不伪造签名。
 
 ## 使用步骤
 
@@ -24,7 +36,7 @@
 - 只枚举 `Win32_DiskDrive.InterfaceType = USB` 的磁盘，并排除系统盘所在磁盘。
 - 写入前校验镜像与旁路 `.sha256`，并要求输入 `INSTALL`、二次确认磁盘信息。
 - 写入使用 `\\.\PhysicalDriveN` 整盘 raw 写入（DD 语义），先锁定/卸载目标盘卷；不操作分区号。
-- 写入后可选读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，请以本目录 README 与 `.sha256` 核对。
+- 写入后可选读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，按上文“SmartScreen 蓝色弹窗”处理，并以本目录 README 与 `.sha256` 核对。
 - 若 U 盘容量大于镜像，GPT 备份头位于镜像末尾；多数 UEFI 固件按主 GPT 启动，工具不自动扩展 GPT。
 
 ## 命令行校验（可选）

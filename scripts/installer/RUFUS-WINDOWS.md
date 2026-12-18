@@ -4,7 +4,7 @@
 
 ## 首选：shuyuan-usb-maker.exe
 
-1. 运行 `release/installer/windows/shuyuan-usb-maker.exe`（无需安装，Windows 自带 .NET Framework 4.x 即可）。
+1. 运行 `release/installer/windows/shuyuan-usb-maker.exe`（无需安装，Windows 自带 .NET Framework 4.x 即可）。若出现蓝色 SmartScreen“已保护你的电脑”：点“更多信息→仍要运行”，或先右键 exe → 属性 → 勾选“解除锁定”，或运行同目录 `run-unblocked.cmd` 自动解除锁定并启动（详见 `scripts/installer/windows/README.md`）。
 2. 确认/选择 `shuyuan-install-usb.img`，点击 **校验镜像**（SHA-256 + GPT + p1 EF00）。
 3. 插入 U 盘，点击 **刷新列表**，选中 USB 整盘（系统盘已排除）。
 4. 输入 `INSTALL` 解锁，点击 **开始写入 U 盘**；按提示以管理员身份重启；再次确认目标磁盘。
