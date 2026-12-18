@@ -1,7 +1,11 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具（Windows WinForms，.NET Framework 4.x，C# 5）
-// 功能：校验 raw GPT 镜像（SHA-256 + GPT + p1 EF00），枚举 USB 整盘，DD 模式写入并可选读回校验。
+// 枢元 OS 安装 U 盘制作工具 v2.0（Windows WinForms，.NET Framework 4.x，C# 5）
+// 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
+//       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
+// 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
+//   设备/镜像/设置/状态分区、状态横幅、日志面板、拖放镜像、写入后刷新分区表、
+//   自动校验镜像、速度与剩余时间显示。
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -21,8 +25,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -32,6 +36,7 @@ namespace ShuyuanUsbMaker
         public long Size;
         public string Sha256;
         public bool HasSidecar;
+        public ulong TotalSectors;
     }
 
     internal sealed class DiskInfo
@@ -40,11 +45,13 @@ namespace ShuyuanUsbMaker
         public string Model;
         public long Size;
         public string InterfaceType;
+        public string Letters;
 
         public override string ToString()
         {
-            return string.Format("PhysicalDrive{0} | {1} | {2:F2} GiB | {3}",
-                Index, Model, Size / 1073741824.0, InterfaceType);
+            string letters = string.IsNullOrEmpty(Letters) ? "无盘符" : Letters;
+            return string.Format("PhysicalDrive{0} | {1} | {2:F2} GiB | {3} | {4}",
+                Index, Model, Size / 1073741824.0, letters, InterfaceType);
         }
     }
 
@@ -55,6 +62,7 @@ namespace ShuyuanUsbMaker
         public string ExpectedSha256;
         public int DiskIndex;
         public bool VerifyAfter;
+        public bool UpdateProperties;
         public BackgroundWorker Worker;
     }
 
@@ -67,6 +75,8 @@ namespace ShuyuanUsbMaker
         public const uint OPEN_EXISTING = 3;
         public const uint FSCTL_LOCK_VOLUME = 0x00090018;
         public const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
+        // 使缓存的分区表失效并重新枚举设备（winioctl.h: IOCTL_DISK_UPDATE_PROPERTIES）
+        public const uint IOCTL_DISK_UPDATE_PROPERTIES = 0x00070160;
         public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -85,6 +95,37 @@ namespace ShuyuanUsbMaker
         public static int LastError()
         {
             return Marshal.GetLastWin32Error();
+        }
+    }
+
+    internal static class Crc32
+    {
+        private static readonly uint[] Table = BuildTable();
+
+        private static uint[] BuildTable()
+        {
+            uint[] t = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint c = i;
+                for (int k = 0; k < 8; k++)
+                {
+                    if ((c & 1) != 0) c = 0xEDB88320u ^ (c >> 1);
+                    else c = c >> 1;
+                }
+                t[i] = c;
+            }
+            return t;
+        }
+
+        public static uint Compute(byte[] data, int offset, int count)
+        {
+            uint c = 0xFFFFFFFFu;
+            for (int i = 0; i < count; i++)
+            {
+                c = Table[(c ^ data[offset + i]) & 0xFF] ^ (c >> 8);
+            }
+            return c ^ 0xFFFFFFFFu;
         }
     }
 
@@ -110,6 +151,11 @@ namespace ShuyuanUsbMaker
                 if (fi.Length < 4096)
                 {
                     error = "镜像文件过小，不像 raw 磁盘镜像";
+                    return null;
+                }
+                if ((fi.Length % 512) != 0)
+                {
+                    error = "镜像大小不是 512 字节扇区的整数倍";
                     return null;
                 }
 
@@ -141,6 +187,7 @@ namespace ShuyuanUsbMaker
                     return null;
                 }
 
+                ulong totalSectors = (ulong)(fi.Length / 512);
                 using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     byte[] mbr = new byte[512];
@@ -151,6 +198,7 @@ namespace ShuyuanUsbMaker
                         error = "镜像缺少 MBR 55AA 签名";
                         return null;
                     }
+
                     byte[] hdr = new byte[512];
                     fs.Seek(512, SeekOrigin.Begin);
                     ReadFull(fs, hdr, 512);
@@ -159,24 +207,101 @@ namespace ShuyuanUsbMaker
                         error = "镜像缺少 GPT 'EFI PART' 签名（需要 GPT + UEFI 布局）";
                         return null;
                     }
+
+                    uint headerSize = BitConverter.ToUInt32(hdr, 12);
+                    uint headerCrc = BitConverter.ToUInt32(hdr, 16);
+                    ulong myLba = BitConverter.ToUInt64(hdr, 24);
+                    ulong altLba = BitConverter.ToUInt64(hdr, 32);
                     ulong entriesLba = BitConverter.ToUInt64(hdr, 72);
                     uint numEntries = BitConverter.ToUInt32(hdr, 80);
                     uint entrySize = BitConverter.ToUInt32(hdr, 84);
-                    if (numEntries < 1 || entrySize < 128 || entriesLba == 0 || entriesLba > (ulong)(fi.Length / 512))
+                    uint entriesCrc = BitConverter.ToUInt32(hdr, 88);
+
+                    if (headerSize < 92 || headerSize > 512)
                     {
-                        error = "镜像 GPT 头字段异常";
+                        error = "GPT 头 headerSize 异常: " + headerSize;
                         return null;
                     }
-                    byte[] entry = new byte[128];
+                    if (myLba != 1)
+                    {
+                        error = "GPT 头 myLBA 应为 1，实际 " + myLba;
+                        return null;
+                    }
+                    if (numEntries < 1 || numEntries > 4096 || entrySize < 128 || entrySize > 1024)
+                    {
+                        error = "镜像 GPT 头字段异常（分区项数量/大小）";
+                        return null;
+                    }
+                    if (entriesLba <= 1 || entriesLba >= totalSectors)
+                    {
+                        error = "镜像 GPT 分区表位置超出镜像范围";
+                        return null;
+                    }
+
+                    byte[] hdrCopy = new byte[headerSize];
+                    Array.Copy(hdr, 0, hdrCopy, 0, (int)headerSize);
+                    hdrCopy[16] = 0; hdrCopy[17] = 0; hdrCopy[18] = 0; hdrCopy[19] = 0;
+                    uint calcHeaderCrc = Crc32.Compute(hdrCopy, 0, (int)headerSize);
+                    if (calcHeaderCrc != headerCrc)
+                    {
+                        error = "GPT 主头 CRC32 不符（头损坏）";
+                        return null;
+                    }
+
+                    long entriesBytesLong = (long)numEntries * (long)entrySize;
+                    if (entriesBytesLong <= 0 || entriesBytesLong > 4L * 1024L * 1024L)
+                    {
+                        error = "镜像 GPT 分区表长度异常";
+                        return null;
+                    }
+                    byte[] entries = new byte[entriesBytesLong];
                     fs.Seek((long)(entriesLba * 512UL), SeekOrigin.Begin);
-                    ReadFull(fs, entry, 128);
+                    ReadFull(fs, entries, entries.Length);
+                    uint calcEntriesCrc = Crc32.Compute(entries, 0, entries.Length);
+                    if (calcEntriesCrc != entriesCrc)
+                    {
+                        error = "GPT 分区表项 CRC32 不符（分区表损坏）";
+                        return null;
+                    }
+
                     for (int i = 0; i < 16; i++)
                     {
-                        if (entry[i] != EspTypeGuid[i])
+                        if (entries[i] != EspTypeGuid[i])
                         {
                             error = "镜像 p1 不是 EFI System (EF00) 分区";
                             return null;
                         }
+                    }
+
+                    if (altLba != totalSectors - 1)
+                    {
+                        error = string.Format("GPT 主头 alternateLBA={0} 与镜像总扇区 {1} 不匹配（镜像可能被截断或有尾部附加数据）",
+                            altLba, totalSectors);
+                        return null;
+                    }
+                    byte[] backup = new byte[512];
+                    fs.Seek((long)(altLba * 512UL), SeekOrigin.Begin);
+                    ReadFull(fs, backup, 512);
+                    if (Encoding.ASCII.GetString(backup, 0, 8) != "EFI PART")
+                    {
+                        error = "镜像末尾缺少 GPT 备份头（镜像可能被截断）";
+                        return null;
+                    }
+                    uint bHeaderSize = BitConverter.ToUInt32(backup, 12);
+                    uint bHeaderCrc = BitConverter.ToUInt32(backup, 16);
+                    ulong bMyLba = BitConverter.ToUInt64(backup, 24);
+                    if (bHeaderSize < 92 || bHeaderSize > 512 || bMyLba != altLba)
+                    {
+                        error = "GPT 备份头字段异常";
+                        return null;
+                    }
+                    byte[] bCopy = new byte[bHeaderSize];
+                    Array.Copy(backup, 0, bCopy, 0, (int)bHeaderSize);
+                    bCopy[16] = 0; bCopy[17] = 0; bCopy[18] = 0; bCopy[19] = 0;
+                    if (Crc32.Compute(bCopy, 0, (int)bHeaderSize) != bHeaderCrc)
+                    {
+                        error = "GPT 备份头 CRC32 不符（备份头损坏）";
+                        return null;
                     }
                 }
 
@@ -185,6 +310,7 @@ namespace ShuyuanUsbMaker
                 info.Size = fi.Length;
                 info.Sha256 = actual;
                 info.HasSidecar = hasSidecar;
+                info.TotalSectors = totalSectors;
                 return info;
             }
             catch (Exception ex)
@@ -291,6 +417,7 @@ namespace ShuyuanUsbMaker
                         d.Model = Convert.ToString(mo["Model"]).Trim();
                         d.Size = size;
                         d.InterfaceType = iface;
+                        d.Letters = string.Join(",", GetDriveLettersForDisk(idx).ToArray());
                         list.Add(d);
                     }
                 }
@@ -331,6 +458,14 @@ namespace ShuyuanUsbMaker
     {
         private const long MinDiskBytes = 4L * 1024L * 1024L * 1024L;
 
+        private static string FormatEta(double seconds)
+        {
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0) return "--:--";
+            int s = (int)Math.Ceiling(seconds);
+            if (s >= 3600) return string.Format("{0}:{1:D2}:{2:D2}", s / 3600, (s % 3600) / 60, s % 60);
+            return string.Format("{0}:{1:D2}", s / 60, s % 60);
+        }
+
         public static void Write(WriteJob job)
         {
             if (job.ImageSize <= 0) throw new InvalidOperationException("镜像大小无效");
@@ -367,6 +502,8 @@ namespace ShuyuanUsbMaker
                 {
                     byte[] buf = new byte[1048576];
                     long done = 0;
+                    int lastPct = -1;
+                    Stopwatch sw = Stopwatch.StartNew();
                     int n;
                     while ((n = src.Read(buf, 0, buf.Length)) > 0)
                     {
@@ -375,11 +512,32 @@ namespace ShuyuanUsbMaker
                         if (job.Worker != null)
                         {
                             int pct = (int)(done * 100 / job.ImageSize);
-                            job.Worker.ReportProgress(Math.Min(100, pct),
-                                string.Format("正在写入: {0:F1} / {1:F1} MiB", done / 1048576.0, job.ImageSize / 1048576.0));
+                            if (pct != lastPct)
+                            {
+                                lastPct = pct;
+                                double sec = Math.Max(0.001, sw.Elapsed.TotalSeconds);
+                                double mibps = (done / 1048576.0) / sec;
+                                double remain = (job.ImageSize - done) / 1048576.0 / Math.Max(0.1, mibps);
+                                job.Worker.ReportProgress(Math.Min(100, pct),
+                                    string.Format("正在写入… {0:F1}/{1:F1} MiB  {2:F1} MiB/s  剩余约 {3}",
+                                        done / 1048576.0, job.ImageSize / 1048576.0, mibps, FormatEta(remain)));
+                            }
                         }
                     }
                     dst.Flush(true);
+                    sw.Stop();
+
+                    if (job.UpdateProperties)
+                    {
+                        uint ret2;
+                        NativeMethods.DeviceIoControl(h, NativeMethods.IOCTL_DISK_UPDATE_PROPERTIES,
+                            IntPtr.Zero, 0, IntPtr.Zero, 0, out ret2, IntPtr.Zero);
+                    }
+
+                    if (job.Worker != null)
+                    {
+                        job.Worker.ReportProgress(100, string.Format("写入完成（{0:F1} MiB，用时 {1:F1}s）", job.ImageSize / 1048576.0, sw.Elapsed.TotalSeconds));
+                    }
                 }
 
                 if (job.VerifyAfter)
@@ -395,6 +553,8 @@ namespace ShuyuanUsbMaker
                     {
                         byte[] buf = new byte[1048576];
                         long done = 0;
+                        int lastPct = -1;
+                        Stopwatch sw = Stopwatch.StartNew();
                         while (done < job.ImageSize)
                         {
                             int want = (int)Math.Min((long)buf.Length, job.ImageSize - done);
@@ -405,17 +565,26 @@ namespace ShuyuanUsbMaker
                             if (job.Worker != null)
                             {
                                 int pct = (int)(done * 100 / job.ImageSize);
-                                job.Worker.ReportProgress(100 + Math.Min(100, pct),
-                                    string.Format("正在读回校验: {0:F1} / {1:F1} MiB", done / 1048576.0, job.ImageSize / 1048576.0));
+                                if (pct != lastPct)
+                                {
+                                    lastPct = pct;
+                                    double sec = Math.Max(0.001, sw.Elapsed.TotalSeconds);
+                                    double mibps = (done / 1048576.0) / sec;
+                                    double remain = (job.ImageSize - done) / 1048576.0 / Math.Max(0.1, mibps);
+                                    job.Worker.ReportProgress(100 + Math.Min(100, pct),
+                                        string.Format("正在读回校验… {0:F1}/{1:F1} MiB  {2:F1} MiB/s  剩余约 {3}",
+                                            done / 1048576.0, job.ImageSize / 1048576.0, mibps, FormatEta(remain)));
+                                }
                             }
                         }
                         sha.TransformFinalBlock(new byte[0], 0, 0);
+                        sw.Stop();
                         string got = ImageValidator.ToHex(sha.Hash);
                         if (!string.Equals(got, job.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidOperationException("读回 SHA-256 不一致\r\n期望: " + job.ExpectedSha256 + "\r\n实际: " + got);
                     }
                 }
-                if (job.Worker != null) job.Worker.ReportProgress(200, "写入完成");
+                if (job.Worker != null) job.Worker.ReportProgress(200, "写入并校验完成");
             }
             finally
             {
@@ -439,155 +608,238 @@ namespace ShuyuanUsbMaker
         private Label lblDiskInfo;
         private TextBox txtConfirm;
         private CheckBox chkVerify;
+        private CheckBox chkUpdate;
         private Button btnWrite;
+        private Label lblBanner;
         private Label lblProgress;
         private ProgressBar pb;
+        private TextBox txtLog;
+        private Button btnCopyLog;
+        private Button btnSaveLog;
+        private Label lblFooter;
         private BackgroundWorker validateWorker;
         private BackgroundWorker writeWorker;
         private ImageInfo imageInfo;
         private List<DiskInfo> disks;
+        private WriteJob activeJob;
         private bool busy;
+        private bool validating;
+        private string doneMessage;
+        private int lastWriteBucket = -1;
+        private int lastVerifyBucket = -1;
+        private readonly string logFilePath;
 
         public MainForm(string initialImagePath)
         {
             initialImage = initialImagePath;
+            logFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shuyuan-usb-maker.log");
             InitializeComponent();
             this.Load += OnFormLoad;
         }
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具";
-            this.ClientSize = new Size(760, 560);
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0";
+            this.ClientSize = new Size(900, 790);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
             this.StartPosition = FormStartPosition.CenterScreen;
             this.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             this.AutoScaleMode = AutoScaleMode.Font;
+            this.AllowDrop = true;
+            this.DragEnter += OnFormDragEnter;
+            this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具（GPT + UEFI / raw DD）";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
-            title.SetBounds(16, 12, 720, 28);
+            title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
 
             Label intro = new Label();
-            intro.Text = "将预构建的 shuyuan-install-usb.img 原样写入整块 U 盘。未签名镜像，3A6000 需关闭 Secure Boot 与 CSM。";
+            intro.Text = "将 shuyuan-install-usb.img 原样写入整块 U 盘（DD 镜像模式）。仅列出 USB 磁盘并排除系统盘；未签名镜像需在 3A6000 关闭 Secure Boot 与 CSM。";
             intro.ForeColor = Color.DimGray;
-            intro.SetBounds(16, 42, 720, 22);
+            intro.SetBounds(16, 38, 868, 20);
             this.Controls.Add(intro);
 
+            // ---- 1. 设备（Rufus 顶部“设备”区）----
+            GroupBox gbDevice = new GroupBox();
+            gbDevice.Text = "设备";
+            gbDevice.SetBounds(16, 64, 868, 124);
+            this.Controls.Add(gbDevice);
+
+            Label lblDev = new Label();
+            lblDev.Text = "设备（仅 USB 整盘，系统盘已排除）";
+            lblDev.SetBounds(12, 22, 360, 18);
+            gbDevice.Controls.Add(lblDev);
+
+            cmbDisk = new ComboBox();
+            cmbDisk.DropDownStyle = ComboBoxStyle.DropDownList;
+            cmbDisk.SetBounds(12, 42, 722, 26);
+            cmbDisk.SelectedIndexChanged += OnDiskSelectionChanged;
+            gbDevice.Controls.Add(cmbDisk);
+
+            btnRefresh = new Button();
+            btnRefresh.Text = "刷新设备";
+            btnRefresh.SetBounds(744, 40, 112, 28);
+            btnRefresh.Click += OnRefreshClick;
+            gbDevice.Controls.Add(btnRefresh);
+
+            lblDiskInfo = new Label();
+            lblDiskInfo.Text = "未发现 USB 磁盘。请插入 U 盘后点击“刷新设备”。";
+            lblDiskInfo.SetBounds(12, 74, 844, 20);
+            gbDevice.Controls.Add(lblDiskInfo);
+
+            Label lblDiskWarn = new Label();
+            lblDiskWarn.Text = "警告：写入会彻底清空整块 U 盘（包括所有分区与数据）；请确认不是系统盘或数据备份盘。";
+            lblDiskWarn.ForeColor = Color.Firebrick;
+            lblDiskWarn.SetBounds(12, 96, 844, 20);
+            gbDevice.Controls.Add(lblDiskWarn);
+
+            // ---- 2. 镜像文件（Rufus “引导选择”）----
             GroupBox gbImage = new GroupBox();
-            gbImage.Text = "1. 选择并校验安装镜像";
-            gbImage.SetBounds(16, 72, 728, 132);
+            gbImage.Text = "镜像文件（引导选择）";
+            gbImage.SetBounds(16, 194, 868, 144);
             this.Controls.Add(gbImage);
 
             txtImage = new TextBox();
-            txtImage.SetBounds(12, 28, 600, 24);
-            txtImage.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            txtImage.SetBounds(12, 42, 722, 24);
             txtImage.TextChanged += OnImageTextChanged;
             gbImage.Controls.Add(txtImage);
 
             btnBrowse = new Button();
-            btnBrowse.Text = "浏览...";
-            btnBrowse.SetBounds(620, 27, 96, 26);
-            btnBrowse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            btnBrowse.Text = "选择...";
+            btnBrowse.SetBounds(744, 40, 112, 28);
             btnBrowse.Click += OnBrowseClick;
             gbImage.Controls.Add(btnBrowse);
 
             btnValidate = new Button();
             btnValidate.Text = "校验镜像";
-            btnValidate.SetBounds(12, 62, 96, 28);
+            btnValidate.SetBounds(12, 74, 112, 28);
             btnValidate.Click += OnValidateClick;
             gbImage.Controls.Add(btnValidate);
 
             lblImageInfo = new Label();
-            lblImageInfo.Text = "尚未校验镜像。校验项：SHA-256（若有 .sha256）、MBR/GPT 签名、p1 EFI System 分区。";
-            lblImageInfo.SetBounds(120, 60, 596, 58);
-            lblImageInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            lblImageInfo.Text = "尚未校验镜像。校验项：SHA-256（若有 .sha256）、MBR/GPT 签名、GPT 主/备头 CRC32、p1 EFI System (EF00)。";
+            lblImageInfo.SetBounds(134, 70, 722, 66);
+            lblImageInfo.Font = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
             lblImageInfo.ForeColor = Color.DimGray;
+            lblImageInfo.AutoEllipsis = true;
             gbImage.Controls.Add(lblImageInfo);
 
-            GroupBox gbDisk = new GroupBox();
-            gbDisk.Text = "2. 选择目标 U 盘（仅列出 USB 磁盘，系统盘已排除）";
-            gbDisk.SetBounds(16, 214, 728, 154);
-            this.Controls.Add(gbDisk);
+            // ---- 3. 写入设置（Rufus 风格的分区方案/目标系统展示 + 高级选项）----
+            GroupBox gbSettings = new GroupBox();
+            gbSettings.Text = "写入设置";
+            gbSettings.SetBounds(16, 344, 868, 126);
+            this.Controls.Add(gbSettings);
 
-            cmbDisk = new ComboBox();
-            cmbDisk.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbDisk.SetBounds(12, 28, 600, 24);
-            cmbDisk.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            cmbDisk.SelectedIndexChanged += OnDiskSelectionChanged;
-            gbDisk.Controls.Add(cmbDisk);
-
-            btnRefresh = new Button();
-            btnRefresh.Text = "刷新列表";
-            btnRefresh.SetBounds(620, 27, 96, 26);
-            btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            btnRefresh.Click += OnRefreshClick;
-            gbDisk.Controls.Add(btnRefresh);
-
-            lblDiskInfo = new Label();
-            lblDiskInfo.Text = "请选择 USB 整盘。";
-            lblDiskInfo.SetBounds(12, 62, 704, 44);
-            lblDiskInfo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            gbDisk.Controls.Add(lblDiskInfo);
-
-            Label lblWarn = new Label();
-            lblWarn.Text = "警告：写入会彻底清空整块 U 盘（包括所有分区与数据）；请确认不是系统盘或数据备份盘。";
-            lblWarn.ForeColor = Color.Firebrick;
-            lblWarn.SetBounds(12, 112, 704, 24);
-            lblWarn.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            gbDisk.Controls.Add(lblWarn);
-
-            GroupBox gbWrite = new GroupBox();
-            gbWrite.Text = "3. 确认并写入";
-            gbWrite.SetBounds(16, 378, 728, 166);
-            this.Controls.Add(gbWrite);
-
-            Label lblConfirm = new Label();
-            lblConfirm.Text = "输入 INSTALL 解锁写入：";
-            lblConfirm.SetBounds(12, 30, 160, 24);
-            gbWrite.Controls.Add(lblConfirm);
-
-            txtConfirm = new TextBox();
-            txtConfirm.SetBounds(176, 28, 160, 24);
-            txtConfirm.TextChanged += OnConfirmChanged;
-            gbWrite.Controls.Add(txtConfirm);
+            Label lblSpec = new Label();
+            lblSpec.Text = "分区方案: GPT    |    目标系统: UEFI (non-CSM)    |    写入模式: DD 镜像模式（raw 直写整盘）    |    文件系统: FAT32（ESP 原样保留）";
+            lblSpec.ForeColor = Color.FromArgb(70, 70, 70);
+            lblSpec.SetBounds(12, 24, 844, 20);
+            gbSettings.Controls.Add(lblSpec);
 
             chkVerify = new CheckBox();
             chkVerify.Text = "写入后读回校验 SHA-256（较慢，推荐）";
-            chkVerify.SetBounds(352, 27, 300, 24);
+            chkVerify.SetBounds(12, 52, 360, 22);
             chkVerify.Checked = true;
-            gbWrite.Controls.Add(chkVerify);
+            gbSettings.Controls.Add(chkVerify);
 
-            btnWrite = new Button();
-            btnWrite.Text = "开始写入 U 盘";
-            btnWrite.SetBounds(12, 66, 160, 34);
-            btnWrite.Enabled = false;
-            btnWrite.Click += OnWriteClick;
-            gbWrite.Controls.Add(btnWrite);
+            chkUpdate = new CheckBox();
+            chkUpdate.Text = "写入后刷新 Windows 分区表（无需重插即可识别新分区）";
+            chkUpdate.SetBounds(390, 52, 466, 22);
+            chkUpdate.Checked = true;
+            gbSettings.Controls.Add(chkUpdate);
+
+            Label lblConfirm = new Label();
+            lblConfirm.Text = "输入 INSTALL 解锁写入：";
+            lblConfirm.SetBounds(12, 88, 170, 22);
+            gbSettings.Controls.Add(lblConfirm);
+
+            txtConfirm = new TextBox();
+            txtConfirm.SetBounds(186, 86, 150, 24);
+            txtConfirm.TextChanged += OnConfirmChanged;
+            gbSettings.Controls.Add(txtConfirm);
+
+            Label lblDragHint = new Label();
+            lblDragHint.Text = "提示：也可以把 .img 镜像文件直接拖进本窗口。";
+            lblDragHint.ForeColor = Color.DimGray;
+            lblDragHint.SetBounds(352, 88, 504, 22);
+            gbSettings.Controls.Add(lblDragHint);
+
+            // ---- 4. 状态（Rufus 的大状态横幅 + 进度）----
+            GroupBox gbStatus = new GroupBox();
+            gbStatus.Text = "状态";
+            gbStatus.SetBounds(16, 476, 868, 118);
+            this.Controls.Add(gbStatus);
+
+            lblBanner = new Label();
+            lblBanner.Text = "请插入 USB 设备";
+            lblBanner.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
+            lblBanner.TextAlign = ContentAlignment.MiddleCenter;
+            lblBanner.BackColor = Color.FromArgb(110, 110, 110);
+            lblBanner.ForeColor = Color.White;
+            lblBanner.SetBounds(12, 24, 684, 34);
+            gbStatus.Controls.Add(lblBanner);
 
             lblProgress = new Label();
             lblProgress.Text = "就绪。";
-            lblProgress.SetBounds(184, 68, 528, 30);
-            lblProgress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            gbWrite.Controls.Add(lblProgress);
+            lblProgress.SetBounds(12, 64, 684, 20);
+            gbStatus.Controls.Add(lblProgress);
 
             pb = new ProgressBar();
-            pb.SetBounds(12, 112, 700, 22);
+            pb.SetBounds(12, 88, 684, 18);
             pb.Minimum = 0;
             pb.Maximum = 200;
             pb.Value = 0;
-            pb.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            gbWrite.Controls.Add(pb);
+            gbStatus.Controls.Add(pb);
 
-            Label lblFoot = new Label();
-            lblFoot.Text = "写完后请安全弹出并重新插拔 U 盘；在 3A6000 启动菜单选择带 UEFI: 前缀的 U 盘。";
-            lblFoot.ForeColor = Color.DimGray;
-            lblFoot.SetBounds(16, 552, 728, 20);
-            this.Controls.Add(lblFoot);
-            this.ClientSize = new Size(760, 580);
+            btnWrite = new Button();
+            btnWrite.Text = "开 始";
+            btnWrite.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
+            btnWrite.SetBounds(708, 24, 148, 82);
+            btnWrite.Enabled = false;
+            btnWrite.Click += OnWriteClick;
+            gbStatus.Controls.Add(btnWrite);
+
+            // ---- 5. 日志（借鉴 Rufus 的活动日志）----
+            GroupBox gbLog = new GroupBox();
+            gbLog.Text = "日志";
+            gbLog.SetBounds(16, 600, 868, 152);
+            this.Controls.Add(gbLog);
+
+            txtLog = new TextBox();
+            txtLog.Multiline = true;
+            txtLog.ReadOnly = true;
+            txtLog.ScrollBars = ScrollBars.Vertical;
+            txtLog.BackColor = Color.White;
+            txtLog.Font = new Font("Consolas", 8.25F, FontStyle.Regular, GraphicsUnit.Point);
+            txtLog.SetBounds(12, 22, 844, 94);
+            gbLog.Controls.Add(txtLog);
+
+            btnCopyLog = new Button();
+            btnCopyLog.Text = "复制日志";
+            btnCopyLog.SetBounds(12, 120, 100, 24);
+            btnCopyLog.Click += OnCopyLogClick;
+            gbLog.Controls.Add(btnCopyLog);
+
+            btnSaveLog = new Button();
+            btnSaveLog.Text = "保存日志...";
+            btnSaveLog.SetBounds(118, 120, 100, 24);
+            btnSaveLog.Click += OnSaveLogClick;
+            gbLog.Controls.Add(btnSaveLog);
+
+            Label lblLogHint = new Label();
+            lblLogHint.Text = "日志自动追加到 exe 同目录 shuyuan-usb-maker.log；“开始”按钮在镜像校验通过并输入 INSTALL 后启用。";
+            lblLogHint.ForeColor = Color.DimGray;
+            lblLogHint.SetBounds(228, 122, 628, 20);
+            gbLog.Controls.Add(lblLogHint);
+
+            lblFooter = new Label();
+            lblFooter.Text = "发现 0 个 USB 设备";
+            lblFooter.ForeColor = Color.DimGray;
+            lblFooter.SetBounds(16, 760, 868, 20);
+            this.Controls.Add(lblFooter);
 
             validateWorker = new BackgroundWorker();
             validateWorker.WorkerReportsProgress = false;
@@ -601,8 +853,26 @@ namespace ShuyuanUsbMaker
             writeWorker.RunWorkerCompleted += WriteWorkerCompleted;
         }
 
+        private void OnFormDragEnter(object sender, DragEventArgs e)
+        {
+            if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+            else e.Effect = DragDropEffects.None;
+        }
+
+        private void OnFormDragDrop(object sender, DragEventArgs e)
+        {
+            if (busy) return;
+            string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (files == null || files.Length == 0) return;
+            if (!File.Exists(files[0])) return;
+            txtImage.Text = files[0];
+            Log("拖入镜像: " + files[0]);
+            StartValidate();
+        }
+
         private void OnFormLoad(object sender, EventArgs e)
         {
+            Log("枢元 OS 安装 U 盘制作工具 v2.0 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -620,14 +890,20 @@ namespace ShuyuanUsbMaker
             }
             if (!string.IsNullOrEmpty(img)) txtImage.Text = img;
             RefreshDisks();
+            Log(string.Format("发现 {0} 个 USB 设备", disks == null ? 0 : disks.Count));
+            if (txtImage.TextLength > 0 && File.Exists(txtImage.Text.Trim()))
+            {
+                StartValidate();
+            }
         }
 
         private void OnImageTextChanged(object sender, EventArgs e)
         {
             imageInfo = null;
+            doneMessage = null;
             lblImageInfo.ForeColor = Color.DimGray;
-            lblImageInfo.Text = "镜像已改变，请点击“校验镜像”。";
-            UpdateWriteEnabled();
+            lblImageInfo.Text = "镜像已改变，正在等待校验或请点击“校验镜像”。";
+            UpdateUi();
         }
 
         private void OnBrowseClick(object sender, EventArgs e)
@@ -643,6 +919,8 @@ namespace ShuyuanUsbMaker
                 if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
                     txtImage.Text = dlg.FileName;
+                    Log("选择镜像: " + dlg.FileName);
+                    StartValidate();
                 }
             }
         }
@@ -656,10 +934,22 @@ namespace ShuyuanUsbMaker
                 MessageBox.Show(this, "请先选择镜像文件。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            validateWorker.RunWorkerAsync(path);
-            btnValidate.Enabled = false;
+            StartValidate();
+        }
+
+        private void StartValidate()
+        {
+            string path = txtImage.Text.Trim();
+            if (path.Length == 0) return;
+            if (busy || validateWorker.IsBusy) return;
+            doneMessage = null;
+            validating = true;
+            imageInfo = null;
             lblImageInfo.ForeColor = Color.DimGray;
-            lblImageInfo.Text = "正在校验镜像（计算 SHA-256）...";
+            lblImageInfo.Text = "正在校验镜像（SHA-256 / GPT CRC32 / 备份头 / 分区）...";
+            Log("开始校验镜像: " + path);
+            validateWorker.RunWorkerAsync(path);
+            UpdateUi();
         }
 
         private void ValidateWorkerDoWork(object sender, DoWorkEventArgs e)
@@ -672,13 +962,14 @@ namespace ShuyuanUsbMaker
 
         private void ValidateWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
         {
-            btnValidate.Enabled = true;
+            validating = false;
             if (e.Error != null)
             {
                 lblImageInfo.ForeColor = Color.Firebrick;
                 lblImageInfo.Text = "校验异常: " + e.Error.Message;
                 imageInfo = null;
-                UpdateWriteEnabled();
+                Log("校验异常: " + e.Error.Message);
+                UpdateUi();
                 return;
             }
             object[] arr = (object[])e.Result;
@@ -690,6 +981,7 @@ namespace ShuyuanUsbMaker
                 imageInfo = null;
                 lblImageInfo.ForeColor = Color.Firebrick;
                 lblImageInfo.Text = "校验失败: " + err;
+                Log("校验失败: " + err.Replace("\r\n", " | "));
             }
             else if (!string.Equals(path, txtImage.Text.Trim(), StringComparison.OrdinalIgnoreCase) &&
                      !string.Equals(info.Path, txtImage.Text.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -697,42 +989,59 @@ namespace ShuyuanUsbMaker
                 imageInfo = null;
                 lblImageInfo.ForeColor = Color.Firebrick;
                 lblImageInfo.Text = "镜像路径已变化，请重新校验。";
+                Log("镜像路径已变化，丢弃本次校验结果");
             }
             else
             {
                 imageInfo = info;
                 lblImageInfo.ForeColor = Color.DarkGreen;
-                lblImageInfo.Text = string.Format("校验通过: {0} bytes | SHA-256 {1}{2}\r\nGPT 有效，p1 = EFI System (EF00)",
-                    info.Size, info.Sha256, info.HasSidecar ? "（已匹配 .sha256）" : "（无旁路 .sha256）");
+                lblImageInfo.Text = string.Format(
+                    "校验通过 ✓  大小 {0:F2} GiB | GPT 主/备份头与 CRC32 正常 | p1 = EFI System (EF00)\r\nSHA-256 {1}{2}",
+                    info.Size / 1073741824.0, info.Sha256,
+                    info.HasSidecar ? "（已匹配 .sha256）" : "（无旁路 .sha256）");
+                Log(string.Format("校验通过: {0} bytes ({1:F2} GiB), SHA-256 {2}{3}; GPT 主/备头、CRC32、p1 EF00 均通过",
+                    info.Size, info.Size / 1073741824.0, info.Sha256,
+                    info.HasSidecar ? "（匹配 .sha256）" : "（无旁路 .sha256）"));
             }
-            UpdateWriteEnabled();
+            UpdateUi();
         }
 
         private void OnRefreshClick(object sender, EventArgs e)
         {
+            doneMessage = null;
             RefreshDisks();
+            Log(string.Format("刷新设备列表: 发现 {0} 个 USB 设备", disks == null ? 0 : disks.Count));
         }
 
         private void RefreshDisks()
         {
+            DiskInfo previous = cmbDisk.SelectedItem as DiskInfo;
+            int prevIdx = previous != null ? previous.Index : -1;
             disks = DiskEnumerator.GetUsbDisks();
             cmbDisk.Items.Clear();
             foreach (DiskInfo d in disks) cmbDisk.Items.Add(d);
             if (cmbDisk.Items.Count > 0)
             {
-                cmbDisk.SelectedIndex = 0;
+                int sel = 0;
+                if (prevIdx >= 0)
+                {
+                    for (int i = 0; i < disks.Count; i++)
+                    {
+                        if (disks[i].Index == prevIdx) { sel = i; break; }
+                    }
+                }
+                cmbDisk.SelectedIndex = sel;
             }
-            else
-            {
-                lblDiskInfo.Text = "未发现 USB 磁盘。请插入 U 盘后点击“刷新列表”。";
-            }
-            UpdateWriteEnabled();
+            lblFooter.Text = string.Format("发现 {0} 个 USB 设备", disks.Count);
+            UpdateDiskInfo();
+            UpdateUi();
         }
 
         private void OnDiskSelectionChanged(object sender, EventArgs e)
         {
+            doneMessage = null;
             UpdateDiskInfo();
-            UpdateWriteEnabled();
+            UpdateUi();
         }
 
         private void UpdateDiskInfo()
@@ -740,8 +1049,8 @@ namespace ShuyuanUsbMaker
             DiskInfo d = cmbDisk.SelectedItem as DiskInfo;
             if (d == null)
             {
-                if (cmbDisk.Items.Count == 0)
-                    lblDiskInfo.Text = "未发现 USB 磁盘。请插入 U 盘后点击“刷新列表”。";
+                if (disks == null || disks.Count == 0)
+                    lblDiskInfo.Text = "未发现 USB 磁盘。请插入 U 盘后点击“刷新设备”。";
                 else
                     lblDiskInfo.Text = "请选择 USB 整盘。";
                 return;
@@ -753,33 +1062,135 @@ namespace ShuyuanUsbMaker
                 else if (d.Size < 4L * 1024L * 1024L * 1024L) extra = " | 小于 4 GiB，不建议作为安装盘";
                 else extra = string.Format(" | 可写入（镜像 {0:F2} GiB）", imageInfo.Size / 1073741824.0);
             }
-            lblDiskInfo.Text = string.Format("已选: PhysicalDrive{0} | {1} | {2:F2} GiB{3}",
-                d.Index, d.Model, d.Size / 1073741824.0, extra);
+            string letters = string.IsNullOrEmpty(d.Letters) ? "无盘符" : d.Letters;
+            lblDiskInfo.Text = string.Format("已选: PhysicalDrive{0} | {1} | {2:F2} GiB | 盘符 {3}{4}",
+                d.Index, d.Model, d.Size / 1073741824.0, letters, extra);
         }
 
         private void OnConfirmChanged(object sender, EventArgs e)
         {
-            UpdateWriteEnabled();
+            doneMessage = null;
+            UpdateUi();
         }
 
-        private void UpdateWriteEnabled()
+        private void SetBanner(string text, Color back)
         {
-            bool ok = !busy && imageInfo != null && disks != null &&
-                      string.Equals(txtImage.Text.Trim(), imageInfo.Path, StringComparison.OrdinalIgnoreCase) &&
-                      txtConfirm.Text == "INSTALL";
+            lblBanner.Text = text;
+            lblBanner.BackColor = back;
+        }
+
+        private void UpdateUi()
+        {
+            bool hasDisk = disks != null && disks.Count > 0;
             DiskInfo d = cmbDisk.SelectedItem as DiskInfo;
-            if (ok)
-            {
-                if (d == null) ok = false;
-                else if (d.Size < imageInfo.Size || d.Size < 4L * 1024L * 1024L * 1024L) ok = false;
-            }
-            btnWrite.Enabled = ok;
+            bool imgOk = imageInfo != null &&
+                         string.Equals(txtImage.Text.Trim(), imageInfo.Path, StringComparison.OrdinalIgnoreCase);
+            bool diskOk = false;
+            if (imgOk && d != null && d.Size >= imageInfo.Size && d.Size >= 4L * 1024L * 1024L * 1024L) diskOk = true;
+
             btnBrowse.Enabled = !busy;
-            btnValidate.Enabled = !busy && !validateWorker.IsBusy;
-            btnRefresh.Enabled = !busy;
-            cmbDisk.Enabled = !busy;
+            btnValidate.Enabled = !busy && !validating && !validateWorker.IsBusy;
+            btnRefresh.Enabled = !busy && !validating;
+            cmbDisk.Enabled = !busy && !validating;
             txtConfirm.Enabled = !busy;
             chkVerify.Enabled = !busy;
+            chkUpdate.Enabled = !busy;
+
+            bool ready = !busy && !validating && imgOk && diskOk && txtConfirm.Text == "INSTALL";
+            btnWrite.Enabled = ready;
+
+            if (busy) return;
+            if (validating)
+            {
+                SetBanner("正在校验镜像…", Color.FromArgb(96, 96, 96));
+                lblProgress.Text = "请稍候，正在计算 SHA-256 并校验 GPT 结构（主/备头、CRC32、p1 EF00）。";
+                return;
+            }
+            if (doneMessage != null)
+            {
+                SetBanner(doneMessage, Color.FromArgb(22, 120, 60));
+                return;
+            }
+            if (!hasDisk)
+            {
+                SetBanner("请插入 USB 设备", Color.FromArgb(110, 110, 110));
+                lblProgress.Text = "未发现 USB 磁盘；插入 U 盘后点击“刷新设备”。";
+            }
+            else if (!imgOk)
+            {
+                SetBanner("请选择并校验镜像", Color.FromArgb(110, 110, 110));
+                lblProgress.Text = "校验项：SHA-256（若有 .sha256）、MBR/GPT 签名、GPT CRC32、备份 GPT 头、p1 EF00。";
+            }
+            else if (!diskOk)
+            {
+                SetBanner("目标 U 盘容量不足或未选择", Color.FromArgb(180, 95, 0));
+                lblProgress.Text = "请选择容量 ≥ 4 GiB 且不小于镜像的 USB 磁盘。";
+            }
+            else if (txtConfirm.Text != "INSTALL")
+            {
+                SetBanner("就绪 — 输入 INSTALL 解锁写入", Color.FromArgb(150, 110, 0));
+                lblProgress.Text = "镜像校验通过；解锁后点击“开始”写入。";
+            }
+            else
+            {
+                SetBanner("就绪 — 可以开始写入", Color.FromArgb(22, 120, 60));
+                lblProgress.Text = "点击“开始”后将再次确认目标磁盘信息。";
+            }
+        }
+
+        private void Log(string msg)
+        {
+            string line = string.Format("[{0:HH:mm:ss}] {1}", DateTime.Now, msg);
+            if (txtLog != null)
+            {
+                if (txtLog.TextLength > 200000) txtLog.Clear();
+                txtLog.AppendText(line + "\r\n");
+            }
+            try
+            {
+                File.AppendAllText(logFilePath, line + "\r\n", Encoding.UTF8);
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnCopyLogClick(object sender, EventArgs e)
+        {
+            try
+            {
+                if (txtLog.TextLength > 0)
+                {
+                    Clipboard.SetText(txtLog.Text);
+                    Log("日志已复制到剪贴板");
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "复制日志失败: " + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void OnSaveLogClick(object sender, EventArgs e)
+        {
+            using (SaveFileDialog dlg = new SaveFileDialog())
+            {
+                dlg.Title = "保存制作日志";
+                dlg.Filter = "日志文件 (*.log)|*.log|文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*";
+                dlg.FileName = "shuyuan-usb-maker-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log";
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    try
+                    {
+                        File.WriteAllText(dlg.FileName, txtLog.Text, Encoding.UTF8);
+                        Log("日志已保存: " + dlg.FileName);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "保存日志失败: " + ex.Message, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+            }
         }
 
         private static bool IsAdministrator()
@@ -832,23 +1243,36 @@ namespace ShuyuanUsbMaker
                 return;
             }
 
+            string letters = string.IsNullOrEmpty(d.Letters) ? "无盘符" : d.Letters;
             string msg = string.Format(
-                "即将把安装镜像写入以下整块磁盘，并彻底清空其全部数据：\r\n\r\nPhysicalDrive{0}\r\n{1}\r\n容量: {2:F2} GiB\r\n镜像: {3:F2} GiB\r\n\r\n写入模式: raw DD（GPT + UEFI）\r\n\r\n确定继续吗？",
-                d.Index, d.Model, d.Size / 1073741824.0, imageInfo.Size / 1073741824.0);
+                "即将把安装镜像写入以下整块磁盘，并彻底清空其全部数据：\r\n\r\nPhysicalDrive{0}\r\n{1}\r\n容量: {2:F2} GiB\r\n盘符: {3}\r\n镜像: {4:F2} GiB\r\n\r\n写入模式: DD 镜像模式（raw 直写，GPT + UEFI）\r\n写入后读回校验: {5}\r\n写入后刷新分区表: {6}\r\n\r\n确定继续吗？",
+                d.Index, d.Model, d.Size / 1073741824.0, letters, imageInfo.Size / 1073741824.0,
+                chkVerify.Checked ? "是" : "否", chkUpdate.Checked ? "是" : "否");
             DialogResult confirm = MessageBox.Show(this, msg, "最终确认", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
             if (confirm != DialogResult.Yes) return;
 
             busy = true;
+            doneMessage = null;
+            lastWriteBucket = -1;
+            lastVerifyBucket = -1;
             pb.Value = 0;
             lblProgress.Text = "准备写入...";
-            UpdateWriteEnabled();
+            UpdateUi();
+            SetBanner("正在写入… 0%", Color.FromArgb(30, 90, 160));
+
             WriteJob job = new WriteJob();
             job.ImagePath = imageInfo.Path;
             job.ImageSize = imageInfo.Size;
             job.ExpectedSha256 = imageInfo.Sha256;
             job.DiskIndex = d.Index;
             job.VerifyAfter = chkVerify.Checked;
+            job.UpdateProperties = chkUpdate.Checked;
             job.Worker = writeWorker;
+            activeJob = job;
+
+            Log(string.Format("开始写入: PhysicalDrive{0} ({1}, {2:F2} GiB, 盘符 {3}) <- {4} ({5:F2} GiB) verify={6} refresh={7}",
+                d.Index, d.Model, d.Size / 1073741824.0, letters, imageInfo.Path, imageInfo.Size / 1073741824.0,
+                chkVerify.Checked, chkUpdate.Checked));
             writeWorker.RunWorkerAsync(job);
         }
 
@@ -886,6 +1310,27 @@ namespace ShuyuanUsbMaker
             if (percent > 200) percent = 200;
             pb.Value = percent;
             lblProgress.Text = status;
+            if (percent <= 100)
+            {
+                int bucket = percent / 10;
+                if (bucket != lastWriteBucket)
+                {
+                    lastWriteBucket = bucket;
+                    SetBanner(string.Format("正在写入… {0}%", Math.Min(100, percent)), Color.FromArgb(30, 90, 160));
+                    Log("[写入] " + status);
+                }
+            }
+            else
+            {
+                int vp = Math.Min(100, percent - 100);
+                int bucket = vp / 10;
+                if (bucket != lastVerifyBucket)
+                {
+                    lastVerifyBucket = bucket;
+                    SetBanner(string.Format("正在读回校验… {0}%", vp), Color.FromArgb(30, 90, 160));
+                    Log("[校验] " + status);
+                }
+            }
         }
 
         private void WriteWorkerCompleted(object sender, RunWorkerCompletedEventArgs e)
@@ -894,19 +1339,31 @@ namespace ShuyuanUsbMaker
             Exception ex = e.Result as Exception;
             if (ex != null)
             {
+                SetBanner("写入失败 ✗", Color.FromArgb(170, 40, 40));
                 lblProgress.Text = "写入失败: " + ex.Message;
+                Log("写入失败: " + ex.Message.Replace("\r\n", " | "));
                 MessageBox.Show(this, "写入失败:\r\n" + ex.Message, "失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             else
             {
                 pb.Value = 200;
                 lblProgress.Text = "制作完成。请安全弹出并重新插拔 U 盘。";
+                Log("写入完成: 全部步骤成功。");
+            }
+            RefreshDisks();
+            if (ex == null)
+            {
+                doneMessage = "制作完成 ✓ 可安全弹出 U 盘";
+                SetBanner(doneMessage, Color.FromArgb(22, 120, 60));
+                UpdateUi();
                 MessageBox.Show(this,
                     "安装 U 盘制作完成。\r\n\r\n请安全弹出并重新插拔 U 盘；在 3A6000 上关闭 Secure Boot/CSM，选择带 UEFI: 前缀的 U 盘启动。\r\n\r\n注意：若 U 盘容量大于镜像，GPT 备份头位于镜像末尾；多数固件按主 GPT 正常启动。",
                     "完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            RefreshDisks();
-            UpdateWriteEnabled();
+            else
+            {
+                UpdateUi();
+            }
         }
     }
 
@@ -918,12 +1375,22 @@ namespace ShuyuanUsbMaker
             string imageArg = null;
             bool check = false;
             bool silent = false;
+            bool showVersion = false;
             string checkPath = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--image" && i + 1 < args.Length) { imageArg = args[i + 1]; i++; }
                 else if (args[i] == "--check-image" && i + 1 < args.Length) { check = true; checkPath = args[i + 1]; i++; }
                 else if (args[i] == "--silent") silent = true;
+                else if (args[i] == "--version") showVersion = true;
+                else if (!args[i].StartsWith("--") && imageArg == null && File.Exists(args[i])) imageArg = args[i];
+            }
+            if (showVersion)
+            {
+                string v = "shuyuan-usb-maker 2.0.0";
+                if (silent) Console.WriteLine(v);
+                else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return 0;
             }
             if (check)
             {

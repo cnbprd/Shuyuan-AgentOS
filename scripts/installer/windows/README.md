@@ -1,6 +1,6 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”。
 
 ## 产物
 
@@ -42,11 +42,11 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ## 使用步骤
 
 1. 将 `shuyuan-usb-maker.exe` 放在安装镜像同目录，或放在 `release/installer/windows/`（工具会自动向上找 `shuyuan-install-usb.img`）。
-2. 双击运行，点击 **校验镜像**（校验 `.sha256`、SHA-256、MBR/GPT 签名、p1 EF00）。
-3. 插入 U 盘（至少 4 GiB 且大于镜像），点击 **刷新列表**，确认目标为 USB 整盘（系统盘已排除）。
-4. 在确认框输入 `INSTALL`，点击 **开始写入 U 盘**。
-5. 如当前不是管理员，工具会提示以管理员身份重新启动；写入前还会再次确认目标磁盘型号/容量（默认按钮为“否”）。
-6. 默认勾选 **写入后读回校验 SHA-256**；完成后安全弹出并重新插拔 U 盘。
+2. 双击运行：选中/拖入镜像后**自动校验**（也可手动点 **校验镜像**）；校验 `.sha256`、SHA-256、MBR/GPT 签名、GPT 主/备头 CRC32、备份 GPT 头、p1 EF00。
+3. 插入 U 盘（至少 4 GiB 且大于镜像），点击 **刷新设备**，确认目标为 USB 整盘（下拉里显示型号、容量、盘符；系统盘已排除）。
+4. 在确认框输入 `INSTALL`，点击右下角 **开始**（就绪后状态横幅变绿）。
+5. 如当前不是管理员，工具会提示以管理员身份重新启动；写入前还会再次确认目标磁盘型号/容量/盘符（默认按钮为“否”）。
+6. 默认勾选 **写入后读回校验 SHA-256** 与 **写入后刷新 Windows 分区表**；进度区显示速度与剩余时间，日志面板可复制/保存。完成后安全弹出并重新插拔 U 盘。
 7. 3A6000 上关闭 Secure Boot 与 CSM，启动菜单选择带 `UEFI:` 前缀的 U 盘。
 
 ## 安全设计
@@ -57,15 +57,34 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - 写入后可选读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，按上文“SmartScreen 蓝色弹窗”处理，并以本目录 README 与 `.sha256` 核对。
 - 若 U 盘容量大于镜像，GPT 备份头位于镜像末尾；多数 UEFI 固件按主 GPT 启动，工具不自动扩展 GPT。
 
+## v2.0：借鉴 Rufus 4.15 的改动（2026-12-18）
+
+对照 `rufus-4.15.exe`（Rufus 4.15.2396，GPLv3）的界面与公开行为，本工具做了以下借鉴（**只借鉴设计与交互，未复制任何 Rufus 代码，不改变本仓库 Apache-2.0 许可**）：
+
+| Rufus 的做法 | 本工具 v2.0 的落地 |
+|---|---|
+| 顶部分区：设备 / 引导选择 / 选项 / 状态 | 窗口重排为“设备 → 镜像文件 → 写入设置 → 状态 → 日志”五段，固定展示 `GPT / UEFI (non-CSM) / DD 镜像模式 / FAT32` 选项 |
+| 设备下拉显示容量与盘符（如 `(F:) [8 GB]`） | 设备下拉显示 `PhysicalDriveN | 型号 | 容量 GiB | 盘符 | USB`；底部显示“发现 N 个 USB 设备” |
+| 绿色 READY 状态条 | 大号状态横幅：灰=待机、黄=待解锁、绿=就绪/完成、红=失败 |
+| 选择镜像即校验、校验和显示 | 选文件 / 拖放 `.img` 进窗口即自动校验；校验项在原有 SHA-256/`.sha256`/MBR/GPT/p1 EF00 基础上，增加 **GPT 主头 CRC32、分区表项 CRC32、备份 GPT 头存在与 CRC32、alternateLBA 与镜像大小一致** |
+| 活动日志（可查看/复制） | 日志面板（时间戳）+ **复制日志** + **保存日志…**；并自动追加到 exe 同目录 `shuyuan-usb-maker.log`（不可写则忽略） |
+| 写入进度更细 | 进度区显示 已写/总量 MiB、MiB/s、剩余时间；状态横幅同步 写入 % / 读回校验 % |
+| 写后让系统重新识别设备 | 勾选“写入后刷新 Windows 分区表”时调用 `IOCTL_DISK_UPDATE_PROPERTIES`，无需重插即可看到新分区 |
+| 拖放镜像文件到窗口 | 支持把 `.img` 拖入窗口直接校验 |
+| 版本/命令行信息 | 新增 `--version`；位置参数直接给镜像路径等同于 `--image` |
+
+未借鉴/不适用项：ISO 模式与文件系统格式化（本镜像必须 DD 原样写入）、持久化分区、坏块多遍扫描、Windows To Go、下载 ISO（均与枢元安装盘无关或超出当前范围）。
+
 ## 命令行校验（可选）
 
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.0
 ```
 
 ## 已知边界
 
-- 本工具在构建环境中完成了编译、`--check-image` 正/负例与 GUI 启动验证；**物理 U 盘写入/读回路径未在真实 U 盘上实测**，首次使用请先核对目标磁盘再写入。
+- 本工具在构建环境中完成了编译、`--check-image` 正/负例（真实镜像通过；全零假镜像、截断镜像、篡改分区表 CRC 均拒绝）与 GUI 启动/自动校验/日志落盘验证；**物理 U 盘写入/读回路径未在真实 U 盘上实测**，首次使用请先核对目标磁盘再写入。
 - exe 内部通过 Win32 `CreateFileW` + `DeviceIoControl` 锁定卷；若被杀毒/安全软件拦截，请允许后重试或改用 Rufus DD 模式操作卡（`scripts/installer/RUFUS-WINDOWS.md`）。
 - 仅支持 GPT + UEFI 安装盘；未签名镜像要求 Secure Boot 关闭；真机 3A6000 启动仍待验证。
