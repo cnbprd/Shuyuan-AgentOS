@@ -2,6 +2,8 @@
 
 `shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”。
 
+仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
+
 ## 产物
 
 - `release/installer/windows/shuyuan-usb-maker.exe`
