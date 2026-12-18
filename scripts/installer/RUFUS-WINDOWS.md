@@ -1,8 +1,17 @@
-# Windows 制作枢元 OS 安装 U 盘（Rufus DD 模式）
+# Windows 制作枢元 OS 安装 U 盘（首选 exe；备选 Rufus DD 模式）
 
 适用：3A6000 / LoongArch64 主板，UEFI 启动，镜像为 `release/installer/shuyuan-install-usb.img`（raw GPT 镜像，非 ISO）。
 
-## 固定操作卡
+## 首选：shuyuan-usb-maker.exe
+
+1. 运行 `release/installer/windows/shuyuan-usb-maker.exe`（无需安装，Windows 自带 .NET Framework 4.x 即可）。
+2. 确认/选择 `shuyuan-install-usb.img`，点击 **校验镜像**（SHA-256 + GPT + p1 EF00）。
+3. 插入 U 盘，点击 **刷新列表**，选中 USB 整盘（系统盘已排除）。
+4. 输入 `INSTALL` 解锁，点击 **开始写入 U 盘**；按提示以管理员身份重启；再次确认目标磁盘。
+5. 建议保留 **写入后读回校验 SHA-256**；完成后安全弹出并重新插拔 U 盘。
+6. 详细说明与构建方法见 `scripts/installer/windows/README.md`。
+
+## 备选：Rufus DD 模式操作卡
 
 1. 下载并打开 **Rufus**（官方版本）。
 2. **设备**：选择目标 U 盘整盘（建议 8GB 及以上；至少 4GB，容量必须大于镜像）。
