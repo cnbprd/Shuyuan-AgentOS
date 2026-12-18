@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.0.1（Windows WinForms，.NET Framework 4.x，C# 5）
+// 枢元 OS 安装 U 盘制作工具 v2.0.2（Windows WinForms，.NET Framework 4.x，C# 5）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -25,8 +25,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.0.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.1.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.2.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -704,12 +704,13 @@ namespace ShuyuanUsbMaker
             initialImage = initialImagePath;
             logFilePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "shuyuan-usb-maker.log");
             InitializeComponent();
+            try { this.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             this.Load += OnFormLoad;
         }
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.1";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.2";
             this.ClientSize = new Size(900, 790);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -721,7 +722,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.1";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.2";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -942,7 +943,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.0.1 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.0.2 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1457,7 +1458,7 @@ namespace ShuyuanUsbMaker
             }
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.0.1";
+                string v = "shuyuan-usb-maker 2.0.2";
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;

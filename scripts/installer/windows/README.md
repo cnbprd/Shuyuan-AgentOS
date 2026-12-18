@@ -1,8 +1,8 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.1**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”；v2.0.1 修复无盘符卷未锁定的写入被拒问题，见下文“v2.0.1 修复”。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.2**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”；v2.0.2 嵌入枢元主标应用图标，见下文“v2.0.2 图标”；v2.0.1 修复无盘符卷未锁定的写入被拒问题，见下文“v2.0.1 修复”。
 
-仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.1` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
+仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.2` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
 
@@ -11,6 +11,7 @@
 - `release/installer/windows/run-unblocked.cmd`（解除网络锁定标记并启动 exe）
 - `scripts/installer/windows/collect-install-log.ps1`（收集安装失败报告包到 `install-logs/`）
 - 源码：`scripts/installer/windows/ShuyuanUsbMaker.cs`
+- 应用图标：`scripts/installer/windows/shuyuan-usb-maker.ico`（由 `scripts/installer/windows/make-icon.py` 从 `assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png` 生成，含 16/24/32/48/64/128/256 px 帧）
 - 构建：`powershell -ExecutionPolicy Bypass -File scripts\installer\windows\build-exe.ps1`
 
 ## 安装失败日志（必须上传）
@@ -77,6 +78,12 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 未借鉴/不适用项：ISO 模式与文件系统格式化（本镜像必须 DD 原样写入）、持久化分区、坏块多遍扫描、Windows To Go、下载 ISO（均与枢元安装盘无关或超出当前范围）。
 
+## v2.0.2：嵌入枢元主标应用图标（2026-12-18）
+
+- **变更**：新增 `scripts/installer/windows/make-icon.py`，从品牌定稿 `assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png`（深底白标 A3 负空间方环，主色 `#F5F7F2`）生成多尺寸 `scripts/installer/windows/shuyuan-usb-maker.ico`（16/24/32/48/64/128/256 px 共 7 帧）；`build-exe.ps1` 编译时加入 `/win32icon:`，`MainForm` 显式用 `Icon.ExtractAssociatedIcon(Application.ExecutablePath)` 设置窗口图标。exe/资源管理器/任务栏/窗口标题栏均显示枢元主标；不涉及 U 盘分区或镜像改动。
+- **版本与产物**：版本号 2.0.1 → 2.0.2（`--version` 输出 `shuyuan-usb-maker 2.0.2`）；exe 65,024 B，SHA-256 `f1496ff532d379599424b23121bceceb28f5c71729b242947612d728818c9a3a`。
+- **实测**：`--version --silent` 输出 `shuyuan-usb-maker 2.0.2`（rc=0）；`--check-image --silent` 对真实 `shuyuan-install-usb.img` 返回 0；`System.Drawing.Icon.ExtractAssociatedIcon(exe)` 成功提取 32×32 图标，视觉为深底白色枢元主标；`.ico` 读取帧列表为 16×16/24×24/32×32/48×48/64×64/128×128/256×256。写入逻辑与 v2.0.1 完全一致，未重跑物理 U 盘写入。
+
 ## v2.0.1 修复：无盘符卷未锁定导致“对路径的访问被拒绝”（2026-12-18）
 
 - **现象**：在 aigo U312 58.59 GiB U 盘（GPT，旧内容为 200 MiB ESP + 18.5 GiB HFS+，无盘符）上点“开始”后，日志立刻报“写入失败: 对路径的访问被拒绝。”。
@@ -89,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.1
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.2
 ```
 
 ## 已知边界

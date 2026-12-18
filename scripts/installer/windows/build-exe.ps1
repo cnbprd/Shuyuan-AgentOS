@@ -24,6 +24,10 @@ if (-not $Csc) { throw "未找到 .NET Framework 4.x csc.exe（需要 Windows �
 
 $Source = Join-Path $PSScriptRoot "ShuyuanUsbMaker.cs"
 $Manifest = Join-Path $PSScriptRoot "app.manifest"
+$Icon = Join-Path $PSScriptRoot "shuyuan-usb-maker.ico"
+if (-not (Test-Path -LiteralPath $Icon)) {
+    throw "缺少应用图标文件: $Icon（可用 make-icon.py 从 assets/brand/logo 生成）"
+}
 $OutExe = Join-Path $OutDir "shuyuan-usb-maker.exe"
 
 $argsList = @(
@@ -33,6 +37,7 @@ $argsList = @(
     "/platform:anycpu",
     "/optimize+",
     "/win32manifest:$Manifest",
+    "/win32icon:$Icon",
     "/reference:System.dll",
     "/reference:System.Windows.Forms.dll",
     "/reference:System.Drawing.dll",

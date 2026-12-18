@@ -1,4 +1,4 @@
-# 枢元 OS 安装 U 盘制作工具（Windows · v2.0.1）
+# 枢元 OS 安装 U 盘制作工具（Windows · v2.0.2）
 
 把 `shuyuan-install-usb.img` 原样写入 U 盘整盘（raw DD 模式），供龙芯 3A6000（UEFI，关闭 Secure Boot 与 CSM）从 U 盘启动枢元 OS 安装器。界面与交互借鉴 Rufus 4.15，仅借鉴公开界面/行为，未复制其 GPLv3 代码。
 
@@ -6,21 +6,21 @@
 
 | 文件 | 用途 |
 | :--- | :--- |
-| [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | 主程序（Windows x64，37,888 字节） |
+| [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | 主程序（Windows x64，65,024 字节，嵌入枢元主标图标） |
 | [`shuyuan-usb-maker.exe.sha256`](shuyuan-usb-maker.exe.sha256) | SHA-256 校验文件 |
 | [`run-unblocked.cmd`](run-unblocked.cmd) | 解除下载锁定（SmartScreen）后启动主程序 |
 
-- 当前版本：**v2.0.1**（`--version` 输出 `shuyuan-usb-maker 2.0.1`）
-- SHA-256：`826d12d2e537d3b7d984ec212fdf5bf69880b80db93794825a5ce72e69b6f384`
-- GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.0.1>（附件同名，可直接下载）
+- 当前版本：**v2.0.2**（`--version` 输出 `shuyuan-usb-maker 2.0.2`）
+- SHA-256：`f1496ff532d379599424b23121bceceb28f5c71729b242947612d728818c9a3a`
+- GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.0.2>（附件同名，可直接下载）
 
-> v2.0.1 修复：v2.0 只按盘符锁定 U 盘上的卷，若 U 盘只有无盘符分区（如 EFI 系统分区）会跳过锁定，Windows 将以“对路径的访问被拒绝”拦截整盘写入。v2.0.1 改为枚举并锁定目标盘上的全部卷（含无盘符的 ESP/恢复分区），并在真机 U 盘（aigo U312 58.59 GiB）上完成 2.75 GiB 镜像实写与读回 SHA-256 校验通过。
+> v2.0.2 更新：exe 嵌入枢元主标应用图标（A3 负空间方环，深底 `#F5F7F2`，多尺寸 `.ico`：16/24/32/48/64/128/256 px），资源管理器、任务栏和窗口标题栏显示系统 logo；写入功能与 v2.0.1 相同。v2.0.1 修复：v2.0 只按盘符锁定 U 盘上的卷，若 U 盘只有无盘符分区（如 EFI 系统分区）会跳过锁定，Windows 将以“对路径的访问被拒绝”拦截整盘写入。v2.0.1 改为枚举并锁定目标盘上的全部卷（含无盘符的 ESP/恢复分区），并在真机 U 盘（aigo U312 58.59 GiB）上完成 2.75 GiB 镜像实写与读回 SHA-256 校验通过。
 
 校验下载是否完整（PowerShell）：
 
 ```powershell
 Get-FileHash .\shuyuan-usb-maker.exe -Algorithm SHA256
-# 应为 826D12D2E537D3B7D984EC212FDF5BF69880B80DB93794825A5CE72E69B6F384
+# 应为 F1496FF532D379599424B23121BCECEB28F5C71729B242947612D728818C9A3A
 ```
 
 ## 快速使用
