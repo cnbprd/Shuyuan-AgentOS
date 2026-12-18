@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.0（Windows WinForms，.NET Framework 4.x，C# 5）
+// 枢元 OS 安装 U 盘制作工具 v2.0.1（Windows WinForms，.NET Framework 4.x，C# 5）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -25,8 +25,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.1.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -77,6 +77,8 @@ namespace ShuyuanUsbMaker
         public const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
         // 使缓存的分区表失效并重新枚举设备（winioctl.h: IOCTL_DISK_UPDATE_PROPERTIES）
         public const uint IOCTL_DISK_UPDATE_PROPERTIES = 0x00070160;
+        // 卷所在磁盘号（winioctl.h: IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS）
+        public const uint IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000;
         public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -91,6 +93,15 @@ namespace ShuyuanUsbMaker
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern IntPtr FindFirstVolumeW(StringBuilder lpszVolumeName, uint cchBufferLength);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern bool FindNextVolumeW(IntPtr hFindVolume, StringBuilder lpszVolumeName, uint cchBufferLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool FindVolumeClose(IntPtr hFindVolume);
 
         public static int LastError()
         {
@@ -466,6 +477,52 @@ namespace ShuyuanUsbMaker
             return string.Format("{0}:{1:D2}", s / 60, s % 60);
         }
 
+        private static List<string> GetVolumesOnDisk(int diskIndex)
+        {
+            // 枚举全系统卷（含无盘符的 ESP/恢复分区），用卷磁盘范围判断是否属于目标盘。
+            // 只按盘符锁定会漏掉无盘符的 EFI 分区，Windows 会以“访问被拒绝”拦截对整盘的 raw 写入。
+            List<string> volumes = new List<string>();
+            StringBuilder name = new StringBuilder(1024);
+            IntPtr find = NativeMethods.FindFirstVolumeW(name, (uint)name.Capacity);
+            if (find == NativeMethods.INVALID_HANDLE_VALUE) return volumes;
+            try
+            {
+                do
+                {
+                    string vol = name.ToString();
+                    // FindFirstVolumeW 返回的路径带结尾反斜杠（如 \\?\Volume{GUID}\）；
+                    // 对设备/卷句柄 CreateFileW 需去掉结尾反斜杠，否则打开目录路径会报 ERROR_PATH_NOT_FOUND(3)。
+                    if (vol.EndsWith("\\", StringComparison.Ordinal)) vol = vol.Substring(0, vol.Length - 1);
+                    IntPtr vh = NativeMethods.CreateFileW(vol, NativeMethods.GENERIC_READ,
+                        NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE,
+                        IntPtr.Zero, NativeMethods.OPEN_EXISTING, 0, IntPtr.Zero);
+                    if (vh != NativeMethods.INVALID_HANDLE_VALUE)
+                    {
+                        IntPtr buf = Marshal.AllocHGlobal(1024);
+                        try
+                        {
+                            uint ret;
+                            if (NativeMethods.DeviceIoControl(vh, NativeMethods.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                                IntPtr.Zero, 0, buf, 1024, out ret, IntPtr.Zero))
+                            {
+                                int count = Marshal.ReadInt32(buf, 0);
+                                for (int i = 0; i < count && i < 32; i++)
+                                {
+                                    // VOLUME_DISK_EXTENTS(64 位): 计数占 4 字节 + 4 字节对齐；每个 DISK_EXTENT 24 字节，DiskNumber 在首 4 字节
+                                    int diskNo = Marshal.ReadInt32(buf, 8 + i * 24);
+                                    if (diskNo == diskIndex) { volumes.Add(vol); break; }
+                                }
+                            }
+                        }
+                        finally { Marshal.FreeHGlobal(buf); }
+                        NativeMethods.CloseHandle(vh);
+                    }
+                } while (NativeMethods.FindNextVolumeW(find, name, (uint)name.Capacity));
+            }
+            finally { NativeMethods.FindVolumeClose(find); }
+            return volumes;
+        }
+
         public static void Write(WriteJob job)
         {
             if (job.ImageSize <= 0) throw new InvalidOperationException("镜像大小无效");
@@ -474,17 +531,26 @@ namespace ShuyuanUsbMaker
             List<IntPtr> volumeLocks = new List<IntPtr>();
             try
             {
-                List<string> letters = DiskEnumerator.GetDriveLettersForDisk(job.DiskIndex);
-                foreach (string letter in letters)
+                List<string> volumes = GetVolumesOnDisk(job.DiskIndex);
+                foreach (string vol in volumes)
                 {
-                    IntPtr vh = NativeMethods.CreateFileW(@"\\.\" + letter,
+                    IntPtr vh = NativeMethods.CreateFileW(vol,
                         NativeMethods.GENERIC_READ | NativeMethods.GENERIC_WRITE,
                         NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE,
                         IntPtr.Zero, NativeMethods.OPEN_EXISTING, 0, IntPtr.Zero);
                     if (vh == NativeMethods.INVALID_HANDLE_VALUE) continue;
                     uint ret;
-                    NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_LOCK_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
-                    NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_DISMOUNT_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+                    bool locked = false;
+                    for (int attempt = 0; attempt < 5; attempt++)
+                    {
+                        locked = NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_LOCK_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+                        if (locked) break;
+                        Thread.Sleep(150);
+                    }
+                    if (locked)
+                    {
+                        NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_DISMOUNT_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+                    }
                     volumeLocks.Add(vh);
                 }
 
@@ -586,6 +652,10 @@ namespace ShuyuanUsbMaker
                 }
                 if (job.Worker != null) job.Worker.ReportProgress(200, "写入并校验完成");
             }
+            catch (UnauthorizedAccessException)
+            {
+                throw new IOException("写入被 Windows 拒绝（对路径的访问被拒绝）。请确认以管理员身份运行、关闭占用目标 U 盘的程序后重试；如仍失败，请先在“磁盘管理”中清除该 U 盘的旧分区/卷，再重新打开本工具。");
+            }
             finally
             {
                 foreach (IntPtr vh in volumeLocks)
@@ -639,7 +709,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.1";
             this.ClientSize = new Size(900, 790);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -651,7 +721,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.1";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -872,7 +942,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.0 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.0.1 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1387,7 +1457,7 @@ namespace ShuyuanUsbMaker
             }
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.0.0";
+                string v = "shuyuan-usb-maker 2.0.1";
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;

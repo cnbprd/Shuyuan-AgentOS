@@ -1,8 +1,8 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.1**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”；v2.0.1 修复无盘符卷未锁定的写入被拒问题，见下文“v2.0.1 修复”。
 
-仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
+仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.1` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
 
@@ -55,7 +55,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 - 只枚举 `Win32_DiskDrive.InterfaceType = USB` 的磁盘，并排除系统盘所在磁盘。
 - 写入前校验镜像与旁路 `.sha256`，并要求输入 `INSTALL`、二次确认磁盘信息。
-- 写入使用 `\\.\PhysicalDriveN` 整盘 raw 写入（DD 语义），先锁定/卸载目标盘卷；不操作分区号。
+- 写入使用 `\\.\PhysicalDriveN` 整盘 raw 写入（DD 语义），先枚举并锁定/卸载目标盘上的全部卷（含无盘符的 EFI 系统分区/恢复分区，按 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 匹配磁盘号）；不操作分区号。
 - 写入后可选读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，按上文“SmartScreen 蓝色弹窗”处理，并以本目录 README 与 `.sha256` 核对。
 - 若 U 盘容量大于镜像，GPT 备份头位于镜像末尾；多数 UEFI 固件按主 GPT 启动，工具不自动扩展 GPT。
 
@@ -77,16 +77,23 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 未借鉴/不适用项：ISO 模式与文件系统格式化（本镜像必须 DD 原样写入）、持久化分区、坏块多遍扫描、Windows To Go、下载 ISO（均与枢元安装盘无关或超出当前范围）。
 
+## v2.0.1 修复：无盘符卷未锁定导致“对路径的访问被拒绝”（2026-12-18）
+
+- **现象**：在 aigo U312 58.59 GiB U 盘（GPT，旧内容为 200 MiB ESP + 18.5 GiB HFS+，无盘符）上点“开始”后，日志立刻报“写入失败: 对路径的访问被拒绝。”。
+- **根因**：v2.0 只通过 `Win32_LogicalDisk` 取盘符来锁定/卸载卷；该 U 盘没有盘符，卷锁定循环为空。`CreateFileW(\\.\PhysicalDrive5)` 虽成功，但首次 `WriteFile` 被 Windows 以 `ERROR_ACCESS_DENIED` 拦截（.NET 转为 `UnauthorizedAccessException`，默认消息即“对路径的访问被拒绝”）。另外 `FindFirstVolumeW` 返回的 `\\?\Volume{GUID}\` 带结尾反斜杠，直接 `CreateFileW` 会报 `ERROR_PATH_NOT_FOUND(3)`，需去掉结尾反斜杠。
+- **修复**：新增 `UsbWriter.GetVolumesOnDisk()`：`FindFirstVolumeW/FindNextVolumeW` 枚举系统全部卷 → 去掉结尾反斜杠 → `CreateFileW` 打开 → `DeviceIoControl(IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS=0x00560000)` 按磁盘号过滤 → 对目标盘所有卷（含无盘符 ESP/恢复分区）重试 `FSCTL_LOCK_VOLUME` 并 `FSCTL_DISMOUNT_VOLUME`；写入异常时给出更明确的中文提示。版本号 2.0.0 → 2.0.1，exe 37,888 B，SHA-256 `826d12d2e537d3b7d984ec212fdf5bf69880b80db93794825a5ce72e69b6f384`。
+- **实测（真机 U 盘）**：1）管理员 `diskpart clean` 清除旧 GPT → 新建 GPT + exFAT 单分区 `SHUYUAN_USB`（H:）→ 卷锁定/卸载后对 `\\.\PhysicalDrive5` 偏移 512 KiB 写入 4 KiB 并读回一致；2）用与 exe 相同的 `UsbWriter.Write` 代码路径（临时控制台 harness，`/main:Harness`）写真实 `shuyuan-install-usb.img`（2,949,661,184 B）：`GetVolumesOnDisk(5)` 命中 1 个卷，写入 + 读回 SHA-256 校验全程 229 s 成功（22:53:51 → 22:57:40），盘上出现 p1 512 MiB ESP（`c12a7328-…`）与 p2 2.3 GiB Linux 文件系统（`0fc63daf-…`）。3）`--version --silent` 输出 `shuyuan-usb-maker 2.0.1`。
+
 ## 命令行校验（可选）
 
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.0
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.1
 ```
 
 ## 已知边界
 
-- 本工具在构建环境中完成了编译、`--check-image` 正/负例（真实镜像通过；全零假镜像、截断镜像、篡改分区表 CRC 均拒绝）与 GUI 启动/自动校验/日志落盘验证；**物理 U 盘写入/读回路径未在真实 U 盘上实测**，首次使用请先核对目标磁盘再写入。
+- 本工具在构建环境中完成了编译、`--check-image` 正/负例（真实镜像通过；全零假镜像、截断镜像、篡改分区表 CRC 均拒绝）与 GUI 启动/自动校验/日志落盘验证；v2.0.1 已用同一 `UsbWriter.Write` 代码路径在真实 U 盘（aigo U312 58.59 GiB）上完成 2.75 GiB 镜像整盘写入与读回 SHA-256 校验；**其他 U 盘、GUI 点击写入路径与 3A6000 真机启动未实测**，首次使用请先核对目标磁盘再写入。
 - exe 内部通过 Win32 `CreateFileW` + `DeviceIoControl` 锁定卷；若被杀毒/安全软件拦截，请允许后重试或改用 Rufus DD 模式操作卡（`scripts/installer/RUFUS-WINDOWS.md`）。
 - 仅支持 GPT + UEFI 安装盘；未签名镜像要求 Secure Boot 关闭；真机 3A6000 启动仍待验证。
