@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.0.2（Windows WinForms，.NET Framework 4.x，C# 5）
+// 枢元 OS 安装 U 盘制作工具 v2.0.3（Windows WinForms，.NET Framework 4.x，C# 5）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -25,8 +25,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.0.2.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.2.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.3.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -710,7 +710,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.2";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.3";
             this.ClientSize = new Size(900, 790);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -722,7 +722,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.2";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.3";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -943,7 +943,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.0.2 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.0.3 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1264,47 +1264,15 @@ namespace ShuyuanUsbMaker
             }
         }
 
-        private static bool IsAdministrator()
-        {
-            try
-            {
-                WindowsIdentity id = WindowsIdentity.GetCurrent();
-                WindowsPrincipal p = new WindowsPrincipal(id);
-                return p.IsInRole(WindowsBuiltInRole.Administrator);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private void OnWriteClick(object sender, EventArgs e)
         {
             if (busy) return;
             DiskInfo d = cmbDisk.SelectedItem as DiskInfo;
             if (imageInfo == null || d == null || txtConfirm.Text != "INSTALL") return;
 
-            if (!IsAdministrator())
+            if (!Program.IsAdministrator())
             {
-                DialogResult r = MessageBox.Show(this,
-                    "写物理 U 盘需要管理员权限。是否以管理员身份重新启动本工具？",
-                    "需要管理员权限", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (r == DialogResult.Yes)
-                {
-                    try
-                    {
-                        ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
-                        psi.UseShellExecute = true;
-                        psi.Verb = "runas";
-                        psi.Arguments = "--image \"" + imageInfo.Path.Replace("\"", "") + "\"";
-                        Process.Start(psi);
-                        this.Close();
-                    }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show(this, "无法提升为管理员权限: " + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
-                }
+                MessageBox.Show(this, "写物理 U 盘需要管理员权限，请右键“以管理员身份运行”本工具。", "需要管理员权限", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -1440,6 +1408,20 @@ namespace ShuyuanUsbMaker
 
     internal static class Program
     {
+        internal static bool IsAdministrator()
+        {
+            try
+            {
+                WindowsIdentity id = WindowsIdentity.GetCurrent();
+                WindowsPrincipal p = new WindowsPrincipal(id);
+                return p.IsInRole(WindowsBuiltInRole.Administrator);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -1458,7 +1440,7 @@ namespace ShuyuanUsbMaker
             }
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.0.2";
+                string v = "shuyuan-usb-maker 2.0.3";
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
@@ -1475,6 +1457,27 @@ namespace ShuyuanUsbMaker
                         MessageBox.Show("镜像校验失败:\r\n" + err, "校验失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 return info != null ? 0 : 1;
+            }
+            // 图形界面启动时即请求管理员权限（UAC 一次完成，不在“开始”时关闭重启）。
+            // --version / --check-image 等命令行校验不需要提权。
+            if (!IsAdministrator())
+            {
+                try
+                {
+                    ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
+                    psi.UseShellExecute = true;
+                    psi.Verb = "runas";
+                    if (!string.IsNullOrEmpty(imageArg))
+                        psi.Arguments = "--image \"" + imageArg.Replace("\"", "") + "\"";
+                    Process.Start(psi);
+                    return 0;
+                }
+                catch (Win32Exception ex)
+                {
+                    if (ex.NativeErrorCode != 1223)
+                        MessageBox.Show("无法以管理员身份启动: " + ex.Message, "需要管理员权限", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);

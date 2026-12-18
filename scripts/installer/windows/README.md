@@ -1,8 +1,8 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.2**：界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”；v2.0.2 嵌入枢元主标应用图标，见下文“v2.0.2 图标”；v2.0.1 修复无盘符卷未锁定的写入被拒问题，见下文“v2.0.1 修复”。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.3**：启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码），见下文“v2.0：借鉴 Rufus 4.15 的改动”；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。
 
-仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.2` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
+仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.3` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
 
@@ -45,10 +45,10 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ## 使用步骤
 
 1. 将 `shuyuan-usb-maker.exe` 放在安装镜像同目录，或放在 `release/installer/windows/`（工具会自动向上找 `shuyuan-install-usb.img`）。
-2. 双击运行：选中/拖入镜像后**自动校验**（也可手动点 **校验镜像**）；校验 `.sha256`、SHA-256、MBR/GPT 签名、GPT 主/备头 CRC32、备份 GPT 头、p1 EF00。
+2. 双击运行：图形界面启动时立即弹出 UAC 管理员授权（点“是”）；选中/拖入镜像后**自动校验**（也可手动点 **校验镜像**）；校验 `.sha256`、SHA-256、MBR/GPT 签名、GPT 主/备头 CRC32、备份 GPT 头、p1 EF00。
 3. 插入 U 盘（至少 4 GiB 且大于镜像），点击 **刷新设备**，确认目标为 USB 整盘（下拉里显示型号、容量、盘符；系统盘已排除）。
 4. 在确认框输入 `INSTALL`，点击右下角 **开始**（就绪后状态横幅变绿）。
-5. 如当前不是管理员，工具会提示以管理员身份重新启动；写入前还会再次确认目标磁盘型号/容量/盘符（默认按钮为“否”）。
+5. 启动时已通过 UAC 获得管理员权限；点击“开始”会直接进入最终确认，不会关闭重启窗口，也不需要重新输入 `INSTALL`。写入前确认目标磁盘型号/容量/盘符（默认按钮为“否”）。
 6. 默认勾选 **写入后读回校验 SHA-256** 与 **写入后刷新 Windows 分区表**；进度区显示速度与剩余时间，日志面板可复制/保存。完成后安全弹出并重新插拔 U 盘。
 7. 3A6000 上关闭 Secure Boot 与 CSM，启动菜单选择带 `UEFI:` 前缀的 U 盘。
 
@@ -78,6 +78,14 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 未借鉴/不适用项：ISO 模式与文件系统格式化（本镜像必须 DD 原样写入）、持久化分区、坏块多遍扫描、Windows To Go、下载 ISO（均与枢元安装盘无关或超出当前范围）。
 
+## v2.0.3：启动即请求管理员权限，去掉“点开始时关闭重启”（2026-12-18）
+
+- **原因**：v2.0.2 为 `asInvoker`，用户在普通权限窗口点“开始”并确认后，工具关闭当前窗口并以 `runas` 重新启动新窗口；用户观感为“闪退重启”，且新窗口不保留已输入的 `INSTALL`，需要重输一次，属于反直觉流程。
+- **改动**：`Program.Main` 在创建窗口前检查管理员权限：非管理员时立即以 `Verb=runas` 启动自身（把 `--image <path>` 原样传入）并退出当前进程；UAC 只在启动时出现一次，管理员窗口随后正常显示。`OnWriteClick` 不再关闭/重启窗口。`--version` 与 `--check-image` 命令行校验仍在提权判断之前处理，不需要管理员权限。`app.manifest` 保持 `asInvoker`（避免命令行校验也被 UAC 拦）。
+- **版本与产物**：版本号 2.0.2 → 2.0.3（`--version` 输出 `shuyuan-usb-maker 2.0.3`）；exe 65,024 B，SHA-256 `1f8de0d5fb3e810e71a67c25a3af866159b8325324451464c2359fdc5ea8daa4`。
+- **实测**：临时目录编译通过；`--version --silent` 输出 `shuyuan-usb-maker 2.0.3`（rc=0）；`--check-image --silent` 对真实 `shuyuan-install-usb.img` 返回 0。UAC 启动路径沿用既有 `Verb=runas` 机制（v2.0.2 已验证可弹 UAC 并启动管理员实例），本版仅把调用点移到 `Main` 创建窗口前。
+- **边界**：其余写入逻辑/图标与 v2.0.2 相同；未重跑物理 U 盘写入。
+
 ## v2.0.2：嵌入枢元主标应用图标（2026-12-18）
 
 - **变更**：新增 `scripts/installer/windows/make-icon.py`，从品牌定稿 `assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png`（深底白标 A3 负空间方环，主色 `#F5F7F2`）生成多尺寸 `scripts/installer/windows/shuyuan-usb-maker.ico`（16/24/32/48/64/128/256 px 共 7 帧）；`build-exe.ps1` 编译时加入 `/win32icon:`，`MainForm` 显式用 `Icon.ExtractAssociatedIcon(Application.ExecutablePath)` 设置窗口图标。exe/资源管理器/任务栏/窗口标题栏均显示枢元主标；不涉及 U 盘分区或镜像改动。
@@ -96,7 +104,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.2
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.3（不需要管理员权限）
 ```
 
 ## 已知边界
