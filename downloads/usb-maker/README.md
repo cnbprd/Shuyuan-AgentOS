@@ -35,6 +35,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.0.zip.sha256
 ```
 
 - Windows 版 GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.0.4>
+- 跨平台三端 v2.1.0 GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.1.0>
 - v2.1.0 为跨平台三端（Linux / macOS / OpenHarmony），Windows 版保持 v2.0.4 不变。
 
 ## 各平台用法
