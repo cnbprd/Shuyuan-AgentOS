@@ -62,7 +62,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 
 ## 已测试范围与未实测边界
 
-- 已在 WSL Ubuntu 22.04 上验证：脚本语法、真实 `shuyuan-install-usb.img`（2,949,661,184 B，SHA-256 `d515e9b6...1ea4e`）的镜像校验、无 USB 设备时的 `--list` 文案、失败退出码。
+- 已在 WSL Ubuntu 22.04 上验证：脚本语法、真实 `shuyuan-install-usb.img`（2,949,661,184 B，SHA-256 `5a758bbc...a50a7`）的镜像校验、无 USB 设备时的 `--list` 文案、失败退出码。
 - **未在真实 Linux 桌面 + 真实 U 盘上实测 GUI 与写入**；`pkexec` 授权弹窗、zenity 进度条和真实块设备读回需在目标 Linux 发行版上验证。不要拿装有数据的硬盘测试。
 
 ## 常见问题

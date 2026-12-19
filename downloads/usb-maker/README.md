@@ -85,7 +85,7 @@ shuyuan-usb-maker --gui      # 图形界面需要 zenity；无 zenity 自动回�
 ## 通用注意
 
 - **写入会清空整个 U 盘**（含所有分区与数据），操作前先备份。
-- 本工具**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取。真实镜像参考：2,949,661,184 B，SHA-256 `d515e9b6ce30de3699cb5520370c49c6d9a6a35d41a171c1d9aca6a7a3a1ea4e`。
+- 本工具**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取。真实镜像参考：2,949,661,184 B，SHA-256 `5a758bbc614482caf4d8350387e9a3e5924a6cd3e82196a70b44871f294a50a7`。镜像 p1 的 FAT32 根目录已内置 `.VolumeIcon.ico` + `autorun.inf`（卷标 `SHUYUAN_OS`），用新版镜像写盘后 Windows 资源管理器会显示枢元主标；旧盘需重新写入才生效。
 - 写入必须保持 **GPT 分区表**、目标机 UEFI 选带 `UEFI:` 前缀的 U 盘；关闭 Secure Boot 与 CSM。镜像未签名，开启 Secure Boot 会拒绝启动。
 - Windows exe 与 macOS app 均未做代码签名；Linux 为脚本包；OpenHarmony 为未签名 HAP。
 - 三端 v2.1.0 的实现边界：Linux 未在真实桌面 + 真 U 盘实测 GUI/写入；macOS 未在真实 macOS 实测；OpenHarmony 未在真机 + 真 U 盘实测（模拟器无真实 USB 大容量设备）。
