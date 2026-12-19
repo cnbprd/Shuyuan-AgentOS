@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
 LINUX_VERSION_RE = re.compile(r"Linux version\s+(\d+\.\d+\.\d+\S*)")
@@ -787,6 +787,190 @@ def unique_run_dir(out_root: Path, run_id: str) -> Path:
     raise RuntimeError("无法生成唯一运行目录")
 
 
+CAPTURE_FILES = [
+    "serial.raw.log",
+    "serial.log",
+    "timeline.json",
+    "summary.json",
+    "capture-meta.json",
+    "report.md",
+]
+DEFAULT_REPO_LOG_DIR = "hardware-trial-logs"
+REPO_LOG_MAX_BYTES = 50 * 1024 * 1024
+
+
+def _git(repo_root: Path, args: List[str]) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    return subprocess.run(
+        ["git", "-C", str(repo_root)] + args,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+
+
+def _first_line(text: str) -> str:
+    line = (text or "").strip().splitlines()
+    return line[0][:400] if line else ""
+
+
+def upload_run_to_repo(
+    run_dir: Path,
+    repo_root: Path,
+    subdir: str = DEFAULT_REPO_LOG_DIR,
+    no_push: bool = False,
+    max_bytes: int = REPO_LOG_MAX_BYTES,
+) -> dict:
+    """把整份抓取目录（6 份原始文件原样）复制到仓库日志目录并 commit/push。"""
+    result = {
+        "ok": False,
+        "repo_rel": None,
+        "commit": None,
+        "branch": None,
+        "bytes": None,
+        "pushed": False,
+        "error": None,
+    }
+    dest: Optional[Path] = None
+    dest_created = False
+    committed = False
+    rel = ""
+    try:
+        run_dir = Path(run_dir).resolve()
+        repo_root = Path(repo_root).resolve()
+        sub = str(subdir or "").strip().replace("\\", "/").strip("/")
+        if not sub or Path(sub).is_absolute() or ".." in Path(sub).parts:
+            raise ValueError(f"非法的仓库日志目录：{subdir!r}（必须是仓库内相对路径）")
+        missing = [f for f in CAPTURE_FILES if not (run_dir / f).is_file()]
+        if missing:
+            raise ValueError("抓取目录缺少文件：" + ", ".join(missing))
+        total_bytes = sum(p.stat().st_size for p in run_dir.rglob("*") if p.is_file())
+        if total_bytes > max_bytes:
+            raise ValueError(
+                f"整份日志 {total_bytes} B 超过上限 {max_bytes} B（可用 --repo-log-dir 调整目录，或只保留本地）"
+            )
+        chk = _git(repo_root, ["rev-parse", "--is-inside-work-tree"])
+        if chk.returncode != 0 or chk.stdout.strip() != "true":
+            raise RuntimeError(f"不是 git 仓库：{repo_root}（{_first_line(chk.stderr)}）")
+
+        logs_root = repo_root / sub
+        logs_root.mkdir(parents=True, exist_ok=True)
+        dest = logs_root / run_dir.name
+        if dest.exists():
+            for i in range(2, 1000):
+                cand = logs_root / f"{run_dir.name}-{i}"
+                if not cand.exists():
+                    dest = cand
+                    break
+            else:
+                raise RuntimeError(f"无法在 {logs_root} 下生成唯一目录")
+        shutil.copytree(run_dir, dest)
+        dest_created = True
+        rel = dest.relative_to(repo_root).as_posix()
+        result["repo_rel"] = rel
+        result["bytes"] = total_bytes
+
+        add = _git(repo_root, ["add", "--", rel])
+        if add.returncode != 0:
+            raise RuntimeError(f"git add 失败：{_first_line(add.stderr) or _first_line(add.stdout)}")
+        for f in CAPTURE_FILES:
+            ls = _git(repo_root, ["ls-files", "--error-unmatch", f"{rel}/{f}"])
+            if ls.returncode != 0:
+                raise RuntimeError(f"{rel}/{f} 未被 git 暂存（是否被 .gitignore 忽略）")
+        staged = _git(repo_root, ["diff", "--cached", "--quiet", "--", rel])
+        if staged.returncode not in (0, 1):
+            raise RuntimeError(f"git diff 失败：{_first_line(staged.stderr)}")
+        if staged.returncode == 1:
+            verdict = "unknown"
+            try:
+                summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+                verdict = summary.get("verdict", "unknown")
+            except Exception:
+                pass
+            meta = {}
+            try:
+                meta = json.loads((run_dir / "capture-meta.json").read_text(encoding="utf-8"))
+            except Exception:
+                pass
+            commit_msg = (
+                f"hardware-trial-logs: add {dest.name} (verdict={verdict})"
+            )
+            detail = (
+                f"mode={meta.get('mode', 'unknown')}; label={meta.get('label') or 'none'}; "
+                f"stop_reason={meta.get('stop_reason', 'unknown')}; files={'+'.join(CAPTURE_FILES)}"
+            )
+            cm = _git(repo_root, ["commit", "--only", "-m", commit_msg, "-m", detail, "--", rel])
+            if cm.returncode != 0:
+                raise RuntimeError(f"git commit 失败：{_first_line(cm.stderr) or _first_line(cm.stdout)}")
+            committed = True
+        else:
+            committed = True
+        rev = _git(repo_root, ["rev-parse", "--short", "HEAD"])
+        result["commit"] = rev.stdout.strip() if rev.returncode == 0 else None
+        br = _git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"])
+        branch = br.stdout.strip() if br.returncode == 0 else "HEAD"
+        result["branch"] = branch
+
+        if no_push:
+            result["ok"] = True
+            return result
+        target_branch = branch if branch != "HEAD" else "HEAD"
+        push = _git(repo_root, ["push", "origin", target_branch])
+        if push.returncode != 0:
+            result["error"] = f"git push 失败（本地已提交，未推送）：{_first_line(push.stderr) or _first_line(push.stdout)}"
+            return result
+        result["pushed"] = True
+        result["ok"] = True
+        return result
+    except Exception as exc:
+        result["error"] = str(exc)
+        if dest is not None and dest_created and not committed:
+            try:
+                _git(repo_root, ["reset", "-q", "--", rel])
+            except Exception:
+                pass
+            try:
+                if dest.exists():
+                    shutil.rmtree(dest)
+            except Exception:
+                pass
+        return result
+
+
+def maybe_upload_capture(run_dir: Path, args: argparse.Namespace, live: bool) -> Optional[dict]:
+    flag = getattr(args, "repo_upload", None)
+    # live 默认上传整份日志；replay 默认不污染仓库，只有显式 --upload-repo 才上传
+    do_upload = (True if flag is None else bool(flag)) if live else bool(flag)
+    if not do_upload:
+        return None
+    repo_root = (
+        Path(args.repo_root).expanduser().resolve()
+        if getattr(args, "repo_root", None)
+        else Path(__file__).resolve().parents[2]
+    )
+    subdir = getattr(args, "repo_log_dir", DEFAULT_REPO_LOG_DIR) or DEFAULT_REPO_LOG_DIR
+    no_push = os.environ.get("SY_LOG_NO_PUSH", "0") == "1"
+    res = upload_run_to_repo(run_dir, repo_root, subdir=subdir, no_push=no_push)
+    if res.get("ok"):
+        suffix = "pushed=false(SY_LOG_NO_PUSH=1)" if no_push else "pushed=true"
+        print(
+            f"SY_LOG_UPLOADED backend=repo dir={res.get('repo_rel')} commit={res.get('commit')} "
+            f"branch={res.get('branch')} bytes={res.get('bytes')} {suffix}",
+            flush=True,
+        )
+    else:
+        print(
+            f"[repo-upload] 上传仓库失败：{res.get('error')}（本地完整证据仍保留在 {run_dir}）",
+            file=sys.stderr,
+            flush=True,
+        )
+    return res
+
+
 def finalize_and_write(run_dir: Path, meta: dict, analyzer: Analyzer, stop_reason: str) -> dict:
     summary = analyzer.build_summary(stop_reason)
     timeline = analyzer.build_timeline()
@@ -849,6 +1033,7 @@ def run_replay(args: argparse.Namespace) -> int:
     print(f"[replay] problems: {len(summary['problems'])}")
     for p in summary["problems"][:8]:
         print(f"  - {p}")
+    maybe_upload_capture(run_dir, args, live=False)
     return int(summary["exit_code"])
 
 
@@ -953,6 +1138,7 @@ def run_live(args: argparse.Namespace) -> int:
     print(f"[capture] report={run_dir / 'report.md'}")
     for p in summary["problems"][:10]:
         print(f"  - {p}")
+    maybe_upload_capture(run_dir, args, live=True)
     return int(summary["exit_code"])
 
 
@@ -1048,6 +1234,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--replay", nargs="+", metavar="LOG", help="离线回放已有串口日志（按顺序合并分析）")
     ap.add_argument("--quiet", action="store_true", help="不回显串口内容")
     ap.add_argument("--forward-stdin", action="store_true", help="把本机终端输入逐行转发到串口（人工输入 INSTALL/选择磁盘；不会自动发送）")
+    ap.add_argument("--upload-repo", dest="repo_upload", action="store_true", default=None,
+                    help="把整份抓取目录原样上传到仓库 hardware-trial-logs/<run-id>/ 并 commit/push（live 默认开启；replay 需显式指定）")
+    ap.add_argument("--no-repo-upload", dest="repo_upload", action="store_false",
+                    help="关闭整份日志上传仓库（live 模式本地留档用）")
+    ap.add_argument("--repo-log-dir", default=DEFAULT_REPO_LOG_DIR,
+                    help=f"仓库内日志目录（相对仓库根，默认 {DEFAULT_REPO_LOG_DIR}）")
+    ap.add_argument("--repo-root", default=None, help="仓库根目录（默认脚本所在仓库；测试/特殊布局用）")
+    ap.add_argument("--upload-existing", metavar="DIR",
+                    help="把已存在的整份抓取目录补传到仓库 hardware-trial-logs/ 并退出")
     ap.add_argument("--verbose", action="store_true", help="在 stderr 打印每个里程碑命中")
     ap.add_argument("--self-test", action="store_true", help="运行内置无硬件自测")
     return ap
@@ -1063,6 +1258,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.upload_existing:
+        run_dir = Path(args.upload_existing).expanduser().resolve()
+        if not run_dir.is_dir():
+            print(f"[error] --upload-existing 目录不存在：{run_dir}", file=sys.stderr)
+            return 3
+        args.repo_upload = True
+        res = maybe_upload_capture(run_dir, args, live=True)
+        return 0 if res and res.get("ok") else 3
     if args.replay:
         return run_replay(args)
     return run_live(args)

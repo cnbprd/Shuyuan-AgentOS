@@ -18,6 +18,9 @@ build/
 *.log
 # 安装失败报告包里的 install.log 是核心证据，必须入库（覆盖上面的 *.log）
 !install-logs/*/install.log
+# 真机试跑整份抓取日志（serial.raw.log / serial.log）是核心证据，必须入库
+!hardware-trial-logs/*/serial.raw.log
+!hardware-trial-logs/*/serial.log
 *.tmp
 *.temp
 *.bak

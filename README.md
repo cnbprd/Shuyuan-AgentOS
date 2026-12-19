@@ -169,7 +169,7 @@
 | [`43-LA664统一镜像与HDF-ACPI边界.md`](43-LA664统一镜像与HDF-ACPI边界.md) | LA664 统一镜像裁决：`loongarch64_la664_defconfig` 已与旧 boot 配置解析等价并在 QEMU 走到 init；HDF 是 HCS `deviceMatchAttr` 而非 ACPI HID 匹配；没有 3A6000 QEMU；当前是单板 `ls3a5000` 硬编码而非三分板；含 11 条硬编码审计与 G1–G5 门禁 |
 | [`44-统一镜像硬编码收敛设计稿.md`](44-统一镜像硬编码收敛设计稿.md) | G3 前设计稿：11 行/13 token 口径校正、运行期 4 条 vs 未被加载的 HDF 模板 4 条 vs 构建期 5 条；`hardware=` 是 init 文件名选择器、`init.ls3a5000.cfg` 仍含 RK3568 行为；固定分区列为镜像 ABI；HDF 用户态框架在但 HCB 缺失、内核态未启用，A 方案只适用于用户态 HCB；含 G0–G5 与禁止事项；§8 追加 LoongHong 3A6000 公开工程对照（来源更正、`by-name` 分区、`hardware=3a6000`、内核 HDF 根 `loongson_tablet`、11 项门禁非普适）；§6.1 审计脚本 `--format json`（schema v1）与 24 项 fixture 测试接入 CI |
 | [`45-真机试跑前系统预检报告.md`](45-真机试跑前系统预检报告.md) | 首刷前只读预检：5 条 P0 —— `userdata.img` F2FS 与 ext4 启动链冲突、发布包为 12-03 `ls3a5000_min` 旧镜像且实际 enforcing 与文档不符、干净 `/data` 下 `/data/shuyuan` 审计目录必失败且 `IsReady` 掩盖故障、设备侧无自动验收入口、LA664 新内核未装入可刷包；附证据、修复顺序与自评信度 |
-| [`46-真机试跑全流程抓取方案.md`](46-真机试跑全流程抓取方案.md) | 真机试跑主机侧串口全流程抓取：`scripts/installer/hw-trial-capture.py` 从安装器到目标启动的分阶段里程碑、`summary=5/5 ready` 自证判定、6 份证据文件、`--forward-stdin` 人工输入转发、离线回放与判定表；边界仅硬件试跑，QEMU 回放不作硬件证据 |
+| [`46-真机试跑全流程抓取方案.md`](46-真机试跑全流程抓取方案.md) | 真机试跑主机侧串口全流程抓取：`scripts/installer/hw-trial-capture.py` 从安装器到目标启动的分阶段里程碑、`summary=5/5 ready` 自证判定、6 份证据文件、`--forward-stdin` 人工输入转发、live 默认整份日志自动入库 `hardware-trial-logs/<run-id>/`（`--no-repo-upload` 关闭、`--upload-existing` 补传、规则见 `hardware-trial-logs/README.md`）、离线回放与判定表；边界仅硬件试跑，QEMU 回放不作硬件证据 |
 
 ## 4.1 源码骨架
 
