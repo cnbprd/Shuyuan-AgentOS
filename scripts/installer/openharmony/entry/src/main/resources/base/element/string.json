@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "枢元 OS 安装 U 盘制作工具（OpenHarmony）"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "将枢元 OS 安装镜像以 GPT + UEFI + DD raw 模式写入 U 盘"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "枢元 U 盘制作工具"
+    }
+  ]
+}

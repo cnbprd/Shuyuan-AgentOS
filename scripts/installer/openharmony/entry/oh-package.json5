@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "2.1.0",
+  "description": "Shuyuan OS Install USB Maker entry.",
+  "main": "",
+  "author": "cnbprd",
+  "license": "Apache-2.0",
+  "dependencies": {}
+}

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=枢元 OS 安装 U 盘制作工具
+Name[en]=Shuyuan OS Install USB Maker
+Comment=将枢元 OS 安装镜像以 GPT + UEFI + DD 模式写入 U 盘
+Exec=shuyuan-usb-maker --gui
+Icon=shuyuan-usb-maker
+Terminal=false
+Categories=Utility;System;
+StartupNotify=true
+Keywords=Shuyuan;枢元;USB;IMG;UEFI;

@@ -13,7 +13,7 @@
   <a href="WHITEPAPER.md"><strong>工程白皮书 0.2-draft</strong></a> ·
   <a href="WHITEPAPER-OPENSOURCE.md"><strong>开源白皮书 0.1-draft</strong></a> ·
   <a href="DESIGN.md">设计规范</a> ·
-  <a href="downloads/usb-maker/README.md"><strong>安装 U 盘制作工具（Windows）</strong></a> ·
+  <a href="downloads/usb-maker/README.md"><strong>安装 U 盘制作工具（Windows · Linux · macOS · OpenHarmony）</strong></a> ·
   <a href="https://github.com/cnbprd/Shuyuan-AgentOS">GitHub</a>
 </p>
 

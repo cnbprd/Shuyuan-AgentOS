@@ -1,0 +1,6 @@
+{
+  "modelVersion": "6.0.0",
+  "description": "Shuyuan OS Install USB Maker for OpenHarmony/HarmonyOS (ArkTS, USB BOT/SCSI raw writer).",
+  "dependencies": {},
+  "devDependencies": {}
+}

@@ -1,0 +1,570 @@
+#!/bin/bash
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+#
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.0）
+# 双击 .app 启动：osascript 弹窗 + diskutil 枚举外接整盘 + raw DD 写入 + 读回 SHA-256 校验。
+# 镜像校验优先使用内置 Perl 校验器（macOS 自带 /usr/bin/perl），无 Perl 时降级为 shasum + GPT 签名检查。
+# 本脚本不使用任何第三方依赖；写入通过 osascript “以管理员身份运行” 提权。
+set -u
+
+VERSION="2.1.0"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+RES_DIR="$(cd "${HERE}/../Resources" 2>/dev/null && pwd || echo "${HERE}")"
+SELF="${HERE}/$(basename "$0")"
+VERIFY_PL="${RES_DIR}/shuyuan-verify-image.pl"
+
+# 可在调用前用环境变量覆盖；提权子进程通过 --log 显式传入同一路径。
+LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${HOME}/Library/Logs/ShuyuanUsbMaker/usb-maker.log}"
+MODE="gui"
+DEVICE=""
+IMAGE=""
+EXPECTED_SHA=""
+EXPECTED_SIZE=""
+IMAGE_SIZE=0
+IMAGE_SHA=""
+VERIFY_ERR=""
+X_DEVICE=""
+X_IMAGE=""
+
+usage() {
+  cat <<'EOF'
+枢元 OS 安装 U 盘制作工具 — macOS 版
+
+用法:
+  在访达中双击 ShuyuanUsbMaker.app（图形界面）
+  ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version
+  ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --list
+  ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <image>
+EOF
+}
+
+file_size() {
+  if stat -f%z "$1" >/dev/null 2>&1; then
+    stat -f%z "$1"
+  else
+    stat -c %s "$1"
+  fi
+}
+
+log_line() {
+  local ts msg
+  ts="$(date '+%Y-%m-%d %H:%M:%S')"
+  msg="$*"
+  printf '[%s] %s\n' "${ts}" "${msg}" >&2
+  if [ -n "${LOG_FILE}" ]; then
+    mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
+    printf '[%s] %s\n' "${ts}" "${msg}" >> "${LOG_FILE}" 2>/dev/null || true
+  fi
+}
+
+log_info() { log_line "INFO $*"; }
+log_warn() { log_line "WARN $*"; }
+log_fail() { log_line "FAIL $*"; }
+die() { log_fail "$*"; exit 1; }
+
+# ---------------- AppleScript GUI helpers ----------------
+as_confirm() {
+  # $1 title, $2 message, $3 okLabel; 输出 OK 或 CANCEL
+  osascript - "$1" "$2" "$3" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set t to item 1 of argv
+  set m to item 2 of argv
+  set okLabel to item 3 of argv
+  try
+    set res to button returned of (display alert t message m as warning buttons {"取消", okLabel} default button "取消")
+    if res is okLabel then
+      return "OK"
+    end if
+    return "CANCEL"
+  on error number -128
+    return "CANCEL"
+  end try
+end run
+APPLESCRIPT
+}
+
+as_alert() {
+  # $1 kind: informational | critical ; $2 title, $3 message
+  osascript - "$1" "$2" "$3" <<'APPLESCRIPT' >/dev/null 2>&1
+on run argv
+  set k to item 1 of argv
+  set t to item 2 of argv
+  set m to item 3 of argv
+  if k is "critical" then
+    display alert t message m as critical buttons {"好"} default button "好"
+  else
+    display alert t message m as informational buttons {"好"} default button "好"
+  end if
+end run
+APPLESCRIPT
+}
+
+as_choose_file() {
+  # $1 prompt, $2 default directory; 输出 POSIX 路径或空
+  osascript - "$1" "$2" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set p to item 1 of argv
+  set d to item 2 of argv
+  try
+    set f to choose file with prompt p default location (POSIX file d) of type {"img"}
+    return POSIX path of f
+  on error number -128
+    return ""
+  end try
+end run
+APPLESCRIPT
+}
+
+as_choose_disk() {
+  # $1 title, $2 prompt, $3 default item, 其余为候选项字符串；返回选中的字符串或空
+  osascript - "$@" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set t to item 1 of argv
+  set p to item 2 of argv
+  set def to item 3 of argv
+  set lst to items 4 thru -1 of argv
+  try
+    set sel to choose from list lst with title t with prompt p default items {def} OK button name "选择此盘" cancel button name "取消"
+    if sel is false then return ""
+    return item 1 of sel
+  on error number -128
+    return ""
+  end try
+end run
+APPLESCRIPT
+}
+
+as_input_token() {
+  # $1 title, $2 prompt; 返回输入文本或 __CANCEL__
+  osascript - "$1" "$2" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set t to item 1 of argv
+  set p to item 2 of argv
+  try
+    set r to display dialog p with title t default answer "" buttons {"取消", "确定"} default button "取消"
+    if button returned of r is "取消" then return "__CANCEL__"
+    return text returned of r
+  on error number -128
+    return "__CANCEL__"
+  end try
+end run
+APPLESCRIPT
+}
+
+as_elevated() {
+  # $1 shell command; 返回 OK 或 ERR:<msg>
+  osascript - "$1" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set cmd to item 1 of argv
+  try
+    do shell script cmd with administrator privileges
+    return "OK"
+  on error errMsg number errNum
+    return "ERR:" & errMsg
+  end try
+end run
+APPLESCRIPT
+}
+
+sh_quote() {
+  local s="$1"
+  printf "'%s'" "$(printf '%s' "${s}" | sed "s/'/'\\\\''/g")"
+}
+
+# ---------------- image / disk helpers ----------------
+verify_image() {
+  # 输入 $1=镜像路径；成功设置 IMAGE_SIZE / IMAGE_SHA，失败设置 VERIFY_ERR 返回 1
+  IMAGE="$1"
+  VERIFY_ERR=""
+  if [ ! -f "${IMAGE}" ]; then
+    VERIFY_ERR="镜像文件不存在: ${IMAGE}"
+    log_fail "${VERIFY_ERR}"
+    return 1
+  fi
+  if [ -x /usr/bin/perl ] || command -v perl >/dev/null 2>&1; then
+    local perl_bin out rc
+    perl_bin="$(command -v perl || echo /usr/bin/perl)"
+    if [ ! -f "${VERIFY_PL}" ]; then
+      VERIFY_ERR="缺少内置镜像校验器: ${VERIFY_PL}"
+      log_fail "${VERIFY_ERR}"
+      return 1
+    fi
+    out="$("${perl_bin}" "${VERIFY_PL}" "${IMAGE}" 2>&1)"
+    rc=$?
+    if [ "${rc}" -ne 0 ]; then
+      VERIFY_ERR="${out}"
+      log_fail "镜像校验失败: ${out}"
+      return 1
+    fi
+    IMAGE_SIZE="$(printf '%s\n' "${out}" | awk -F= '/^SIZE=/{print $2; exit}')"
+    IMAGE_SHA="$(printf '%s\n' "${out}" | awk -F= '/^SHA256=/{print $2; exit}')"
+    if [ -z "${IMAGE_SIZE}" ] || [ -z "${IMAGE_SHA}" ]; then
+      VERIFY_ERR="镜像校验器输出异常: ${out}"
+      log_fail "${VERIFY_ERR}"
+      return 1
+    fi
+    log_info "镜像校验通过: ${IMAGE}（${IMAGE_SIZE} bytes, SHA-256 ${IMAGE_SHA}）"
+    return 0
+  fi
+
+  # 降级：无 Perl 时只用系统工具做基础校验（不校验 CRC32）。
+  log_warn "未找到 perl，降级为 shasum + GPT 签名校验（不校验 CRC32）"
+  IMAGE_SIZE="$(file_size "${IMAGE}")"
+  if [ "${IMAGE_SIZE}" -lt 4096 ] || [ $((IMAGE_SIZE % 512)) -ne 0 ]; then
+    VERIFY_ERR="镜像大小异常（${IMAGE_SIZE} bytes）"
+    log_fail "${VERIFY_ERR}"
+    return 1
+  fi
+  local got want
+  got="$(shasum -a 256 "${IMAGE}" | awk '{print $1}')"
+  if [ -f "${IMAGE}.sha256" ]; then
+    want="$(awk 'NR==1{print tolower($1)}' "${IMAGE}.sha256")"
+    if ! printf '%s' "${want}" | grep -Eq '^[0-9a-f]{64}$'; then
+      VERIFY_ERR="校验文件格式无效: ${IMAGE}.sha256"
+      log_fail "${VERIFY_ERR}"
+      return 1
+    fi
+    if [ "${want}" != "${got}" ]; then
+      VERIFY_ERR="镜像 SHA-256 与 .sha256 不一致（期望 ${want}，实际 ${got}）"
+      log_fail "${VERIFY_ERR}"
+      return 1
+    fi
+  else
+    log_warn "未找到 ${IMAGE}.sha256，仅计算 SHA-256（无旁路比对）"
+  fi
+  if [ "$(dd if="${IMAGE}" bs=1 skip=510 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')" != "55aa" ]; then
+    VERIFY_ERR="镜像缺少 MBR 55AA 签名"
+    log_fail "${VERIFY_ERR}"
+    return 1
+  fi
+  if [ "$(dd if="${IMAGE}" bs=1 skip=512 count=8 2>/dev/null)" != "EFI PART" ]; then
+    VERIFY_ERR="镜像缺少 GPT 'EFI PART' 签名"
+    log_fail "${VERIFY_ERR}"
+    return 1
+  fi
+  IMAGE_SHA="${got}"
+  log_info "镜像校验通过（降级模式）: ${IMAGE}（${IMAGE_SIZE} bytes, SHA-256 ${IMAGE_SHA}）"
+  return 0
+}
+
+list_external_disks() {
+  /usr/sbin/diskutil list external physical 2>/dev/null | awk '/^\/dev\/disk[0-9]+ \(external, physical\)/{sub(/:$/,"",$1); print $1}'
+}
+
+is_external_physical() {
+  /usr/sbin/diskutil list external physical 2>/dev/null | grep -q "^${1} (external, physical):"
+}
+
+disk_info_field() {
+  # $1=/dev/diskN, $2=字段名（如 "Device / Media Name"）；用 | 作分隔符避免字段名中的 /
+  /usr/sbin/diskutil info "$1" 2>/dev/null | sed -n "s|^[[:space:]]*$2:[[:space:]]*||p" | head -n1
+}
+
+disk_bytes() {
+  local b
+  b="$(/usr/sbin/diskutil info "$1" 2>/dev/null | sed -n 's/^[[:space:]]*Disk Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
+  if [ -z "${b}" ]; then
+    b="$(/usr/sbin/diskutil info "$1" 2>/dev/null | sed -n 's/^[[:space:]]*Disk \/ Partition Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
+  fi
+  printf '%s' "${b:-0}"
+}
+
+human_gib() {
+  awk -v b="${1:-0}" 'BEGIN { printf "%.2f GiB", b/1073741824.0 }'
+}
+
+check_image_not_on_target() {
+  local src whole
+  src="$(df -P "${IMAGE}" 2>/dev/null | awk 'NR==2{print $1}')"
+  case "${src}" in
+    /dev/disk*)
+      whole="$(/usr/sbin/diskutil info "${src}" 2>/dev/null | sed -n 's/^[[:space:]]*Part of Whole:[[:space:]]*//p' | head -n1)"
+      if [ -n "${whole}" ] && [ "/dev/${whole}" = "${DEVICE}" ]; then
+        VERIFY_ERR="镜像文件位于目标 U 盘本身（${DEVICE}）上，写入会破坏源镜像；请先把镜像复制到本机硬盘"
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
+# ---------------- elevated write (runs as root via osascript) ----------------
+elevated_write() {
+  if [ "$(id -u)" -ne 0 ]; then
+    log_fail "elevated_write 需要 root 权限"
+    exit 1
+  fi
+  log_info "提权写入启动：device=${DEVICE} image=${IMAGE}"
+  verify_image "${IMAGE}" || die "提权阶段镜像校验失败"
+  if [ -n "${EXPECTED_SHA}" ] && [ "${IMAGE_SHA}" != "${EXPECTED_SHA}" ]; then
+    die "镜像 SHA-256 与确认阶段不一致（确认 ${EXPECTED_SHA}，当前 ${IMAGE_SHA}）"
+  fi
+  if [ -n "${EXPECTED_SIZE}" ] && [ "${IMAGE_SIZE}" != "${EXPECTED_SIZE}" ]; then
+    die "镜像大小与确认阶段不一致"
+  fi
+  case "${DEVICE}" in
+    /dev/disk[0-9]*) ;;
+    *) die "目标设备格式不是整盘 /dev/diskN: ${DEVICE}" ;;
+  esac
+  if ! is_external_physical "${DEVICE}"; then
+    die "${DEVICE} 不是外接物理整盘（diskutil list external physical 未找到），拒绝写入"
+  fi
+  local bytes
+  bytes="$(disk_bytes "${DEVICE}")"
+  if [ "${bytes}" -lt $((4 * 1024 * 1024 * 1024)) ]; then
+    die "${DEVICE} 容量小于 4 GiB（${bytes} bytes），不适合作为安装盘"
+  fi
+  if [ "${IMAGE_SIZE}" -gt "${bytes}" ]; then
+    die "镜像（${IMAGE_SIZE} bytes）大于目标设备（${bytes} bytes），拒绝写入"
+  fi
+
+  local raw
+  raw="/dev/r${DEVICE#/dev/}"
+  if [ ! -c "${raw}" ]; then
+    die "找不到原始字符设备 ${raw}"
+  fi
+
+  log_info "卸载目标磁盘所有卷: ${DEVICE}"
+  /usr/sbin/diskutil unmountDisk force "${DEVICE}" >/dev/null 2>&1 || true
+  sleep 1
+
+  log_info "开始写入（DD 模式，bs=1MiB）：${IMAGE} -> ${raw}"
+  if ! dd if="${IMAGE}" of="${raw}" bs=1048576 2>>"${LOG_FILE}"; then
+    die "dd 写入失败"
+  fi
+  sync
+  sleep 1
+
+  if [ "${bytes}" -gt "${IMAGE_SIZE}" ]; then
+    log_warn "U 盘容量（${bytes} B）大于镜像（${IMAGE_SIZE} B）：GPT 备份头位于镜像末尾而非设备末尾；多数 UEFI 固件按主 GPT 启动。"
+  fi
+
+  log_info "读回校验（镜像长度范围，SHA-256）..."
+  local dst
+  dst="$(head -c "${IMAGE_SIZE}" "${raw}" | shasum -a 256 | awk '{print $1}')"
+  if [ "${dst}" != "${IMAGE_SHA}" ]; then
+    die "读回校验不一致: src=${IMAGE_SHA} dst=${dst}"
+  fi
+  log_info "读回校验通过: SHA-256 ${dst}"
+
+  /usr/sbin/diskutil list "${DEVICE}" >> "${LOG_FILE}" 2>&1 || true
+  if ! /usr/sbin/diskutil list "${DEVICE}" 2>/dev/null | grep -Eq '^[[:space:]]*1:[[:space:]]+EFI[[:space:]]+EFI'; then
+    die "写入后 diskutil 未检测到 p1 EFI 分区（EFI System），请检查镜像与设备"
+  fi
+  log_info "写入后 p1 EFI 分区校验通过"
+  log_info "制作完成。请在 3A6000 上关闭 Secure Boot / CSM，并选择带 UEFI: 前缀的 U 盘启动。"
+  exit 0
+}
+
+# ---------------- GUI flow ----------------
+gui_main() {
+  mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
+  touch "${LOG_FILE}" 2>/dev/null || true
+
+  if [ "$(as_confirm "枢元 OS 安装 U 盘制作工具" "即将使用 DD 模式写入安装镜像。
+
+写入会彻底清空整块 U 盘的所有分区与数据，且不可恢复。
+请先备份 U 盘中的重要文件。" "我已了解，继续使用")" != "OK" ]; then
+    log_info "用户在启动警告弹窗选择退出"
+    exit 0
+  fi
+  log_info "用户已确认启动警告"
+
+  local start_dir="" cand
+  for cand in \
+    "${SHUYUAN_IMAGE:-}" \
+    "${PWD}/release/installer/shuyuan-install-usb.img" \
+    "${HOME}/Downloads/shuyuan-install-usb.img" \
+    "${HOME}/Desktop/shuyuan-install-usb.img"; do
+    if [ -n "${cand}" ] && [ -f "${cand}" ]; then
+      start_dir="$(dirname "${cand}")"
+      break
+    fi
+  done
+  if [ -z "${start_dir}" ]; then
+    for cand in "${HOME}/Downloads" "${HOME}/Desktop" "${HOME}"; do
+      if [ -d "${cand}" ]; then start_dir="${cand}"; break; fi
+    done
+  fi
+  [ -n "${start_dir}" ] || start_dir="/"
+
+  local picked
+  picked="$(as_choose_file "选择枢元 OS 安装镜像（shuyuan-install-usb.img，约 2.75 GiB）" "${start_dir}")"
+  if [ -z "${picked}" ]; then
+    log_info "用户在镜像选择取消"
+    exit 0
+  fi
+  if ! verify_image "${picked}"; then
+    as_alert critical "镜像校验失败" "${VERIFY_ERR}"
+    exit 1
+  fi
+
+  local disks=() d
+  while IFS= read -r d; do
+    [ -n "${d}" ] && disks+=("${d}")
+  done < <(list_external_disks)
+  if [ "${#disks[@]}" -eq 0 ]; then
+    as_alert critical "未发现外接 U 盘" "未发现外接物理磁盘（diskutil list external physical 为空）。
+
+请插入 U 盘（建议 ≥ 16 GB，最低 4 GiB）后重试。"
+    exit 1
+  fi
+
+  local items=() i=1 name dsize
+  for d in "${disks[@]}"; do
+    name="$(disk_info_field "${d}" "Device / Media Name")"
+    [ -n "${name}" ] || name="外接磁盘"
+    dsize="$(disk_info_field "${d}" "Disk Size")"
+    [ -n "${dsize}" ] || dsize="未知容量"
+    items+=("${i}. ${d} — ${name} — ${dsize}")
+    i=$((i + 1))
+  done
+  local sel
+  sel="$(as_choose_disk "选择目标 U 盘（整盘）" "写入前请核对型号、容量与序列号，不要选择本机硬盘。仅列出外接物理整盘：" "${items[0]}" "${items[@]}")"
+  if [ -z "${sel}" ]; then
+    log_info "用户取消选择目标磁盘"
+    exit 0
+  fi
+  local sel_num="${sel%%.*}"
+  case "${sel_num}" in
+    ''|*[!0-9]*) as_alert critical "选择无效" "未能识别所选磁盘，已退出。"; exit 1 ;;
+  esac
+  if [ "${sel_num}" -lt 1 ] || [ "${sel_num}" -gt "${#disks[@]}" ]; then
+    as_alert critical "选择无效" "所选磁盘编号超出范围，已退出。"
+    exit 1
+  fi
+  DEVICE="${disks[$((sel_num - 1))]}"
+  log_info "用户选择目标磁盘: ${DEVICE}"
+
+  if ! is_external_physical "${DEVICE}"; then
+    as_alert critical "设备无效" "${DEVICE} 不是外接物理整盘，已拒绝。"
+    exit 1
+  fi
+  local bytes
+  bytes="$(disk_bytes "${DEVICE}")"
+  if [ "${bytes}" -lt $((4 * 1024 * 1024 * 1024)) ]; then
+    as_alert critical "容量不足" "${DEVICE} 容量小于 4 GiB（${bytes} bytes），不能作为安装盘。"
+    exit 1
+  fi
+  if [ "${IMAGE_SIZE}" -gt "${bytes}" ]; then
+    as_alert critical "镜像大于 U 盘" "镜像大小 $(human_gib "${IMAGE_SIZE}") 大于目标盘 $(human_gib "${bytes}")，无法写入。"
+    exit 1
+  fi
+  if ! check_image_not_on_target; then
+    as_alert critical "镜像在目标 U 盘上" "${VERIFY_ERR}"
+    exit 1
+  fi
+
+  local dname dserial
+  dname="$(disk_info_field "${DEVICE}" "Device / Media Name")"
+  dserial="$(disk_info_field "${DEVICE}" "Disk / Partition UUID")"
+  local summary="目标整盘: ${DEVICE}
+  型号: ${dname:-未知}
+  容量: $(human_gib "${bytes}") (${bytes} bytes)
+  标识: ${dserial:-未知}
+
+镜像: ${IMAGE}
+  大小: $(human_gib "${IMAGE_SIZE}") (${IMAGE_SIZE} bytes)
+  SHA-256: ${IMAGE_SHA}
+
+模式: GPT + UEFI (non-CSM) + DD raw 镜像
+写后读回校验: SHA-256"
+
+  if [ "$(as_confirm "写入前再次提醒" "${summary}
+
+点击“继续写入”后将彻底清空该 U 盘，且不可恢复。" "继续写入（清空该 U 盘）")" != "OK" ]; then
+    log_info "用户在写入前提醒弹窗选择取消"
+    exit 0
+  fi
+
+  local token
+  token="$(as_input_token "输入 INSTALL 解锁写入" "请输入大写 INSTALL 后点击“确定”：
+（其他任意输入都会取消写入）")"
+  if [ "${token}" = "__CANCEL__" ]; then
+    log_info "用户取消 INSTALL 确认"
+    exit 0
+  fi
+  if [ "${token}" != "INSTALL" ]; then
+    as_alert critical "确认词不正确" "确认词不是 INSTALL，已取消写入。"
+    log_info "用户输入了错误的确认词"
+    exit 1
+  fi
+  log_info "用户输入 INSTALL 确认，开始提权写入"
+
+  local q_self q_dev q_img q_log q_sha q_size cmd res
+  q_self="$(sh_quote "${SELF}")"
+  q_dev="$(sh_quote "${DEVICE}")"
+  q_img="$(sh_quote "${IMAGE}")"
+  q_log="$(sh_quote "${LOG_FILE}")"
+  q_sha="$(sh_quote "${IMAGE_SHA}")"
+  q_size="$(sh_quote "${IMAGE_SIZE}")"
+  cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} >/dev/null 2>&1"
+
+  res="$(as_elevated "${cmd}")"
+  if [ "${res}" = "OK" ]; then
+    /usr/sbin/diskutil eject "${DEVICE}" >/dev/null 2>&1 || true
+    as_alert informational "制作完成 ✓" "枢元 OS 安装 U 盘已制作完成并通过读回校验。
+
+设备: ${DEVICE}
+镜像: ${IMAGE}
+SHA-256: ${IMAGE_SHA}
+
+可安全拔出 U 盘：在 3A6000 上关闭 Secure Boot / CSM，开机选择带 UEFI: 前缀的 U 盘启动。
+日志: ${LOG_FILE}"
+    log_info "GUI 写入完成"
+    exit 0
+  fi
+
+  local tail_txt
+  tail_txt="$(tail -n 20 "${LOG_FILE}" 2>/dev/null || true)"
+  as_alert critical "写入失败" "写入未完成或已取消管理员授权。
+
+${res}
+
+最近日志:
+${tail_txt}
+
+完整日志: ${LOG_FILE}"
+  log_fail "GUI 写入失败: ${res}"
+  exit 1
+}
+
+# ---------------- arg parsing ----------------
+main() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --version) printf 'shuyuan-usb-maker (macOS) %s\n' "${VERSION}"; exit 0 ;;
+      -h|--help) usage; exit 0 ;;
+      --check-image)
+        if [ $# -lt 2 ]; then echo "用法: --check-image <image>" >&2; exit 2; fi
+        if verify_image "$2"; then
+          printf '[OK] 镜像校验通过\nSIZE=%s\nSHA256=%s\n' "${IMAGE_SIZE}" "${IMAGE_SHA}"
+          exit 0
+        fi
+        printf '%s\n' "${VERIFY_ERR}" >&2
+        exit 1 ;;
+      --list)
+        d=""
+        while IFS= read -r d; do
+          [ -n "${d}" ] || continue
+          printf '%s | %s | %s\n' "${d}" "$(disk_info_field "${d}" "Device / Media Name")" "$(disk_info_field "${d}" "Disk Size")"
+        done < <(list_external_disks)
+        exit 0 ;;
+      --elevated-write) MODE="elevated"; shift ;;
+      --device) [ $# -ge 2 ] || die "--device 缺少参数"; DEVICE="$2"; shift 2 ;;
+      --image) [ $# -ge 2 ] || die "--image 缺少参数"; IMAGE="$2"; shift 2 ;;
+      --log) [ $# -ge 2 ] || die "--log 缺少参数"; LOG_FILE="$2"; shift 2 ;;
+      --sha) [ $# -ge 2 ] || die "--sha 缺少参数"; EXPECTED_SHA="$2"; shift 2 ;;
+      --size) [ $# -ge 2 ] || die "--size 缺少参数"; EXPECTED_SIZE="$2"; shift 2 ;;
+      *) die "未知参数: $1" ;;
+    esac
+  done
+  if [ "${MODE}" = "elevated" ]; then
+    elevated_write
+  else
+    gui_main
+  fi
+}
+
+main "$@"

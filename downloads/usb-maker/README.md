@@ -1,49 +1,97 @@
-# 枢元 OS 安装 U 盘制作工具（Windows · v2.0.4）
+# 枢元 OS 安装 U 盘制作工具（Windows · Linux · macOS · OpenHarmony）
 
-把 `shuyuan-install-usb.img` 原样写入 U 盘整盘（raw DD 模式），供龙芯 3A6000（UEFI，关闭 Secure Boot 与 CSM）从 U 盘启动枢元 OS 安装器。界面与交互借鉴 Rufus 4.15，仅借鉴公开界面/行为，未复制其 GPLv3 代码。
+把 `shuyuan-install-usb.img` 原样写入 U 盘整盘（**GPT + UEFI (non-CSM) + DD raw 模式**），供龙芯 3A6000（UEFI，关闭 Secure Boot 与 CSM）从 U 盘启动枢元 OS 安装器。所有平台均只枚举 USB/外接整盘、拒绝系统盘、写入前提醒、输入大写 `INSTALL` 二次确认、默认写后读回 SHA-256 校验。
 
 ## 下载
 
-| 文件 | 用途 |
+| 平台 | 文件 | 版本 / 大小 | 说明 |
+| :--- | :--- | :--- | :--- |
+| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.0.4 · 67,584 B | WinForms 主程序，嵌入枢元主标图标，界面借鉴 Rufus 4.15 |
+| Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
+| Linux | [`shuyuan-usb-maker-linux-v2.1.0.tar.gz`](shuyuan-usb-maker-linux-v2.1.0.tar.gz) | v2.1.0 · 28,415 B | Bash + zenity 图形界面 + `pkexec` 提权；含 `.desktop` 与安装脚本 |
+| macOS 11+ | [`shuyuan-usb-maker-macos-v2.1.0.zip`](shuyuan-usb-maker-macos-v2.1.0.zip) | v2.1.0 · 115,969 B | `ShuyuanUsbMaker.app`（Bash + osascript + Perl 校验器），未签名未公证 |
+| OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap) | v2.1.0 · 251,909 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
+
+每个下载包旁均有同名 `.sha256` 校验文件：
+
+| 文件 | SHA-256 |
 | :--- | :--- |
-| [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | 主程序（Windows x64，67,584 字节，嵌入枢元主标图标） |
-| [`shuyuan-usb-maker.exe.sha256`](shuyuan-usb-maker.exe.sha256) | SHA-256 校验文件 |
-| [`run-unblocked.cmd`](run-unblocked.cmd) | 解除下载锁定（SmartScreen）后启动主程序 |
+| `shuyuan-usb-maker.exe`（v2.0.4） | `aa579c1cf8d253ae27bc648bbce105480cc7e4d77681b3f191cf8b25b0ee34a7` |
+| `shuyuan-usb-maker-linux-v2.1.0.tar.gz` | `a8b90e97f0ead155df8e4772b75525009365a568c37e3adfa42586abb6c7f27d` |
+| `shuyuan-usb-maker-macos-v2.1.0.zip` | `55770f6a8561d796b8b764216961b6f36717405183090e4a295f1a6dbbd56807` |
+| `shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap` | `3103982c9d0d58ab87c4637f61adad1f3ba592bec5ef6da702ac3bee1e7b9351` |
 
-- 当前版本：**v2.0.4**（`--version` 输出 `shuyuan-usb-maker 2.0.4`）
-- SHA-256：`aa579c1cf8d253ae27bc648bbce105480cc7e4d77681b3f191cf8b25b0ee34a7`
-- GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.0.4>（附件同名，可直接下载）
-
-> v2.0.4 更新：**警告改为启动弹窗**（明确列出“彻底清空整块 U 盘、不可恢复”，选项：`我已了解，继续使用` / `退出工具`），主界面不再显示红色警告文字；**点击“开始”后弹出写入前提醒弹窗**，列出目标磁盘型号/容量/盘符、镜像路径/大小、写入模式、读回校验与刷新分区表选项，按钮为 `继续写入（清空该 U 盘）` / `取消`（默认焦点在“取消”，按 Enter/Esc 都会取消）。v2.0.3 更新：启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启。v2.0.2 更新：exe 嵌入枢元主标应用图标。v2.0.1 修复无盘符 U 盘写入被拒。
-
-校验下载是否完整（PowerShell）：
+校验下载是否完整：
 
 ```powershell
+# Windows PowerShell
 Get-FileHash .\shuyuan-usb-maker.exe -Algorithm SHA256
-# 应为 AA579C1CF8D253AE27BC648BBCE105480CC7E4D77681B3F191CF8B25B0EE34A7
 ```
 
-## 快速使用
+```bash
+# Linux / macOS
+sha256sum -c shuyuan-usb-maker-linux-v2.1.0.tar.gz.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.0.zip.sha256
+```
 
-1. 下载 `shuyuan-usb-maker.exe`（可选连同 `.sha256`、`run-unblocked.cmd`）到**安装镜像 `shuyuan-install-usb.img` 所在目录**，或放在 `release/installer/windows/`（工具会自动向上找镜像）。
-2. 双击运行；首次立即弹出 UAC 管理员授权（点“是”），随后弹出启动警告弹窗，阅读“写入会彻底清空整块 U 盘、不可恢复”后选择“我已了解，继续使用”或“退出工具”；若弹出 SmartScreen 蓝色“Windows 已保护你的电脑”，点“更多信息 → 仍要运行”，或先运行 `run-unblocked.cmd`。
+- Windows 版 GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.0.4>
+- v2.1.0 为跨平台三端（Linux / macOS / OpenHarmony），Windows 版保持 v2.0.4 不变。
+
+## 各平台用法
+
+### Windows（v2.0.4）
+
+1. 把 `shuyuan-usb-maker.exe` 放到 `shuyuan-install-usb.img` 所在目录，双击运行；首次立即弹出 UAC 管理员授权。
+2. 启动警告弹窗选择“我已了解，继续使用”；若遇 SmartScreen，点“更多信息 → 仍要运行”或先运行 `run-unblocked.cmd`。
 3. 工具自动校验镜像（`.sha256`、SHA-256、GPT 主/备头与 CRC32、p1 `EF00`）。
-4. 插入容量 ≥ 4 GiB 且不小于镜像的 U 盘，点“刷新设备”，在设备下拉中确认 USB 整盘型号/容量/盘符（系统盘已排除）。
-5. 在“输入 INSTALL 解锁写入”框中原样输入大写的 `INSTALL`，右下角“开始”变亮后点击；会弹出“写入前再次提醒”弹窗，核对目标磁盘后选择 `继续写入（清空该 U 盘）` 或 `取消`（默认焦点在“取消”，按 Enter/Esc 即取消）。
+4. 插入容量 ≥ 4 GiB 且不小于镜像的 U 盘，点“刷新设备”，在设备下拉确认 USB 整盘。
+5. 输入大写 `INSTALL`，点“开始”；在写入前提醒弹窗核对目标磁盘后选择 `继续写入（清空该 U 盘）`（默认焦点在“取消”）。
 6. 等待写入与读回 SHA-256 校验完成，提示“制作完成 ✓ 可安全弹出 U 盘”后安全弹出。
 7. 3A6000 开机进启动菜单，选带 `UEFI:` 前缀的 U 盘。
 
-## 注意
+v2.0.4 更新：启动警告与写入前提醒均为显式选项弹窗；点击“开始”后的提醒列出目标磁盘型号/容量/盘符、镜像路径/大小、写入模式、读回校验与刷新分区表选项。v2.0.3：启动图形界面即请求 UAC，点击“开始”不再重启。v2.0.2：嵌入枢元主标图标。v2.0.1：修复无盘符 U 盘写入被拒。
+
+### Linux（v2.1.0）
+
+```bash
+sha256sum -c shuyuan-usb-maker-linux-v2.1.0.tar.gz.sha256
+tar -xzf shuyuan-usb-maker-linux-v2.1.0.tar.gz
+cd shuyuan-usb-maker-linux-v2.1.0
+./install.sh                 # 安装到 ~/.local，不需要 root
+shuyuan-usb-maker --gui      # 图形界面需要 zenity；无 zenity 自动回退终端
+```
+
+- 图形流程：启动警告弹窗 → 选择镜像并自动校验 → 只列 `TRAN=usb` 整盘 → 写入前提醒 → 输入 `INSTALL` → `pkexec` 提权（弹系统授权框）→ `dd bs=4M conv=fsync` + `sync` + 读回 SHA-256 校验 → “制作完成”。
+- 命令行：`--list`、`--check-image --image <img>`、`--device /dev/sdX --image <img> --dry-run`、`--verify/--no-verify`、`--yes`、`--allow-non-usb`、`--log`、`--version`。
+- 安全校验：整盘、拒绝 loop/ram/zram/sr/dm/md/nbd、默认仅 USB、拒绝已挂载/swap/LVM/LUKS/RAID/ZFS/BCache、排除 `/ /boot /boot/efi /home /usr /var` 根盘、容量 ≥ 4 GiB、镜像不在目标盘上；写入后 `partprobe`/`sgdisk` 检查 p1 `EF00`。
+- 详见 [`scripts/installer/linux/README.md`](../../scripts/installer/linux/README.md)。
+
+### macOS 11+（v2.1.0）
+
+1. 解压 `shuyuan-usb-maker-macos-v2.1.0.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
+2. 首次打开未签名应用：右键 → 打开 → 确认打开；或执行 `xattr -dr com.apple.quarantine ShuyuanUsbMaker.app`。
+3. 应用流程：启动警告 → 选择 `.img` → 内置 Perl 校验器校验（SHA-256、GPT 主/备头 CRC32、分区表项 CRC32、p1 `EF00`）→ `diskutil list external physical` 枚举外接整盘 → 选择目标盘 → 写入前再次提醒 → 输入 `INSTALL` → 管理员授权（`osascript ... with administrator privileges`）→ `diskutil unmountDisk force` + `dd` 写 `/dev/rdiskN` → `shasum -a 256` 读回校验 → `diskutil list` 检查 `1: EFI EFI` → 成功后 `diskutil eject` 并提示“制作完成”。
+4. 未签名、未公证；尚未在真实 macOS + 真 U 盘上实测 GUI 写入（已在 WSL 做脚本语法与稀疏 fixture 校验测试）。
+5. 详见 [`scripts/installer/macos/README.md`](../../scripts/installer/macos/README.md)。
+
+### OpenHarmony（v2.1.0，未签名 HAP）
+
+1. 通过 OTG 连接 U 盘（容量 ≥ 4 GiB，建议带外接供电的底座/易驱线），把 `shuyuan-install-usb.img` 放到手机可读位置（如下载目录）。
+2. 安装 HAP：开发者模式模拟器可 `hdc install -r shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap`；真机需先用 DevEco 自动签名或自有证书签名。
+3. 启动应用 → 启动警告弹窗选“我已了解，继续使用” → “选择安装镜像”并等待校验通过（可选填期望 SHA-256 比对）→ 点“刷新 USB 设备”选中目标盘 → 点“开始制作安装 U 盘” → 写入前提醒选“继续写入（清空该 U 盘）” → 输入大写 `INSTALL` → 写入 + 读回校验。
+4. 只支持 USB Mass Storage (BOT) 整盘；**UASP-only 设备不支持**。已在 Mate 90 Pro 模拟器验证安装、启动、启动警告弹窗、主界面与未选镜像拦截；**真机 OTG + 真实 U 盘写入尚未验证**。
+5. 详见 [`scripts/installer/openharmony/README.md`](../../scripts/installer/openharmony/README.md)。
+
+## 通用注意
 
 - **写入会清空整个 U 盘**（含所有分区与数据），操作前先备份。
-- 启动图形界面时会请求管理员权限（UAC）；取消 UAC 则工具退出。`--version` / `--check-image` 命令行校验不需要管理员权限。
-- 本 exe 未做代码签名，SmartScreen 提示属未签名程序常规拦截，不代表校验失败；彻底消除需代码签名证书。
-- 本工具只内置 U 盘制作，**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取并放在 exe 同目录。
-- 已在 aigo U312 58.59 GiB U 盘上实测整盘写入 2.75 GiB 镜像并读回 SHA-256 校验通过（2026-12-18，v2.0.1 写入逻辑与 v2.0.3 相同）；其他 U 盘与 3A6000 真机启动尚未验证，首次使用请先核对目标磁盘。
-- 需要 Windows 10/11 x64（自带 .NET Framework 4.x 即可运行，无需安装 Python 或 Rufus）。
+- 本工具**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取。真实镜像参考：2,949,661,184 B，SHA-256 `d515e9b6ce30de3699cb5520370c49c6d9a6a35d41a171c1d9aca6a7a3a1ea4e`。
+- 写入必须保持 **GPT 分区表**、目标机 UEFI 选带 `UEFI:` 前缀的 U 盘；关闭 Secure Boot 与 CSM。镜像未签名，开启 Secure Boot 会拒绝启动。
+- Windows exe 与 macOS app 均未做代码签名；Linux 为脚本包；OpenHarmony 为未签名 HAP。
+- 三端 v2.1.0 的实现边界：Linux 未在真实桌面 + 真 U 盘实测 GUI/写入；macOS 未在真实 macOS 实测；OpenHarmony 未在真机 + 真 U 盘实测（模拟器无真实 USB 大容量设备）。
 
 ## 更多
 
-- 详细说明、v2.0 借鉴 Rufus 的改动清单、命令行模式（`--check-image` / `--version` / `--silent`）：[`scripts/installer/windows/README.md`](../../scripts/installer/windows/README.md)
-- 源码：[`scripts/installer/windows/ShuyuanUsbMaker.cs`](../../scripts/installer/windows/ShuyuanUsbMaker.cs)
-- 构建脚本：[`scripts/installer/windows/build-exe.ps1`](../../scripts/installer/windows/build-exe.ps1)
+- Windows 详细说明、v2.0 借鉴 Rufus 的改动清单、命令行模式（`--check-image` / `--version` / `--silent`）：[`scripts/installer/windows/README.md`](../../scripts/installer/windows/README.md)
+- 跨平台共享镜像校验器：[`scripts/installer/common/shuyuan-verify-image.py`](../../scripts/installer/common/shuyuan-verify-image.py)（Python 3 纯标准库）、[`scripts/installer/common/shuyuan-verify-image.pl`](../../scripts/installer/common/shuyuan-verify-image.pl)（macOS 自带 Perl）
+- 源码目录：`scripts/installer/windows/`、`scripts/installer/linux/`、`scripts/installer/macos/`、`scripts/installer/openharmony/`
