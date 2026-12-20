@@ -47,6 +47,8 @@ def inspect_target_image(target):
         hcopy = bytearray(hdr[:92])
         hcopy[16:20] = b"\x00" * 4
         checks["target_gpt_header_crc"] = (zlib.crc32(bytes(hcopy)) & 0xFFFFFFFF) == saved
+        # GPT 规范保留区（偏移 92..511）必须全零；sy-gpt 曾只清 92 字节而把栈垃圾写进去。
+        checks["target_gpt_header_reserved_zero"] = hdr[92:] == b"\x00" * (512 - 92)
         backup_lba = struct.unpack_from("<Q", hdr, 32)[0]
         entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
         num = struct.unpack_from("<I", hdr, 80)[0]
@@ -56,7 +58,14 @@ def inspect_target_image(target):
         entries = f.read(num * esz)
         checks["target_gpt_entries_crc"] = (zlib.crc32(entries) & 0xFFFFFFFF) == entries_crc
         f.seek(backup_lba * 512)
-        checks["target_gpt_backup"] = f.read(8) == b"EFI PART"
+        bhdr = f.read(512)
+        checks["target_gpt_backup"] = len(bhdr) == 512 and bhdr[:8] == b"EFI PART"
+        if len(bhdr) == 512:
+            bsaved = struct.unpack_from("<I", bhdr, 16)[0]
+            bcopy = bytearray(bhdr[:92])
+            bcopy[16:20] = b"\x00" * 4
+            checks["target_gpt_backup_crc"] = (zlib.crc32(bytes(bcopy)) & 0xFFFFFFFF) == bsaved
+            checks["target_gpt_backup_reserved_zero"] = bhdr[92:] == b"\x00" * (512 - 92)
         parts = []
         if esz >= 128:
             for i in range(num):

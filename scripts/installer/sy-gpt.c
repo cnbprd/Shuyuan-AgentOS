@@ -254,7 +254,8 @@ static void fill_header(u8 *h, u64 cur, u64 backup, u64 first_usable, u64 last_u
                         u64 entry_lba, u32 entries_crc)
 {
     u32 c;
-    memset(h, 0, 92);
+    /* GPT 头固定 512 字节，保留区 92..511 必须清零；只清 92 字节会让栈垃圾进盘。 */
+    memset(h, 0, 512);
     h[0]='E'; h[1]='F'; h[2]='I'; h[3]=' '; h[4]='P'; h[5]='A'; h[6]='R'; h[7]='T';
     put32(h + 8, 0x00010000u);
     put32(h + 12, 92);

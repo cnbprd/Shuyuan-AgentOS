@@ -150,7 +150,8 @@ mount_esp_rw() {
         [ -e "$d/partition" ] || continue
         ESP_DEV="/dev/$(basename "$d")"
         [ -b "$ESP_DEV" ] || continue
-        mount -t vfat -o rw "$ESP_DEV" "$ESP_MNT" 2>/dev/null || continue
+        # 与上面 PAYLOAD_DEV 分支一致：显式指定内建 codepage=437，避免默认 cp936 缺失导致 ESP 挂载失败。
+        mount -t vfat -o rw,iocharset=utf8,codepage=437 "$ESP_DEV" "$ESP_MNT" 2>/dev/null || continue
         if [ -f "$ESP_MNT/SY-INSTALL-TAG" ]; then
             return 0
         fi
