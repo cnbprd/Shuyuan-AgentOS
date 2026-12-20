@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.0.4（Windows WinForms，.NET Framework 4.x，C# 5）
+// 枢元 OS 安装 U 盘制作工具 v2.0.5（Windows WinForms，.NET Framework 4.x，C# 5）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -25,8 +25,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.0.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.4.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.5.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -711,7 +711,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.4";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.5";
             this.ClientSize = new Size(900, 768);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -723,7 +723,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.4";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.5";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -940,6 +940,10 @@ namespace ShuyuanUsbMaker
         {
             string msg =
                 "本工具将以 DD 原始模式写入整块 U 盘，彻底清空所选 U 盘上的所有分区与数据，且无法恢复。\r\n\r\n" +
+                "上机启动前请确认（龙芯 3A6000 主板固件）：\r\n" +
+                "  • 关闭 Secure Boot（安全启动）——当前安装镜像未签名\r\n" +
+                "  • 关闭 CSM（兼容模式），启动模式设为 UEFI only\r\n" +
+                "  • 启动菜单选择带 UEFI: 前缀的 U 盘\r\n\r\n" +
                 "写入前请确认：\r\n" +
                 "  • 目标磁盘是 U 盘，不是系统盘或数据备份盘\r\n" +
                 "  • U 盘内的全部重要数据已备份\r\n" +
@@ -966,7 +970,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.0.4 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.0.5 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1317,6 +1321,7 @@ namespace ShuyuanUsbMaker
                 "写入模式: DD 镜像模式（raw 直写，GPT + UEFI）\r\n" +
                 "写入后读回校验 SHA-256: {6}\r\n" +
                 "写入后刷新 Windows 分区表: {7}\r\n\r\n" +
+                "上机启动提示：在 3A6000 主板固件中关闭 Secure Boot 与 CSM（UEFI only），启动菜单选带 UEFI: 前缀的 U 盘。\r\n\r\n" +
                 "请再次核对目标磁盘，并选择要执行的操作：",
                 d.Index, d.Model, d.Size / 1073741824.0, letters, imageInfo.Path, imageInfo.Size / 1073741824.0,
                 chkVerify.Checked ? "是" : "否", chkUpdate.Checked ? "是" : "否");
@@ -1544,7 +1549,7 @@ namespace ShuyuanUsbMaker
             }
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.0.4";
+                string v = "shuyuan-usb-maker 2.0.5";
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;

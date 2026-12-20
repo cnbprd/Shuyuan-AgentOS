@@ -127,7 +127,7 @@ struct Index {
   private tokenDialogController: CustomDialogController | null = null;
 
   aboutToAppear(): void {
-    this.addLog('枢元 OS 安装 U 盘制作工具（OpenHarmony）v2.1.0 已启动');
+    this.addLog('枢元 OS 安装 U 盘制作工具（OpenHarmony）v2.1.1 已启动');
     setTimeout(() => {
       this.showStartupWarning();
     }, 150);
@@ -137,7 +137,7 @@ struct Index {
   showStartupWarning(): void {
     AlertDialog.show({
       title: '启动警告',
-      message: '本工具将使用 GPT + UEFI (non-CSM) + DD raw 模式，把枢元 OS 安装镜像直接写入整块 U 盘。\n\n写入会彻底清空 U 盘上的所有分区与数据，且不可恢复。\n请先备份 U 盘中的重要文件。',
+      message: '本工具将使用 GPT + UEFI (non-CSM) + DD raw 模式，把枢元 OS 安装镜像直接写入整块 U 盘。\n\n写入会彻底清空 U 盘上的所有分区与数据，且不可恢复。\n请先备份 U 盘中的重要文件。\n\n上机启动前请确认（龙芯 3A6000 主板固件）：\n• 关闭 Secure Boot（安全启动）——当前安装镜像未签名\n• 关闭 CSM（兼容模式），启动模式设为 UEFI only\n• 启动菜单选择带 UEFI: 前缀的 U 盘',
       primaryButton: {
         value: '退出工具',
         action: () => {
@@ -330,7 +330,7 @@ struct Index {
     const verifyText = this.verifyAfterWrite ? '开启（写后读回 SHA-256）' : '关闭（不推荐）';
     return `目标整盘：${this.selectedTitle}\n${this.selectedDetail}\n\n` +
       `镜像：${this.imageName}\n大小：${this.formatGiB(this.imageSize)}（${this.imageSize} bytes）\n` +
-      `SHA-256：${this.imageSha}\n\n模式：GPT + UEFI (non-CSM) + DD raw\n读回校验：${verifyText}`;
+      `SHA-256：${this.imageSha}\n\n模式：GPT + UEFI (non-CSM) + DD raw\n读回校验：${verifyText}\n上机启动提示：3A6000 关闭 Secure Boot 与 CSM（UEFI only），启动菜单选带 UEFI: 前缀的 U 盘`;
   }
 
   onStartClick(): void {
@@ -540,7 +540,7 @@ struct Index {
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.ink)
-          Text('OpenHarmony 版 v2.1.0 · GPT + UEFI (non-CSM) + DD raw')
+          Text('OpenHarmony 版 v2.1.1 · GPT + UEFI (non-CSM) + DD raw')
             .fontSize(11)
             .fontColor(this.muted)
         }
@@ -822,7 +822,7 @@ struct Index {
           .borderRadius(14)
           .border({ width: 1, color: this.line })
 
-          Text('镜像校验同 Windows v2.0.4：SHA-256 · GPT 主/备份头 CRC32 · 分区表 CRC32 · p1 EF00 · alternateLBA。\nUSB 写入基于 usbManager Bulk-Only Transport（SCSI WRITE(10)/READ(10)），仅列出 BOT 接口设备。')
+          Text('镜像校验同 Windows v2.0.5：SHA-256 · GPT 主/备份头 CRC32 · 分区表 CRC32 · p1 EF00 · alternateLBA。\nUSB 写入基于 usbManager Bulk-Only Transport（SCSI WRITE(10)/READ(10)），仅列出 BOT 接口设备。')
             .fontSize(10)
             .lineHeight(15)
             .fontColor('#5F6B76')

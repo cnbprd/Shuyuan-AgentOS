@@ -1,18 +1,18 @@
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.0）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.1）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + AppleScript 弹窗 + `diskutil` + `dd`），与 Windows v2.0.4 的交互流程对齐。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + AppleScript 弹窗 + `diskutil` + `dd`），与 Windows v2.0.5 的交互流程对齐。
 
 ## 下载与首次打开
 
 从仓库 `downloads/usb-maker/` 获取：
 
-- `shuyuan-usb-maker-macos-v2.1.0.zip`
-- `shuyuan-usb-maker-macos-v2.1.0.zip.sha256`
+- `shuyuan-usb-maker-macos-v2.1.1.zip`
+- `shuyuan-usb-maker-macos-v2.1.1.zip.sha256`
 
 校验（macOS 自带 `shasum`）：
 
 ```bash
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.0.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
 ```
 
 解压后把 `ShuyuanUsbMaker.app` 拖到“应用程序”（或任意目录）。本应用**未做 Apple 开发者签名和公证**，首次打开时 Gatekeeper 可能提示“无法验证开发者”：
@@ -23,7 +23,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.0.zip.sha256
 
 ## 使用流程
 
-1. **启动警告弹窗**：说明 DD 写入会彻底清空整块 U 盘；默认按钮为“取消”。
+1. **启动警告弹窗**：说明 DD 写入会彻底清空整块 U 盘，并提示龙芯 3A6000 上机前关闭 Secure Boot 与 CSM（设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；默认按钮为“取消”。
 2. **选择镜像**：`choose file` 选择 `shuyuan-install-usb.img`（默认定位 `~/Downloads`、`~/Desktop`，若从仓库运行则定位 `release/installer/`）。
 3. **镜像校验**：调用内置 `Contents/Resources/shuyuan-verify-image.pl`（macOS 自带 `/usr/bin/perl`，纯核心模块）校验：
    - 大小 ≥ 4096 B 且为 512 整数倍；
@@ -32,7 +32,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.0.zip.sha256
    - 主 GPT 头 CRC32、分区表项 CRC32、p1 = EFI System GUID (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`)；
    - `alternateLBA = 总扇区 - 1`，末尾备份 GPT 头存在且 CRC32 正确。
 4. **选择目标盘**：`diskutil list external physical` 只枚举外接物理整盘（不列出内置盘与分区），显示设备、型号与容量。
-5. **写入前再次提醒**：列出目标盘、镜像、模式、读回校验策略，默认按钮为“取消”。
+5. **写入前再次提醒**：列出目标盘、镜像、模式、读回校验策略与上机启动提示（关闭 Secure Boot 与 CSM），默认按钮为“取消”。
 6. **输入 `INSTALL` 解锁**：与 Windows/Linux 版一致。
 7. **管理员授权**：通过 `osascript ... with administrator privileges` 弹出系统授权窗口；提权子进程再次校验镜像/磁盘，然后：
    - `diskutil unmountDisk force /dev/diskN`；
@@ -55,7 +55,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.0.zip.sha256
 
 ```bash
 python3 scripts/installer/macos/build-macos-package.py
-# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.0.zip 及 .sha256
+# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.1.zip 及 .sha256
 ```
 
 脚本会从品牌 Logo 生成 `.icns`、同步内置校验器，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位。

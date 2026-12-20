@@ -5,7 +5,7 @@
 
 - 从 assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png 生成 .icns；
 - 同步 common/shuyuan-verify-image.pl 到 app Resources；
-- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.0.zip（并在 zip 中保留可执行位），
+- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.1.zip（并在 zip 中保留可执行位），
   同时写入 .sha256 与 release/installer/macos/ 副本。
 """
 from __future__ import annotations
@@ -23,11 +23,11 @@ REPO_ROOT = HERE.parents[2]
 APP_SRC = HERE / "ShuyuanUsbMaker.app"
 COMMON_PL = REPO_ROOT / "scripts" / "installer" / "common" / "shuyuan-verify-image.pl"
 LOGO = REPO_ROOT / "assets" / "brand" / "logo" / "shuyuan-logo-primary-hero-dark-1024.png"
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 OUT_DIR = REPO_ROOT / "downloads" / "usb-maker"
 RELEASE_DIR = REPO_ROOT / "release" / "installer" / "macos"
 
-README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.1.0
+README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.1.1
 
 首次打开（未签名/未公证，Gatekeeper 可能拦截）：
   方法 A：在访达中右键点击 ShuyuanUsbMaker.app → 打开 → 在弹窗中再点“打开”。
@@ -81,6 +81,7 @@ def main() -> int:
 
     def add_entry(zf: zipfile.ZipFile, arcname: str, data: bytes | None, mode: int) -> None:
         zi = zipfile.ZipInfo(arcname)
+        zi.create_system = 3  # Unix：让 unzip/Archive Utility 按 external_attr 还原可执行位
         zi.date_time = (2026, 12, 19, 0, 0, 0)
         zi.external_attr = ((mode & 0o7777) << 16) | (0x10 if data is None else 0)
         zi.compress_type = zipfile.ZIP_STORED if data is None else zipfile.ZIP_DEFLATED
@@ -101,9 +102,10 @@ def main() -> int:
         add_entry(zf, "使用说明.txt", README_TXT.encode("utf-8"), 0o644)
 
     digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
-    (OUT_DIR / (zip_path.name + ".sha256")).write_text("%s  %s\n" % (digest, zip_path.name), encoding="ascii")
+    line = "%s  %s\n" % (digest, zip_path.name)
+    for p in (OUT_DIR / (zip_path.name + ".sha256"), RELEASE_DIR / (zip_path.name + ".sha256")):
+        p.write_bytes(line.encode("ascii"))
     shutil.copy2(zip_path, RELEASE_DIR / zip_path.name)
-    (RELEASE_DIR / (zip_path.name + ".sha256")).write_text("%s  %s\n" % (digest, zip_path.name), encoding="ascii")
     print("[ok] %s (%d bytes)" % (zip_path, zip_path.stat().st_size))
     print("[sha256] %s" % digest)
     return 0

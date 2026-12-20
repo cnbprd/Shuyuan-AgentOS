@@ -2,14 +2,14 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.0）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.1）
 # 默认把 shuyuan-install-usb.img 以 raw DD 模式写入整块 USB U 盘。
 # 功能：自动发现 USB 整盘并排除系统盘、镜像 SHA-256 + GPT CRC32 + p1 EF00 校验、
 #       启动警告、INSTALL 二次确认、写入进度、默认写后读回 SHA-256 校验、
 #       可选 zenity 图形界面（--gui）。
 set -euo pipefail
 
-VERSION="2.1.0"
+VERSION="2.1.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
@@ -349,6 +349,7 @@ print_device_summary() {
   printf '  大小: %s (%s bytes)\n' "$(human_size "${IMAGE_SIZE}")" "${IMAGE_SIZE}"
   printf '  SHA-256: %s\n' "${IMAGE_SHA}"
   printf '模式: GPT + UEFI (non-CSM) + DD raw 镜像\n'
+  printf '上机启动提示: 3A6000 关闭 Secure Boot 与 CSM（UEFI only），启动菜单选带 UEFI: 前缀的 U 盘\n'
   printf '写后读回校验: %s\n' "$([[ "${VERIFY}" -eq 1 ]] && echo '开启（SHA-256）' || echo '关闭')"
 }
 
@@ -361,6 +362,7 @@ confirm_interactive() {
 
 ============================================================
 警告：即将彻底清空整块 U 盘，所有分区和数据不可恢复！
+上机启动前请确认（3A6000 主板固件）：关闭 Secure Boot、关闭 CSM（UEFI only），启动菜单选带 UEFI: 前缀的 U 盘。
 $(print_device_summary | sed 's/^/  /')
 ============================================================
 
@@ -480,8 +482,8 @@ gui_main() {
     return 1
   fi
 
-  if ! gui_dialog --question --icon=warning \
-      --text='即将使用 DD 模式写入安装镜像。\n\n写入会彻底清空整块 U 盘的所有分区与数据，且不可恢复。\n请先备份 U 盘中的重要文件。' \
+  if ! gui_dialog --question --icon=warning --height=420 \
+      --text='即将使用 DD 模式写入安装镜像。\n\n写入会彻底清空整块 U 盘的所有分区与数据，且不可恢复。\n请先备份 U 盘中的重要文件。\n\n上机启动前请确认（龙芯 3A6000 主板固件）：\n• 关闭 Secure Boot（安全启动）——当前安装镜像未签名\n• 关闭 CSM（兼容模式），启动模式设为 UEFI only\n• 启动菜单选择带 UEFI: 前缀的 U 盘' \
       --ok-label='我已了解，继续使用' --cancel-label='退出工具' --default-cancel; then
     log "用户在启动警告弹窗选择退出"
     exit 0

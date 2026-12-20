@@ -1,15 +1,15 @@
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.0）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.1）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。界面逻辑与 Windows 版 `shuyuan-usb-maker.exe` v2.0.4 对齐，但使用 Bash + 系统自带工具实现，不依赖 .NET。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。界面逻辑与 Windows 版 `shuyuan-usb-maker.exe` v2.0.5 对齐，但使用 Bash + 系统自带工具实现，不依赖 .NET。
 
 ## 下载与安装
 
-从仓库 `downloads/usb-maker/` 获取 `shuyuan-usb-maker-linux-v2.1.0.tar.gz` 和 `.sha256`：
+从仓库 `downloads/usb-maker/` 获取 `shuyuan-usb-maker-linux-v2.1.1.tar.gz` 和 `.sha256`：
 
 ```bash
-sha256sum -c shuyuan-usb-maker-linux-v2.1.0.tar.gz.sha256
-tar -xzf shuyuan-usb-maker-linux-v2.1.0.tar.gz
-cd shuyuan-usb-maker-linux-v2.1.0
+sha256sum -c shuyuan-usb-maker-linux-v2.1.1.tar.gz.sha256
+tar -xzf shuyuan-usb-maker-linux-v2.1.1.tar.gz
+cd shuyuan-usb-maker-linux-v2.1.1
 ./install.sh                 # 安装到 ~/.local（不需要 root）
 ```
 
@@ -23,10 +23,10 @@ cd shuyuan-usb-maker-linux-v2.1.0
 
 ## 图形界面（`--gui`）
 
-1. **启动警告弹窗**：说明会彻底清空 U 盘；默认按钮为“退出工具”。
+1. **启动警告弹窗**：说明会彻底清空 U 盘，并提示龙芯 3A6000 上机前关闭 Secure Boot 与 CSM（设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；默认按钮为“退出工具”。
 2. **选择镜像**：文件选择器默认定位到 `release/installer/` 或当前目录，自动校验 SHA-256、GPT 主/备份头 CRC32、分区表 CRC32、p1 = EF00。
 3. **选择目标 U 盘**：只列出 `TRAN=usb` 的整盘设备（显示设备、型号、容量、序列号）。
-4. **写入前再次提醒**：列出目标设备、镜像、模式，默认按钮为“取消”。
+4. **写入前再次提醒**：列出目标设备、镜像、模式与上机启动提示（关闭 Secure Boot 与 CSM），默认按钮为“取消”。
 5. **输入 `INSTALL` 解锁**：与 Windows 版一致的二次确认。
 6. **管理员授权**：通过 `pkexec` 弹出系统授权框（不要以 root 直接启动图形界面）。
 7. **写入 + 读回校验**：zenity 脉冲进度条；完成后弹窗提示“制作完成”。

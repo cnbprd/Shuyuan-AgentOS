@@ -5,7 +5,7 @@ set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SRC_DIR}/../../.." && pwd)"
-VERSION="2.1.0"
+VERSION="2.1.1"
 NAME="shuyuan-usb-maker-linux-v${VERSION}"
 OUT_DIR="${1:-${REPO_ROOT}/downloads/usb-maker}"
 STAGE="$(mktemp -d)"

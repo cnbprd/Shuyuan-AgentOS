@@ -2,13 +2,13 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.0）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.1）
 # 双击 .app 启动：osascript 弹窗 + diskutil 枚举外接整盘 + raw DD 写入 + 读回 SHA-256 校验。
 # 镜像校验优先使用内置 Perl 校验器（macOS 自带 /usr/bin/perl），无 Perl 时降级为 shasum + GPT 签名检查。
 # 本脚本不使用任何第三方依赖；写入通过 osascript “以管理员身份运行” 提权。
 set -u
 
-VERSION="2.1.0"
+VERSION="2.1.1"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RES_DIR="$(cd "${HERE}/../Resources" 2>/dev/null && pwd || echo "${HERE}")"
 SELF="${HERE}/$(basename "$0")"
@@ -365,7 +365,12 @@ gui_main() {
   if [ "$(as_confirm "枢元 OS 安装 U 盘制作工具" "即将使用 DD 模式写入安装镜像。
 
 写入会彻底清空整块 U 盘的所有分区与数据，且不可恢复。
-请先备份 U 盘中的重要文件。" "我已了解，继续使用")" != "OK" ]; then
+请先备份 U 盘中的重要文件。
+
+上机启动前请确认（龙芯 3A6000 主板固件）：
+• 关闭 Secure Boot（安全启动）——当前安装镜像未签名
+• 关闭 CSM（兼容模式），启动模式设为 UEFI only
+• 启动菜单选择带 UEFI: 前缀的 U 盘" "我已了解，继续使用")" != "OK" ]; then
     log_info "用户在启动警告弹窗选择退出"
     exit 0
   fi
@@ -469,6 +474,7 @@ gui_main() {
   SHA-256: ${IMAGE_SHA}
 
 模式: GPT + UEFI (non-CSM) + DD raw 镜像
+上机启动提示: 3A6000 关闭 Secure Boot 与 CSM（UEFI only），启动菜单选带 UEFI: 前缀的 U 盘
 写后读回校验: SHA-256"
 
   if [ "$(as_confirm "写入前再次提醒" "${summary}

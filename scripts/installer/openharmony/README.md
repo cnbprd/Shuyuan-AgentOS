@@ -1,27 +1,27 @@
-# 枢元 OS 安装 U 盘制作工具 — OpenHarmony 版（v2.1.0）
+# 枢元 OS 安装 U 盘制作工具 — OpenHarmony 版（v2.1.1）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘（手机/平板/2in1 需通过 OTG 连接 U 盘），供龙芯 3A6000 主板 UEFI 启动枢元安装器。交互逻辑与 Windows v2.0.4 / Linux v2.1.0 / macOS v2.1.0 对齐。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘（手机/平板/2in1 需通过 OTG 连接 U 盘），供龙芯 3A6000 主板 UEFI 启动枢元安装器。交互逻辑与 Windows v2.0.5 / Linux v2.1.1 / macOS v2.1.1 对齐。
 
 ## 下载
 
 | 文件 | 说明 |
 | :--- | :--- |
-| [`shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap`](../../../downloads/usb-maker/shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap) | 未签名调试 HAP（251,909 字节，DevEco 26.0.1 `assembleHap` 产物） |
-| [`shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap.sha256`](../../../downloads/usb-maker/shuyuan-usb-maker-openharmony-v2.1.0-unsigned.hap.sha256) | SHA-256 校验文件 |
+| [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](../../../downloads/usb-maker/shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | 未签名调试 HAP（252,279 字节，DevEco 26.0.1 `assembleHap` 产物） |
+| [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap.sha256`](../../../downloads/usb-maker/shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap.sha256) | SHA-256 校验文件 |
 
-- 版本：`2.1.0`（bundle `com.cnbprd.shuyuan.usbmaker`，versionCode `2100000`）
-- SHA-256：`3103982c9d0d58ab87c4637f61adad1f3ba592bec5ef6da702ac3bee1e7b9351`
+- 版本：`2.1.1`（bundle `com.cnbprd.shuyuan.usbmaker`，versionCode `2101000`）
+- SHA-256：`ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22`
 - 目标 SDK：`26.0.0`（DevEco Studio 26.0.1，`runtimeOS: HarmonyOS`，deviceTypes：phone / tablet / 2in1）
 
 > ⚠️ 这是**未签名** HAP。开发者模式模拟器可直接 `hdc install -r`；真机/正式分发需用 DevEco「Project Structure → Signing Configs → Automatically generate signature」或自有签名证书重新签名后再安装。
 
 ## 使用流程（应用内）
 
-1. **启动警告弹窗**：说明将使用 `GPT + UEFI (non-CSM) + DD raw` 写入整块 U 盘、数据不可恢复；选项 `我已了解，继续使用` / `退出工具`。
+1. **启动警告弹窗**：说明将使用 `GPT + UEFI (non-CSM) + DD raw` 写入整块 U 盘、数据不可恢复，并提示龙芯 3A6000 上机前关闭 Secure Boot 与 CSM（设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；选项 `我已了解，继续使用` / `退出工具`。
 2. **选择安装镜像**：点“选择安装镜像”，通过系统文档选择器选中 `shuyuan-install-usb.img`（需放在手机可读位置，例如下载目录）。应用自动校验大小、512 字节扇区、GPT 主头 CRC32、分区表项 CRC32、p1 为 `EF00`、alternateLBA、备份头 CRC32，并计算整文件 SHA-256。可选填期望 SHA-256 进行比对，点“重新校验”可复验。
 3. **选择目标 U 盘**：手机通过 OTG 连接 U 盘后点“刷新 USB 设备”。只枚举 USB Mass Storage (BOT) 整盘设备（class 0x08 / subclass 0x06 / protocol 0x50），要求逻辑块 512 字节、容量 ≥ 4 GiB。
 4. **写入设置**：固定 `GPT + UEFI (non-CSM) + DD raw`；默认开启“写入后读回校验（SHA-256）”。
-5. **点击“开始制作安装 U 盘”**：先弹写入前提醒（`继续写入（清空该 U 盘）` / `取消`），再弹出 `INSTALL` 二次确认输入框（仅大写 `INSTALL` 可解锁）。
+5. **点击“开始制作安装 U 盘”**：先弹写入前提醒（包含上机启动提示：关闭 Secure Boot 与 CSM；`继续写入（清空该 U 盘）` / `取消`），再弹出 `INSTALL` 二次确认输入框（仅大写 `INSTALL` 可解锁）。
 6. **写入 + 读回校验**：按 BOT CBW/CSW 协议 `WRITE(10)` 分块写入（每次 256 扇区 = 128 KiB），`SYNCHRONIZE CACHE(10)` 刷盘后，可选 `READ(10)` 读回整盘计算 SHA-256 与镜像比对。进度与运行日志显示在界面底部。
 
 ## 构建
@@ -39,7 +39,7 @@ Set-Location -LiteralPath 'F:\ShuyuanAgent OS\scripts\installer\openharmony'
 
 产物：`entry/build/default/outputs/default/entry-default-unsigned.hap`（构建告警仅有 ArkTS 异常声明/废弃 API/`createMd('SHA256')` 非全设备支持/无签名配置，`BUILD SUCCESSFUL`）。
 
-## 已验证（2026-12-19，HarmonyOS Mate 90 Pro 模拟器）
+## 已验证（2026-12-19，HarmonyOS Mate 90 Pro 模拟器；v2.1.1 重新构建）
 
 - `hdc install -r entry-default-unsigned.hap` 成功（`install bundle successfully`）。
 - `aa start -a EntryAbility -b com.cnbprd.shuyuan.usbmaker` 启动成功。
