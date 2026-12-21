@@ -47,6 +47,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
 - 仅接受 `diskutil list external physical` 中的 `/dev/diskN` 整盘；拒绝分区、内置盘、容量 < 4 GiB 或小于镜像的盘。
 - 拒绝镜像文件位于目标 U 盘自身（比较 `df -P` 源设备经 `diskutil info` 解析出的 `Part of Whole`；`diskutil info` 失败时用 `sed -E` 将 `/dev/diskNs...` 归一为 `/dev/diskN`，仍无法解析即拒绝）。
 - 拒绝当前 macOS 启动根盘：GUI 选盘后与提权写盘前均用 `df -P /` 解析根盘整盘标识并与目标比较，`df` 失败/输出为空/整盘解析失败一律拒绝写入；镜像所在盘 `df -P` 失败或为空同样 fail-closed。
+- 确认后目标盘身份绑定（防 TOCTOU）：确认设备时由一次 `diskutil info` 生成身份串（`Device Node`、`Device / Media Name`、`Disk Size` 字节数、`Protocol`、`Whole`、`Internal`、可选 `Disk / Partition UUID`），要求 `Whole=Yes`、`Internal=No`；`osascript` 提权写入必须同时收到 `--device-id`/`--sha`/`--size` 三份确认阶段快照，缺少设备身份或镜像快照直接拒绝；卸载前与卸载后 `dd` 前各复算一次身份并与快照比对，提权密码窗口内换盘即中止。
 - 启动警告、写入前提醒、`INSTALL` 二次确认三层确认，危险弹窗默认按钮均为取消。
 - 日志写入 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`；提权阶段通过 `--log` 写同一文件。
 
@@ -65,6 +66,7 @@ python3 scripts/installer/macos/build-macos-package.py
 
 - 已在 Linux/WSL 上验证：`bash -n` 语法、`--check-image` 校验逻辑（调用内置 Perl 校验器，真实镜像 SHA-256 与 GPT 校验通过）、`--version`；`shuyuan-verify-image.pl` 与 Python 版校验结果一致。
 - 2026-12-21 新增 WSL mock `diskutil/df` 函数级旧/新对比 harness `11/11 PASS`：`df -P` 镜像/根盘失败或为空、`diskutil` 失败时镜像在目标盘/根盘用 `/dev/diskN` 回退解析、目标即当前根盘等旧版放行场景现均拒绝；镜像在目标盘与 APFS 快照源仍拦截。该结果不是真实 macOS 运行证据。
+- 2026-12-21 新增提权写入设备身份快照旧/新对比 WSL mock harness `16/16 PASS`：型号/容量/UUID/协议变化、缺 `--device-id`、缺镜像快照、三份快照全缺时旧版仍 `dd`（`0 yes`）、新版拒绝（`1 no`）；卸载失败与镜像在目标盘回归仍拒绝；另 6 项拒绝原因断言。该结果不是真实 macOS 运行证据。
 - **未在真实 macOS 上运行/实测 GUI、AppleScript 弹窗、`diskutil` 枚举、`osascript` 提权与真实 U 盘写入**（当前构建环境为 Windows）。首次在 Mac 上使用前，请先在“磁盘工具”确认目标外接盘型号并备份数据；不要在装有数据的硬盘上测试。
 - 应用未签名/未公证；不包含 Apple 私有框架，全部调用系统自带命令（/bin/bash 3.2 兼容、osascript、diskutil、dd、shasum、perl、head、tail、awk、sed）。
 

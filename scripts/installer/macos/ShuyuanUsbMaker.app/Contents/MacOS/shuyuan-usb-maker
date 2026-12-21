@@ -21,6 +21,8 @@ DEVICE=""
 IMAGE=""
 EXPECTED_SHA=""
 EXPECTED_SIZE=""
+EXPECTED_DEVICE_ID=""
+DEVICE_ID=""
 IMAGE_SIZE=0
 IMAGE_SHA=""
 VERIFY_ERR=""
@@ -344,6 +346,52 @@ check_target_not_root() {
   return 0
 }
 
+# 读取目标整盘当前稳定身份快照；diskutil 查询失败或关键字段异常返回 1（fail-closed）。
+# 覆盖 Device Node、Device / Media Name、Disk Size、Protocol、Whole、Internal 与可选 Disk / Partition UUID。
+device_identity() {
+  local dev="$1" info node name bytes protocol whole internal uuid
+  case "${dev}" in
+    /dev/disk[0-9]*) ;;
+    *) return 1 ;;
+  esac
+  info="$(/usr/sbin/diskutil info "${dev}" 2>/dev/null)" || return 1
+  [ -n "${info}" ] || return 1
+  node="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Device Node:[[:space:]]*||p' | head -n1)"
+  name="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Device / Media Name:[[:space:]]*||p' | head -n1)"
+  bytes="$(printf '%s\n' "${info}" | sed -n 's/^[[:space:]]*Disk Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
+  if [ -z "${bytes}" ]; then
+    bytes="$(printf '%s\n' "${info}" | sed -n 's/^[[:space:]]*Disk \/ Partition Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
+  fi
+  protocol="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Protocol:[[:space:]]*||p' | head -n1)"
+  whole="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Whole:[[:space:]]*||p' | head -n1)"
+  internal="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Internal:[[:space:]]*||p' | head -n1)"
+  uuid="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Disk / Partition UUID:[[:space:]]*||p' | head -n1)"
+  [ "${node}" = "${dev}" ] || return 1
+  case "${bytes}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${bytes}" -gt 0 ] || return 1
+  [ "${whole}" = "Yes" ] || return 1
+  [ "${internal}" = "No" ] || return 1
+  printf 'node=%s|name=%s|bytes=%s|protocol=%s|whole=%s|internal=%s|uuid=%s' \
+    "${node}" "${name}" "${bytes}" "${protocol}" "${whole}" "${internal}" "${uuid}"
+}
+
+verify_target_identity() {
+  local current
+  if [ -z "${EXPECTED_DEVICE_ID}" ]; then
+    VERIFY_ERR="缺少确认阶段的目标设备身份快照（--device-id），拒绝写入"
+    return 1
+  fi
+  if ! current="$(device_identity "${DEVICE}")"; then
+    VERIFY_ERR="无法读取目标设备 ${DEVICE} 的稳定身份信息（可能已拔出），拒绝写入"
+    return 1
+  fi
+  if [ "${current}" != "${EXPECTED_DEVICE_ID}" ]; then
+    VERIFY_ERR="目标设备 ${DEVICE} 在确认后发生变化（可能已拔出或被重新枚举为另一块盘），拒绝写入；请重新运行工具核对目标盘"
+    return 1
+  fi
+  return 0
+}
+
 # ---------------- elevated write (runs as root via osascript) ----------------
 elevated_write() {
   if [ "$(id -u)" -ne 0 ]; then
@@ -351,6 +399,12 @@ elevated_write() {
     exit 1
   fi
   log_info "提权写入启动：device=${DEVICE} image=${IMAGE}"
+  if [ -z "${EXPECTED_DEVICE_ID}" ]; then
+    die "提权写入缺少确认阶段的目标设备身份快照（--device-id），拒绝执行"
+  fi
+  if [ -z "${EXPECTED_SHA}" ] || [ -z "${EXPECTED_SIZE}" ]; then
+    die "提权写入缺少确认阶段的镜像快照（--sha / --size），拒绝执行"
+  fi
   verify_image "${IMAGE}" || die "提权阶段镜像校验失败"
   if [ -n "${EXPECTED_SHA}" ] && [ "${IMAGE_SHA}" != "${EXPECTED_SHA}" ]; then
     die "镜像 SHA-256 与确认阶段不一致（确认 ${EXPECTED_SHA}，当前 ${IMAGE_SHA}）"
@@ -381,6 +435,10 @@ elevated_write() {
   if ! check_image_not_on_target; then
     die "${VERIFY_ERR}"
   fi
+  # 提权弹窗/密码输入期间可能拔插换盘：卸载与 dd 之前都必须与确认阶段快照比对。
+  if ! verify_target_identity; then
+    die "${VERIFY_ERR}"
+  fi
 
   local raw
   raw="/dev/r${DEVICE#/dev/}"
@@ -394,6 +452,9 @@ elevated_write() {
     die "卸载目标磁盘 ${DEVICE} 失败，拒绝继续写入（避免损坏已挂载卷）: ${unmount_out}"
   fi
   sleep 1
+  if ! verify_target_identity; then
+    die "${VERIFY_ERR}"
+  fi
 
   log_info "开始写入（DD 模式，bs=1MiB）：${IMAGE} -> ${raw}"
   if ! dd if="${IMAGE}" of="${raw}" bs=1048576 2>>"${LOG_FILE}"; then
@@ -531,6 +592,14 @@ gui_main() {
     exit 1
   fi
 
+  local new_id
+  if ! new_id="$(device_identity "${DEVICE}")"; then
+    as_alert critical "设备信息读取失败" "无法读取 ${DEVICE} 的稳定身份信息（可能已拔出或不是整盘外接磁盘），已中止写入。"
+    log_fail "无法读取目标设备身份: ${DEVICE}"
+    exit 1
+  fi
+  DEVICE_ID="${new_id}"
+
   local dname dserial
   dname="$(disk_info_field "${DEVICE}" "Device / Media Name")"
   dserial="$(disk_info_field "${DEVICE}" "Disk / Partition UUID")"
@@ -568,14 +637,15 @@ gui_main() {
   fi
   log_info "用户输入 INSTALL 确认，开始提权写入"
 
-  local q_self q_dev q_img q_log q_sha q_size cmd res
+  local q_self q_dev q_img q_log q_sha q_size q_did cmd res
   q_self="$(sh_quote "${SELF}")"
   q_dev="$(sh_quote "${DEVICE}")"
   q_img="$(sh_quote "${IMAGE}")"
   q_log="$(sh_quote "${LOG_FILE}")"
   q_sha="$(sh_quote "${IMAGE_SHA}")"
   q_size="$(sh_quote "${IMAGE_SIZE}")"
-  cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} >/dev/null 2>&1"
+  q_did="$(sh_quote "${DEVICE_ID}")"
+  cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} --device-id ${q_did} >/dev/null 2>&1"
 
   res="$(as_elevated "${cmd}")"
   if [ "${res}" = "OK" ]; then
@@ -633,6 +703,7 @@ main() {
       --log) [ $# -ge 2 ] || die "--log 缺少参数"; LOG_FILE="$2"; shift 2 ;;
       --sha) [ $# -ge 2 ] || die "--sha 缺少参数"; EXPECTED_SHA="$2"; shift 2 ;;
       --size) [ $# -ge 2 ] || die "--size 缺少参数"; EXPECTED_SIZE="$2"; shift 2 ;;
+      --device-id) [ $# -ge 2 ] || die "--device-id 缺少参数"; EXPECTED_DEVICE_ID="$2"; shift 2 ;;
       *) die "未知参数: $1" ;;
     esac
   done

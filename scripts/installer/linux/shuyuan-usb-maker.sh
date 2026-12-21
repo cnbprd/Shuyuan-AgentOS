@@ -30,6 +30,12 @@ GUI_ZENITY=""
 IMAGE_SIZE=0
 IMAGE_SHA=""
 DEVICE_BYTES=0
+# 确认阶段快照：目标设备身份（device_identity）与镜像 SHA-256/大小。
+# CLI 在确认前采样、写盘前逐项复核；GUI 父进程把快照经 --expect-* 传给 pkexec 子进程。
+DEVICE_ID=""
+EXPECTED_DEVICE_ID=""
+EXPECTED_IMAGE_SHA=""
+EXPECTED_IMAGE_SIZE=""
 
 usage() {
   cat <<'EOF'
@@ -221,6 +227,55 @@ backing_disk_of() {
   return 1
 }
 
+# 读取目标设备当前稳定身份快照。任一核心查询失败返回非零（fail-closed）。
+# 覆盖规范路径、内核名、sysfs 物理路径、主次设备号、容量、传输、型号、序列号与 WWN：
+# 确认后拔插/重新枚举导致同一 /dev/sdX 落到另一块盘时，至少一项会变化。
+device_identity() {
+  local dev="${1:-${DEVICE}}" kname sysfs size tran model serial wwn devno
+  [[ -n "${dev}" && -b "${dev}" ]] || return 1
+  dev="$(readlink -f -- "${dev}" 2>/dev/null)" || return 1
+  kname="$(disk_kname "${dev}")"
+  sysfs="$(readlink -f "/sys/class/block/${kname}" 2>/dev/null)" || return 1
+  [[ -n "${sysfs}" && -d "${sysfs}" ]] || return 1
+  tran="$(lsblk -ndo TRAN -- "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  model="$(lsblk -ndo MODEL -- "${dev}" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')" || return 1
+  serial="$(lsblk -ndo SERIAL -- "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  wwn="$(lsblk -ndo WWN -- "${dev}" 2>/dev/null | tr -d '[:space:]' || true)"
+  devno="$(lsblk -dno MAJ:MIN -- "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  [[ "${devno}" =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  if command -v blockdev >/dev/null 2>&1; then
+    size="$(blockdev --getsize64 "${dev}" 2>/dev/null)" || return 1
+  else
+    size="$(lsblk -bndo SIZE -- "${dev}" 2>/dev/null | head -n1 | tr -d '[:space:]')" || return 1
+  fi
+  [[ "${size}" =~ ^[0-9]+$ ]] || return 1
+  printf 'path=%s|kname=%s|sysfs=%s|devno=%s|size=%s|tran=%s|model=%s|serial=%s|wwn=%s' \
+    "${dev}" "${kname}" "${sysfs}" "${devno}" "${size}" "${tran}" "${model}" "${serial}" "${wwn}"
+}
+
+verify_device_identity() {
+  [[ -n "${DEVICE_ID}" ]] || die "缺少确认阶段的目标设备身份快照，拒绝写入"
+  if [[ -n "${EXPECTED_DEVICE_ID}" && "${EXPECTED_DEVICE_ID}" != "${DEVICE_ID}" ]]; then
+    die "目标设备 ${DEVICE} 与确认阶段记录的身份不一致（可能已拔出或被重新枚举为另一块盘），拒绝写入；请重新运行工具核对目标盘"
+  fi
+  local current
+  current="$(device_identity "${DEVICE}")" \
+    || die "无法重新读取目标设备 ${DEVICE} 的身份信息（可能已拔出），拒绝写入"
+  if [[ "${current}" != "${DEVICE_ID}" ]]; then
+    die "目标设备 ${DEVICE} 在确认后发生变化（可能已拔出或被重新枚举为另一块盘），拒绝写入；请重新运行工具核对目标盘"
+  fi
+}
+
+verify_confirmed_image() {
+  local want_sha="${EXPECTED_IMAGE_SHA}" want_size="${EXPECTED_IMAGE_SIZE}"
+  [[ -n "${want_sha}" ]] || die "缺少确认阶段的镜像 SHA-256 快照，拒绝写入"
+  [[ -n "${want_size}" ]] || die "缺少确认阶段的镜像大小快照，拒绝写入"
+  verify_image || die "确认后镜像复验失败，拒绝写入"
+  if [[ "${IMAGE_SHA}" != "${want_sha}" || "${IMAGE_SIZE}" != "${want_size}" ]]; then
+    die "镜像在确认后发生变化（确认 SHA-256 ${want_sha} / ${want_size} bytes，当前 ${IMAGE_SHA} / ${IMAGE_SIZE} bytes），拒绝写入"
+  fi
+}
+
 check_device() {
   [[ -n "${DEVICE}" ]] || die "必须指定 --device（可先运行 --list 查看 USB 整盘）"
   [[ -b "${DEVICE}" ]] || die "${DEVICE} 不是块设备"
@@ -320,6 +375,11 @@ check_device() {
     die "${DEVICE} 容量小于 4 GiB（${bytes} bytes），不适合作为安装盘"
   fi
   DEVICE_BYTES="${bytes}"
+  DEVICE_ID="$(device_identity "${DEVICE}")" \
+    || die "无法读取 ${DEVICE} 的稳定身份信息（型号/序列号/主次设备号/容量或 sysfs 路径），拒绝写入"
+  if [[ "${DEVICE_ID}" != *"|size=${DEVICE_BYTES}|"* ]]; then
+    die "${DEVICE} 的容量在设备检查期间发生变化，拒绝写入"
+  fi
 }
 
 # 校验镜像并设置 IMAGE_SIZE / IMAGE_SHA。失败时打印原因并返回 1。
@@ -455,8 +515,16 @@ write_image() {
   if [[ "${EUID}" -ne 0 ]]; then
     die "写入需要管理员权限：请用 sudo 运行，例如 sudo bash $0 --device ${DEVICE} --image '${IMAGE}'"
   fi
+  # CLI 直接调用时以确认前已校验的镜像为快照；GUI 子进程由父进程经 --expect-* 传入。
+  [[ -n "${EXPECTED_IMAGE_SHA}" ]] || EXPECTED_IMAGE_SHA="${IMAGE_SHA}"
+  [[ -n "${EXPECTED_IMAGE_SIZE}" ]] || EXPECTED_IMAGE_SIZE="${IMAGE_SIZE}"
+  verify_device_identity
   confirm_interactive
+  # 用户确认后、卸载/打开块设备前重新核对：防确认窗口内拔插换盘或换源镜像。
+  verify_device_identity
+  verify_confirmed_image
   unmount_target
+  verify_device_identity
 
   info "开始写入（DD 模式，bs=4M，conv=fsync）：${IMAGE} -> ${DEVICE}"
   dd if="${IMAGE}" of="${DEVICE}" bs=4M conv=fsync status=progress || die "dd 写入失败"
@@ -607,6 +675,11 @@ gui_main() {
     exit 1
   fi
   check_image_not_on_target || { gui_dialog --error --text='镜像文件就在目标 U 盘上，请先复制到本机硬盘。' || true; exit 1; }
+  verify_device_identity
+  # 把确认弹窗对应的设备身份与镜像 SHA-256/大小固定下来，经 --expect-* 交给提权子进程复核。
+  EXPECTED_DEVICE_ID="${DEVICE_ID}"
+  EXPECTED_IMAGE_SHA="${IMAGE_SHA}"
+  EXPECTED_IMAGE_SIZE="${IMAGE_SIZE}"
 
   local summary
   summary="$(print_device_summary)"
@@ -643,10 +716,12 @@ gui_main() {
       exit 1
     fi
     gui_dialog --info --text='接下来系统可能弹出管理员授权窗口，请选择“是/认证”。' || true
-    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" --verify --yes --log "${logf}" >/dev/null 2>&1 &
+    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" --verify --yes --log "${logf}" \
+      --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
     pid=$!
   else
-    "${SELF}" --device "${DEVICE}" --image "${IMAGE}" --verify --yes --log "${logf}" >/dev/null 2>&1 &
+    "${SELF}" --device "${DEVICE}" --image "${IMAGE}" --verify --yes --log "${logf}" \
+      --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
     pid=$!
   fi
 
@@ -693,11 +768,21 @@ parse_args() {
       --gui) GUI=1; shift ;;
       --allow-non-usb) ALLOW_NON_USB=1; shift ;;
       --log) [[ $# -ge 2 ]] || die "$1 缺少参数"; LOG_FILE="$2"; shift 2 ;;
+      # 内部参数：GUI 父进程传给提权子进程的确认阶段快照，不面向最终用户。
+      --expect-device-id) [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数"; EXPECTED_DEVICE_ID="$2"; shift 2 ;;
+      --expect-sha) [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数"; EXPECTED_IMAGE_SHA="$2"; shift 2 ;;
+      --expect-size) [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数"; EXPECTED_IMAGE_SIZE="$2"; shift 2 ;;
       --version) printf 'shuyuan-usb-maker (Linux) %s\n' "${VERSION}"; exit 0 ;;
       -h|--help) usage; exit 0 ;;
       *) die "未知参数: $1" ;;
     esac
   done
+  if [[ -n "${EXPECTED_IMAGE_SHA}" && ! "${EXPECTED_IMAGE_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+    die "--expect-sha 必须为 64 位小写十六进制 SHA-256"
+  fi
+  if [[ -n "${EXPECTED_IMAGE_SIZE}" && ! "${EXPECTED_IMAGE_SIZE}" =~ ^[1-9][0-9]*$ ]]; then
+    die "--expect-size 必须为正整数（字节）"
+  fi
 }
 
 main() {
@@ -739,6 +824,8 @@ main() {
     die "镜像（${IMAGE_SIZE} bytes）大于目标设备（${DEVICE_BYTES} bytes），拒绝写入"
   fi
   check_image_not_on_target
+  [[ -n "${EXPECTED_IMAGE_SHA}" ]] || EXPECTED_IMAGE_SHA="${IMAGE_SHA}"
+  [[ -n "${EXPECTED_IMAGE_SIZE}" ]] || EXPECTED_IMAGE_SIZE="${IMAGE_SIZE}"
   write_image
 }
 

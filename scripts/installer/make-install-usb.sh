@@ -19,7 +19,9 @@ VERIFY=0
 ASSUME_YES=0
 ASSEMBLE_DIR=""
 IMAGE_SIZE=0
+IMAGE_SHA=""
 DEVICE_BYTES=0
+DEVICE_ID=""
 
 usage() {
   cat <<'EOF'
@@ -77,6 +79,54 @@ if grep -qi microsoft /proc/version 2>/dev/null || [[ -n "${WSL_DISTRO_NAME:-}" 
 fi
 
 require_cmd lsblk sha256sum dd sync stat findmnt readlink
+
+# 读取目标设备当前稳定身份快照。任一核心查询失败返回非零（fail-closed）。
+device_identity() {
+  local dev="${1:-${DEVICE}}" kname sysfs size tran model serial wwn devno
+  [[ -n "${dev}" && -b "${dev}" ]] || return 1
+  dev="$(readlink -f "${dev}" 2>/dev/null)" || return 1
+  kname="$(basename "${dev}")"
+  sysfs="$(readlink -f "/sys/class/block/${kname}" 2>/dev/null)" || return 1
+  [[ -n "${sysfs}" && -d "${sysfs}" ]] || return 1
+  tran="$(lsblk -ndo TRAN "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  model="$(lsblk -ndo MODEL "${dev}" 2>/dev/null | tr -s '[:space:]' ' ' | sed 's/^ //;s/ $//')" || return 1
+  serial="$(lsblk -ndo SERIAL "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  wwn="$(lsblk -ndo WWN "${dev}" 2>/dev/null | tr -d '[:space:]' || true)"
+  devno="$(lsblk -dno MAJ:MIN "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
+  [[ "${devno}" =~ ^[0-9]+:[0-9]+$ ]] || return 1
+  if command -v blockdev >/dev/null 2>&1; then
+    size="$(blockdev --getsize64 "${dev}" 2>/dev/null)" || return 1
+  else
+    size="$(lsblk -bndo SIZE "${dev}" 2>/dev/null | head -n1 | tr -d '[:space:]')" || return 1
+  fi
+  [[ "${size}" =~ ^[0-9]+$ ]] || return 1
+  printf 'path=%s|kname=%s|sysfs=%s|devno=%s|size=%s|tran=%s|model=%s|serial=%s|wwn=%s' \
+    "${dev}" "${kname}" "${sysfs}" "${devno}" "${size}" "${tran}" "${model}" "${serial}" "${wwn}"
+}
+
+verify_device_identity() {
+  [[ -n "${DEVICE_ID}" ]] || die "缺少确认阶段的目标设备身份快照，拒绝写入"
+  local current
+  current="$(device_identity "${DEVICE}")" \
+    || die "无法重新读取目标设备 ${DEVICE} 的身份信息（可能已拔出），拒绝写入"
+  if [[ "${current}" != "${DEVICE_ID}" ]]; then
+    die "目标设备 ${DEVICE} 在确认后发生变化（可能已拔出或被重新枚举为另一块盘），拒绝写入；请重新运行工具核对目标盘"
+  fi
+}
+
+verify_confirmed_image() {
+  [[ -n "${IMAGE_SHA}" ]] || die "缺少确认阶段的镜像 SHA-256 快照，拒绝写入"
+  local now_size now_sha
+  now_size="$(stat -c '%s' "${IMAGE}" 2>/dev/null)" || die "确认后无法读取镜像: ${IMAGE}"
+  if [[ "${now_size}" != "${IMAGE_SIZE}" ]]; then
+    die "镜像大小在确认后发生变化（确认 ${IMAGE_SIZE} bytes，当前 ${now_size} bytes），拒绝写入"
+  fi
+  now_sha="$(sha256sum "${IMAGE}" 2>/dev/null | awk '{print $1}')" || die "确认后镜像校验失败: ${IMAGE}"
+  if [[ "${now_sha}" != "${IMAGE_SHA}" ]]; then
+    die "镜像 SHA-256 在确认后发生变化（确认 ${IMAGE_SHA}，当前 ${now_sha}），拒绝写入"
+  fi
+  info "确认后镜像复核通过: SHA-256 ${now_sha}"
+}
 
 # 1. 设备安全检查
 check_device() {
@@ -160,6 +210,11 @@ check_device() {
     die "${DEVICE} 容量小于 4GB（${bytes} bytes），不适合作为安装盘"
   fi
   DEVICE_BYTES="${bytes}"
+  DEVICE_ID="$(device_identity "${DEVICE}")" \
+    || die "无法读取 ${DEVICE} 的稳定身份信息（型号/序列号/主次设备号/容量或 sysfs 路径），拒绝写入"
+  if [[ "${DEVICE_ID}" != *"|size=${DEVICE_BYTES}|"* ]]; then
+    die "${DEVICE} 的容量在设备检查期间发生变化，拒绝写入"
+  fi
 }
 
 # 2. 镜像检查
@@ -173,17 +228,20 @@ check_image() {
     die "镜像疑似 Git LFS 指针，不是真实 raw 镜像"
   fi
 
-  # 如果存在旁路 .sha256，先校验镜像完整性。
+  # 始终计算并保存镜像 SHA-256，作为确认阶段快照；存在旁路 .sha256 时同时比对。
+  local got
+  got="$(sha256sum "${IMAGE}" 2>/dev/null | awk '{print $1}')" || die "无法计算镜像 SHA-256: ${IMAGE}"
+  [[ "${got}" =~ ^[0-9a-f]{64}$ ]] || die "镜像 SHA-256 计算失败: ${IMAGE}"
+  IMAGE_SHA="${got}"
   if [[ -f "${IMAGE}.sha256" ]]; then
-    local want got
+    local want
     want="$(awk 'NR==1{print $1}' "${IMAGE}.sha256")"
     want="${want,,}"
     [[ "${want}" =~ ^[0-9a-f]{64}$ ]] || die "校验文件格式无效: ${IMAGE}.sha256"
-    got="$(sha256sum "${IMAGE}" | awk '{print $1}')"
     [[ "${want}" == "${got}" ]] || die "镜像与 ${IMAGE}.sha256 不一致"
     info "镜像 SHA-256 校验通过: ${got}"
   else
-    warn "未找到 ${IMAGE}.sha256，跳过旁路校验"
+    warn "未找到 ${IMAGE}.sha256，跳过旁路校验（已记录实际 SHA-256 供确认后复核）"
   fi
 
   # GPT 与 p1 类型码校验。
@@ -210,10 +268,10 @@ assemble_image() {
 
 # 4. 写入
 write_image() {
+  verify_device_identity
   info "目标设备: ${DEVICE}"
   lsblk -o NAME,SIZE,MODEL,SERIAL,TRAN,MOUNTPOINT "${DEVICE}" || true
-  info "镜像: ${IMAGE}（${IMAGE_SIZE} bytes）"
-  sha256sum "${IMAGE}" || true
+  info "镜像: ${IMAGE}（${IMAGE_SIZE} bytes，SHA-256 ${IMAGE_SHA}）"
 
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     info "[dry-run] 检查通过，跳过确认与写入"
@@ -227,6 +285,10 @@ write_image() {
     read -r confirm || true
     [[ "${confirm}" == "INSTALL" ]] || die "用户取消"
   fi
+
+  # 用户确认后、dd 打开块设备/镜像前重新核对：防确认窗口内拔插换盘或换源镜像。
+  verify_device_identity
+  verify_confirmed_image
 
   info "开始写入（DD 模式，bs=4M，conv=fsync）..."
   dd if="${IMAGE}" of="${DEVICE}" bs=4M conv=fsync status=progress
