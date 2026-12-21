@@ -568,14 +568,29 @@ int32_t ResourceLedger::LoadLocked()
                 loaded.erase(taskIt);
             }
         } else if (op == 'X') {
-            if (!resourceId.empty() || units < 0) {
+            // X 是“整任务释放”：必须精确等于该任务当前所有租约的 units 总和。
+            // 旧实现忽略 units，伪造 X(0) 或错总和就能把任意任务租约从回放状态抹掉，
+            // 从而少算 globalLeaseCount、绕过 4096 条全局配额。这里按严格语义回放。
+            if (!resourceId.empty() || units <= 0) {
                 return SHUYUAN_ERR_IO;
             }
             const auto taskIt = loaded.find(taskId);
-            if (taskIt != loaded.end()) {
-                globalLeaseCount -= taskIt->second.size();
-                loaded.erase(taskIt);
+            if (taskIt == loaded.end()) {
+                return SHUYUAN_ERR_IO;
             }
+            int64_t taskUnits = 0;
+            for (const auto& entry : taskIt->second) {
+                if (entry.second.units <= 0 ||
+                    taskUnits > std::numeric_limits<int64_t>::max() - entry.second.units) {
+                    return SHUYUAN_ERR_IO;
+                }
+                taskUnits += entry.second.units;
+            }
+            if (taskUnits != units) {
+                return SHUYUAN_ERR_IO;
+            }
+            globalLeaseCount -= taskIt->second.size();
+            loaded.erase(taskIt);
         } else {
             return SHUYUAN_ERR_IO;
         }

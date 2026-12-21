@@ -19,7 +19,8 @@ hardware-trial-logs/
 
 ## 自动上传规则
 
-- `hw-trial-capture.py` 的 **live 模式默认开启**仓库上传：抓取结束后把本地 `release/hardware-trial/<run-id>/` 整目录复制到本目录（目录名冲突时自动加 `-2`、`-3`…），`git add` 后只提交该目录并 `git push origin <branch>`，终端打印 `SY_LOG_UPLOADED backend=repo dir=hardware-trial-logs/<run-id> commit=... branch=... bytes=... pushed=true`。
+- `hw-trial-capture.py` 的 **live 模式默认开启**仓库上传：抓取结束后只把白名单 6 份常规文件复制到本地 `release/hardware-trial/<run-id>/` 对应本目录（目录名冲突时自动加 `-2`、`-3`…），`git add` 后只提交该目录并 `git push origin <branch>`，终端打印 `SY_LOG_UPLOADED backend=repo dir=hardware-trial-logs/<run-id> commit=... branch=... bytes=... pushed=true`。抓取目录里额外夹带的文件/子目录不会上传；必需文件为符号链接或非普通文件时拒绝上传。
+- 串口读取异常（USB 转串口掉线/被拔）时仍会收尾：`capture-meta.json` 记录 `stop_reason="serial_error"` 与异常文本，已采集的 6 份日志照常生成并尝试上传。
 - 关闭上传：live 模式加 `--no-repo-upload`（本地留档/烟测）。
 - `--replay` 默认**不**上传仓库，避免 QEMU/离线回放污染真机证据；需要时可显式加 `--upload-repo`。
 - 自测时 `SY_LOG_NO_PUSH=1` 只提交不推送。

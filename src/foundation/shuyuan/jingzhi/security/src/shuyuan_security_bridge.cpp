@@ -537,6 +537,10 @@ LegacyPreAuthorizeBridge::ApprovalOutcome LegacyPreAuthorizeBridge::Approve(
         reason = "empty approval id";
         return ApprovalOutcome::INVALID_PARAM;
     }
+    if (approvalId.size() > kMaxApprovalIdBytes) {
+        reason = "approval id exceeds limit";
+        return ApprovalOutcome::INVALID_PARAM;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = pendingApprovals_.find(approvalId);
     if (it == pendingApprovals_.end()) {
@@ -583,6 +587,11 @@ bool LegacyPreAuthorizeBridge::PreAuthorizeWithApproval(const std::string& subje
     if (!LegacyFieldsWithinBounds(subject, action)) {
         verdict = Verdict::DENY;
         reason = "legacy subject/action exceeds limit";
+        return false;
+    }
+    if (approvalId.size() > kMaxApprovalIdBytes) {
+        verdict = Verdict::DENY;
+        reason = "approval id exceeds limit";
         return false;
     }
     const std::string normalized = NormalizeAction(action);
@@ -650,6 +659,7 @@ bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
         taskId.size() > kMaxStructuredTaskIdBytes ||
         action.size() > kMaxStructuredActionBytes ||
         resource.size() > kMaxStructuredResourceBytes ||
+        approvalId.size() > kMaxApprovalIdBytes ||
         !IsSha256Digest(argsDigest) || dataLabel < 0 || dataLabel > 3) {
         reason = "invalid structured tool call";
         return false;

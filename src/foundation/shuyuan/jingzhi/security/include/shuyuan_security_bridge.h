@@ -36,6 +36,9 @@ public:
     // fail-closed。128/256 B 覆盖现有调用（最长是 "dispatch:" + 128 B taskId = 137 B）。
     static constexpr size_t kMaxLegacySubjectBytes = 128;
     static constexpr size_t kMaxLegacyActionBytes = 256;
+    // 审批凭证由核心生成：apr_ + 64 位十六进制 = 68 B。128 B 留足余量，同时挡住
+    // 调用方用超长 approvalId 做哈希查找、过期墓碑比较和 HiLog 日志放大。
+    static constexpr size_t kMaxApprovalIdBytes = 128;
 
     /**
      * 审批确认结果。安全核心不依赖 shuyuan_common.h：错误码由服务层映射，

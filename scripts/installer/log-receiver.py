@@ -89,13 +89,17 @@ def store_bundle(body, report_id, sha_header):
     try:
         total = 0
         count = 0
+        seen_paths = set()
         try:
-            tf = tarfile.open(fileobj=io.BytesIO(body), mode="r:gz")
-        except (tarfile.TarError, OSError) as exc:
+            # 流式顺序读取（r|gz），绝不能用 getmembers()：后者会先把整份归档的
+            # 成员表完整物化，几十万个小成员在成员数上限生效前就能吃光内存；
+            # 且 seek 式跳过成员数据会对 gzip 做大量解压，形成压缩炸弹。
+            tf = tarfile.open(fileobj=io.BytesIO(body), mode="r|gz")
+        except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
             raise ApiError(400, "not a valid tar.gz: %s" % exc)
         try:
             with tf:
-                for m in tf.getmembers():
+                for m in tf:
                     count += 1
                     if count > MAX_MEMBERS:
                         raise ApiError(400, "too many members (> %d)" % MAX_MEMBERS)
@@ -109,12 +113,18 @@ def store_bundle(body, report_id, sha_header):
                         raise ApiError(400, "unsafe member path: %r" % m.name)
                     if parts[0] != report_id:
                         raise ApiError(400, "member %r outside report dir %r" % (m.name, report_id))
+                    norm_name = "/".join(parts)
+                    if norm_name in seen_paths:
+                        raise ApiError(400, "duplicate member path: %r" % m.name)
+                    seen_paths.add(norm_name)
                     dest = os.path.join(staging, *parts)
                     if m.isdir():
                         os.makedirs(dest, exist_ok=True)
                         continue
                     if not m.isfile():
                         raise ApiError(400, "only regular files and directories allowed: %r" % m.name)
+                    if m.size < 0:
+                        raise ApiError(400, "negative member size: %r" % m.name)
                     total += m.size
                     if total > MAX_UNPACKED:
                         raise ApiError(413, "unpacked size exceeds %d bytes" % MAX_UNPACKED)
@@ -122,8 +132,18 @@ def store_bundle(body, report_id, sha_header):
                     if fh is None:
                         raise ApiError(400, "cannot read member %r" % m.name)
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    copied = 0
                     with open(dest, "wb") as out:
-                        shutil.copyfileobj(fh, out)
+                        while True:
+                            chunk = fh.read(64 * 1024)
+                            if not chunk:
+                                break
+                            copied += len(chunk)
+                            if copied > m.size:
+                                raise ApiError(400, "member size mismatch: %r" % m.name)
+                            out.write(chunk)
+                        if copied != m.size:
+                            raise ApiError(400, "truncated member: %r" % m.name)
                         out.flush()
                         os.fsync(out.fileno())
         except (tarfile.TarError, EOFError, zlib.error) as exc:

@@ -322,6 +322,10 @@ int32_t JingzhiService::Approve(const std::string& approvalId, std::string& reas
         reason = "empty approval id";
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    if (approvalId.size() > Security::LegacyPreAuthorizeBridge::kMaxApprovalIdBytes) {
+        reason = "approval id exceeds limit";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
     const int32_t callerPid = IPCSkeleton::GetCallingPid();
     // 审批人边界：只接受 root（uid 0）。system（1000）可以请求审批，
@@ -375,6 +379,10 @@ int32_t JingzhiService::PreAuthorizeWithApproval(const std::string& subject,
         reason = "legacy subject/action exceeds limit";
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    if (approvalId.size() > Security::LegacyPreAuthorizeBridge::kMaxApprovalIdBytes) {
+        reason = "approval id exceeds limit";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
     if (subject.empty()) {
         reason = "empty subject";
         return SHUYUAN_OK;
@@ -426,8 +434,9 @@ int32_t JingzhiService::AuthorizeToolCall(const std::string& subject, const std:
     const int32_t callerPid = IPCSkeleton::GetCallingPid();
     if (!IsPrivilegedUid(callerUid)) {
         reason = "untrusted caller uid=" + std::to_string(callerUid);
-        HiLog::Warn(LABEL, "AuthorizeToolCall rejected subject=%{public}s caller uid=%{public}d "
-            "pid=%{public}d.", subject.c_str(), callerUid, callerPid);
+        // 不把调用方可控的 subject 写进 HiLog：非特权进程可用超长字符串制造日志放大。
+        HiLog::Warn(LABEL, "AuthorizeToolCall rejected caller uid=%{public}d pid=%{public}d.",
+            callerUid, callerPid);
         return SHUYUAN_OK;
     }
 

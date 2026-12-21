@@ -277,6 +277,53 @@ void TestWalReplayQuota()
             globalReuseLedger.Size() == kMaxLeasesGlobal &&
             globalReuseLedger.Get("T-extra", "gpu-mem", globalLease));
 
+    // X 必须精确等于该任务当前租约 units 总和，且目标任务必须存在；
+    // 伪造 X(0)/错总和/未知任务/重复 X 一律拒绝回放，不能静默抹掉租约。
+    Check("replay_x_units_mismatch_fixture", WriteWal(path,
+        WalLine('A', "T-x", "cpu-core", 3, 100) +
+        WalLine('A', "T-x", "gpu-mem", 5, 100) +
+        WalLine('X', "T-x", "", 7, 100)));
+    Closure::ResourceLedger xMismatchLedger;
+    Check("ledger_replay_rejects_x_units_mismatch",
+        xMismatchLedger.OpenWal(path) == SHUYUAN_ERR_IO && !xMismatchLedger.IsWalOpen() &&
+            xMismatchLedger.Size() == 0);
+
+    Check("replay_x_zero_fixture", WriteWal(path,
+        WalLine('A', "T-x", "cpu-core", 4, 100) +
+        WalLine('X', "T-x", "", 0, 100)));
+    Closure::ResourceLedger xZeroLedger;
+    Check("ledger_replay_rejects_x_zero_units",
+        xZeroLedger.OpenWal(path) == SHUYUAN_ERR_IO && !xZeroLedger.IsWalOpen() &&
+            xZeroLedger.Size() == 0);
+
+    Check("replay_x_unknown_task_fixture", WriteWal(path, WalLine('X', "T-missing", "", 1, 100)));
+    Closure::ResourceLedger xUnknownLedger;
+    Check("ledger_replay_rejects_x_unknown_task",
+        xUnknownLedger.OpenWal(path) == SHUYUAN_ERR_IO && !xUnknownLedger.IsWalOpen() &&
+            xUnknownLedger.Size() == 0);
+
+    Check("replay_x_twice_fixture", WriteWal(path,
+        WalLine('A', "T-x", "cpu-core", 4, 100) +
+        WalLine('X', "T-x", "", 4, 100) +
+        WalLine('X', "T-x", "", 4, 100)));
+    Closure::ResourceLedger xTwiceLedger;
+    Check("ledger_replay_rejects_duplicate_x",
+        xTwiceLedger.OpenWal(path) == SHUYUAN_ERR_IO && !xTwiceLedger.IsWalOpen() &&
+            xTwiceLedger.Size() == 0);
+
+    Check("replay_x_exact_sum_fixture", WriteWal(path,
+        WalLine('A', "T-x", "cpu-core", 3, 100) +
+        WalLine('A', "T-x", "gpu-mem", 5, 100) +
+        WalLine('X', "T-x", "", 8, 100) +
+        WalLine('A', "T-y", "mem", 2, 100)));
+    Closure::ResourceLedger xExactLedger;
+    Closure::ResourceLease xExactLease;
+    Check("ledger_replay_accepts_x_exact_sum",
+        xExactLedger.OpenWal(path) == SHUYUAN_OK && xExactLedger.IsWalOpen() &&
+            xExactLedger.Size() == 1 && xExactLedger.OutstandingUnits("T-x") == 0 &&
+            xExactLedger.OutstandingUnits("T-y") == 2 &&
+            xExactLedger.Get("T-y", "mem", xExactLease));
+
     std::remove(path.c_str());
 }
 

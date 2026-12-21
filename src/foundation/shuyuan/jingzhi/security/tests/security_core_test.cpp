@@ -1220,6 +1220,28 @@ void TestLegacyInputBounds()
         bridge.AuditRecordCount() == recordsAfterAllowed,
         "legacy_approval_exec_oversized_subject_rejected", reason);
 
+    // 审批凭证 ID 上界：超长 ID 不得进入审批表哈希查找、过期墓碑比较或日志。
+    const std::string oversizedApproval(
+        LegacyPreAuthorizeBridge::kMaxApprovalIdBytes + 1, 'p');
+    verdict = Verdict::ALLOW;
+    Expect(!bridge.PreAuthorizeWithApproval("lingtai", "dispatch", oversizedApproval, 1000,
+        verdict, reason) && verdict == Verdict::DENY && reason == "approval id exceeds limit" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_approval_exec_oversized_approval_rejected", reason);
+    reason.clear();
+    Expect(bridge.Approve(oversizedApproval, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::INVALID_PARAM &&
+        reason == "approval id exceeds limit" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_approve_oversized_approval_rejected", reason);
+    reason.clear();
+    Expect(bridge.Approve(
+        std::string(LegacyPreAuthorizeBridge::kMaxApprovalIdBytes, 'p'), 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::NOT_FOUND &&
+        reason == "unknown approval id" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_approve_approval_at_limit_processed", reason);
+
     // 边界值本身能正常签发审批凭证（subject=128 B）。
     Expect(bridge.RequestApproval(maxSubject, "dispatch", 1000, verdict, approvalId, digest,
         reason) && verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty() &&
@@ -1257,6 +1279,25 @@ void TestStructuredInputBounds()
     Expect(!call("baigong", "T-bounds", "file.read", std::string(513, 'r'),
         verdict, reason) && verdict == Verdict::DENY,
         "structured_oversized_resource_rejected");
+    const size_t recordsBeforeApprovalBound = bridge.AuditRecordCount();
+    std::string issued = "sentinel";
+    std::string effect = "sentinel";
+    verdict = Verdict::ALLOW;
+    Expect(!bridge.AuthorizeToolCall("baigong", "T-bounds", "file.read",
+        "/data/shuyuan/baigong/private.txt", args, 2, 1000,
+        std::string(LegacyPreAuthorizeBridge::kMaxApprovalIdBytes + 1, 'p'),
+        verdict, issued, effect, reason) && verdict == Verdict::DENY &&
+        issued.empty() && effect.empty() && reason == "invalid structured tool call" &&
+        bridge.AuditRecordCount() == recordsBeforeApprovalBound,
+        "structured_oversized_approval_rejected", reason);
+    // 等号上界必须放行到正常审批查找：未知凭证按 DENY unknown approval id 处理。
+    verdict = Verdict::ALLOW;
+    Expect(bridge.AuthorizeToolCall("baigong", "T-bounds", "file.read",
+        "/data/shuyuan/baigong/private.txt", args, 2, 1000,
+        std::string(LegacyPreAuthorizeBridge::kMaxApprovalIdBytes, 'p'),
+        verdict, issued, effect, reason) && verdict == Verdict::DENY &&
+        reason == "unknown approval id",
+        "structured_approval_at_limit_processed", reason);
 }
 
 } // namespace

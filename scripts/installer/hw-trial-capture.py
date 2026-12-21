@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import errno
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ import platform
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -493,7 +495,7 @@ class Analyzer:
         if verdict == "PASS_P0" and self.avc_denied:
             # P0 可以带 AVC 通过，但把 AVC 记为待查项
             pass
-        if stop_reason in ("max_duration", "idle_timeout", "operator_interrupted"):
+        if stop_reason in ("max_duration", "idle_timeout", "operator_interrupted", "serial_error"):
             if verdict != "PASS_P0":
                 problems.append(f"抓取提前结束：stop_reason={stop_reason}")
 
@@ -818,6 +820,31 @@ def _first_line(text: str) -> str:
     return line[0][:400] if line else ""
 
 
+def _open_regular_no_follow(path: Path) -> Tuple[int, int]:
+    """打开抓取文件并拒绝符号链接/非普通文件；不存在返回 (-1, 0)。"""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return -1, 0
+    if stat.S_ISLNK(st.st_mode):
+        raise ValueError(f"抓取文件是符号链接（拒绝上传）：{path.name}")
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"抓取文件不是普通文件（拒绝上传）：{path.name}")
+    try:
+        fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"抓取文件是符号链接（拒绝上传）：{path.name}") from None
+        if exc.errno == errno.ENOENT:
+            return -1, 0
+        raise
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise ValueError(f"抓取文件不是普通文件（拒绝上传）：{path.name}")
+    return fd, st.st_size
+
+
 def upload_run_to_repo(
     run_dir: Path,
     repo_root: Path,
@@ -845,10 +872,17 @@ def upload_run_to_repo(
         sub = str(subdir or "").strip().replace("\\", "/").strip("/")
         if not sub or Path(sub).is_absolute() or ".." in Path(sub).parts:
             raise ValueError(f"非法的仓库日志目录：{subdir!r}（必须是仓库内相对路径）")
-        missing = [f for f in CAPTURE_FILES if not (run_dir / f).is_file()]
+        missing = []
+        total_bytes = 0
+        for f in CAPTURE_FILES:
+            fd, fsize = _open_regular_no_follow(run_dir / f)
+            if fd < 0:
+                missing.append(f)
+                continue
+            os.close(fd)
+            total_bytes += fsize
         if missing:
             raise ValueError("抓取目录缺少文件：" + ", ".join(missing))
-        total_bytes = sum(p.stat().st_size for p in run_dir.rglob("*") if p.is_file())
         if total_bytes > max_bytes:
             raise ValueError(
                 f"整份日志 {total_bytes} B 超过上限 {max_bytes} B（可用 --repo-log-dir 调整目录，或只保留本地）"
@@ -868,9 +902,17 @@ def upload_run_to_repo(
                     break
             else:
                 raise RuntimeError(f"无法在 {logs_root} 下生成唯一目录")
-        shutil.copytree(run_dir, dest)
+        # 只复制 6 份白名单证据，不 copytree：避免抓取目录里夹带的额外文件/子目录/符号链接
+        # 被 dereference 后连同宿主文件一起提交推送到仓库。
+        os.mkdir(dest)
         dest_created = True
         rel = dest.relative_to(repo_root).as_posix()
+        for f in CAPTURE_FILES:
+            fd, _ = _open_regular_no_follow(run_dir / f)
+            if fd < 0:
+                raise ValueError(f"抓取文件在上传前消失：{f}")
+            with os.fdopen(fd, "rb") as fin, open(dest / f, "xb") as fout:
+                shutil.copyfileobj(fin, fout)
         result["repo_rel"] = rel
         result["bytes"] = total_bytes
 
@@ -1077,6 +1119,7 @@ def run_live(args: argparse.Namespace) -> int:
     analyzer = Analyzer(replay=False)
     last_data = start
     stop_reason = "operator_interrupted"
+    serial_error = ""
     stop_evt = threading.Event()
 
     def stdin_forwarder() -> None:
@@ -1112,7 +1155,17 @@ def run_live(args: argparse.Namespace) -> int:
     print("[capture] 串口只读采集；按 Ctrl+C 结束抓取并生成报告。")
     try:
         while True:
-            data = ser.read(4096)
+            try:
+                data = ser.read(4096)
+            except Exception as exc:
+                # 串口拔插/转接器掉线（如 RTL9201 类 USB 转接器）会让 pyserial 抛出
+                # SerialException/OSError。不能让它直接冒泡跳过收尾：已抓到的日志
+                # 同样必须落盘成报告并上传，否则一次真机试跑的证据全丢。
+                stop_reason = "serial_error"
+                serial_error = str(exc)
+                print(f"\n[capture] 串口读取失败，停止抓取并保留已采集证据：{serial_error}",
+                      file=sys.stderr, flush=True)
+                break
             now = mono()
             if data:
                 last_data = now
@@ -1133,6 +1186,8 @@ def run_live(args: argparse.Namespace) -> int:
         except Exception:
             pass
         writer.close(handle_line)
+    if serial_error:
+        meta["serial_error"] = serial_error[:500]
     summary = finalize_and_write(run_dir, meta, analyzer, stop_reason)
     print(f"[capture] verdict={summary['verdict']}  exit={summary['exit_code']}")
     print(f"[capture] report={run_dir / 'report.md'}")
