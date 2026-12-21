@@ -77,24 +77,50 @@ report_probe() {
         cat /etc/sy-layout 2>&1
         echo
         echo "## payload listing"
-        ls -l "$PAYLOAD" 2>&1
-        ls -l "$PAYLOAD/images" 2>&1
+        # 载荷分区来自不可信 U 盘：列表输出设上限，避免海量目录项把探针写满 ESP。
+        ls -l "$PAYLOAD" 2>&1 | head -n 200
+        ls -l "$PAYLOAD/images" 2>&1 | head -n 200
         echo
         echo "## payload SHA256SUMS"
-        cat "$PAYLOAD/SHA256SUMS" 2>&1
+        # 不能直接 cat：若 SHA256SUMS 是指向 FIFO 或 /dev/zero 的符号链接，失败报告流程会卡死；
+        # 普通大文件也只保留前 64 KiB，保证探针可写完。
+        if [ -L "$PAYLOAD/SHA256SUMS" ]; then
+            echo "(skipped: SHA256SUMS is a symlink)"
+        elif [ -f "$PAYLOAD/SHA256SUMS" ]; then
+            head -c 65536 "$PAYLOAD/SHA256SUMS" 2>&1
+            echo
+        else
+            echo "(SHA256SUMS missing or not a regular file)"
+        fi
     } > "$PROBE_OUT" 2>&1
 }
 
 write_report() {
     WR_ROOT="$1"
     [ -n "$REPORT_ID" ] || return 1
-    WR_DIR="$WR_ROOT/$LOG_ROOT_NAME/$REPORT_ID"
+    WR_BASE="$WR_ROOT/$LOG_ROOT_NAME"
+    # SY-LOGS 可能来自不可信载荷分区上预置的符号链接/普通文件，不能跟随它把报告写到根文件系统等其他位置。
+    if [ -L "$WR_BASE" ] || { [ -e "$WR_BASE" ] && [ ! -d "$WR_BASE" ]; }; then
+        return 1
+    fi
+    mkdir -p "$WR_BASE" 2>/dev/null || return 1
+    [ ! -L "$WR_BASE" ] || return 1
+    # init 进程 PID 恒为 1；无 RTC 或时钟不准时 date 可能跨启动重复，不能复用/覆盖旧报告目录。
+    WR_DIR="$WR_BASE/$REPORT_ID"
+    WR_N=2
+    while [ -e "$WR_DIR" ] || [ -L "$WR_DIR" ]; do
+        WR_DIR="$WR_BASE/${REPORT_ID}-${WR_N}"
+        WR_N=$((WR_N + 1))
+        [ "$WR_N" -le 1000 ] || return 1
+    done
+    mkdir "$WR_DIR" 2>/dev/null || return 1
+    # 顺延后的目录名才是实际 report_id，meta/probe 与目录名保持一致。
+    REPORT_ID="$(basename "$WR_DIR")"
     # meta/probe 是逐行 key=value 协议：dd/mke2fs 的 stderr 可能多行，原样写入会
     # 多出伪造的 result=/reason= 行，上传端与接收器按首条/末条解析会被污染。
     # 完整多行原因仍在 install.log 里；此处只保留首行。
     META_REASON=$(printf '%s' "$RP_REASON" | sed -n '1p')
     [ -n "$META_REASON" ] || META_REASON="unknown failure"
-    mkdir -p "$WR_DIR" 2>/dev/null || return 1
     if [ -s "$LOG_BUF" ]; then
         cp "$LOG_BUF" "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
         [ -s "$WR_DIR/install.log" ] || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
@@ -359,6 +385,14 @@ verify_payload_manifest() {
     MANIFEST="$PAYLOAD/SHA256SUMS"
     if [ -L "$MANIFEST" ] || [ ! -f "$MANIFEST" ]; then
         fail "payload manifest missing or symlink: SHA256SUMS"
+    fi
+    # 清单文件也来自不可信 U 盘：先限制体积，避免超大单行/海量行消耗内存与启动时间。
+    MANIFEST_BYTES=$(wc -c < "$MANIFEST" 2>/dev/null || echo 0)
+    case "$MANIFEST_BYTES" in
+        ''|*[!0-9]*) fail "cannot read payload manifest size: SHA256SUMS" ;;
+    esac
+    if [ "$MANIFEST_BYTES" -gt 65536 ]; then
+        fail "payload SHA256SUMS too large: $MANIFEST_BYTES bytes (limit 65536)"
     fi
     if [ -L "$PAYLOAD/images" ] || [ ! -d "$PAYLOAD/images" ]; then
         fail "payload images directory missing or symlink: $PAYLOAD/images"
