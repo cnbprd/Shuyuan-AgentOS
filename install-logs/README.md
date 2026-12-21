@@ -87,6 +87,8 @@ Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log`
 
 **接收器解压流上限与收集器元数据收口（2026-12-21 D667）**：① `log-receiver.py` 不再把 `r|gz` 流交给 `tarfile` 自行解压：`tarfile` 解析 GNU longname/PAX 扩展头时按头内声明的 `size` 一次性读取，发生在成员计数与 64 MiB 解包上限校验之前，实测 130,590 B 的压缩包即可让旧接收器峰值内存到约 293 MiB（PAX 64 MiB 声明包约 158 MiB）。现用 `gzip.GzipFile` + `_BoundedTarStream` 限制单次 `read` ≤1 MiB、累计解压 ≤72 MiB（`MAX_UNPACKED`+8 MiB），超限返回 `413 decompressed tar stream too large`；合法报告、长路径、恰好 64 MiB 解包报告仍 201，截断 gzip 返回 400。② Linux 收集器对只读来源目录（0555）复制后执行 `chmod u+rwx "$STAGING"`，避免 `cp -a` 继承只读权限后写 `collected.json` 失败还被 Bash `if ! { ...; } > file` 静默当作成功继续输出 rc0（旧版会收完却没有 `collected.json`、目录停留在 555）。③ 同名冲突循环同时检查 `-e` 与 `-L`，目标名被悬空符号链接占用时保留链接并改用 `-2` 后缀，不再因 `mv -T` 不能覆盖非目录而中断整次收集（旧版 rc2）。④ `json_escape` 补齐 `\b`/`\f` 与其余 `<0x20` 控制字符的 `\u00XX` 转义并保留 UTF-8，`--note` 含控制字符时 `collected.json` 仍是合法 JSON。测试为接收器 `15/15` + Linux 收集器 `8/8` = `23/23 PASS`。
 
+**上传器相对路径与计数口径（2026-12-21 D676）**：`upload-install-log.sh <report-dir>` 解析 `<report-dir>` 前先记录调用者 cwd；相对路径优先按调用者当前目录解析，调用者目录下不存在时再回退仓库根目录（保留从任意 cwd 传 `install-logs/<id>` 的旧用法）。旧版先 `cd "$REPO_ROOT"` 再解析，http 后端从报告父目录以相对路径调用会报 `report dir not found`（exit 2）；符号链接报告目录（相对/绝对）仍拒绝 exit 1。
+
 ## 规则
 
 1. **只增不改**：报告包内容不得编辑、裁剪或“美化”，否则证据失效；`upload-install-log.sh` repo 后端会拒绝任何对已提交报告的修改/增删（D664）。

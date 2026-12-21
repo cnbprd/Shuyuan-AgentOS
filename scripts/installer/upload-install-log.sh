@@ -25,6 +25,9 @@ if [ -z "$REPORT_ARG" ]; then
     echo "usage: upload-install-log.sh <report-dir>" >&2
     exit 2
 fi
+# 在 cd 到 REPO_ROOT 之前记下调用者当前目录：相对路径的 <report-dir> 按调用者 cwd
+# 解析（http 后端接受任意路径），调用者 cwd 下不存在时再回退到仓库根目录（兼容旧用法）。
+CALLER_PWD=$(pwd)
 
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 REPO_REAL=$(cd "$REPO_ROOT" && pwd -P)
@@ -75,8 +78,10 @@ fi
 case "$REPORT_ARG" in
     /*) ABS="$REPORT_ARG" ;;
     *)
-        if [ -d "$REPORT_ARG" ]; then
-            ABS=$(cd "$REPORT_ARG" && pwd)
+        if [ -d "$CALLER_PWD/$REPORT_ARG" ]; then
+            ABS=$(cd "$CALLER_PWD/$REPORT_ARG" && pwd)
+        elif [ -d "$REPO_ROOT/$REPORT_ARG" ]; then
+            ABS=$(cd "$REPO_ROOT/$REPORT_ARG" && pwd)
         else
             ABS="$REPO_ROOT/$REPORT_ARG"
         fi

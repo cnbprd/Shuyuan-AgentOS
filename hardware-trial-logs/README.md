@@ -9,8 +9,8 @@ hardware-trial-logs/
   <run-id>/                 # 例：hw-trial-20261219-213000 或 hw-trial-...-2
     serial.raw.log          # 串口原始字节（最高证据优先级）
     serial.log              # 带 [+秒] 时间戳、去 ANSI 后的文本
-    timeline.json           # 里程碑 / 错误 / 告警 / 可疑行 / verify 原文
-    summary.json            # 判定、必查清单、写入/读回、挂载、耗时
+    timeline.json           # 里程碑 / 错误 / 告警 / 可疑行前 60（总数 suspects_total）/ AVC 前 40（总数 avc_denied_total）/ verify 原文
+    summary.json            # 判定、必查清单、写入/读回、挂载、耗时、真实计数 counts
     capture-meta.json       # 主机、Python、git commit、串口、镜像大小/SHA-256、起止时间
     report.md               # 中文报告
 ```
@@ -31,8 +31,9 @@ hardware-trial-logs/
 ## 规则
 
 1. **原样保留**：6 份文件不编辑、不裁剪、不美化；与本地 `release/hardware-trial/<run-id>/` 内容一致。
-2. **一跑一目录**：同 `run-id` 重复时自动后缀，不覆盖旧证据。
-3. **脱敏**：串口日志可能含磁盘序列号、UUID、MAC 地址等；本仓库为私有仓库可原样提交，对外发布前必须脱敏。
-4. **体积**：单次整份日志上限 50 MiB（`REPO_LOG_MAX_BYTES`）；超限时上传失败并保留本地目录，可手工处理后另存。
-5. **与 install-logs 区分**：`install-logs/` 只收安装器失败四件套（`meta.txt`/`install.log`/`dmesg.txt`/`probe.txt`）；本目录收全流程串口抓取 6 件套，互不替代。
-6. **边界**：`mode=replay` 的目录时间轴是合成序号，不能当硬件耗时或硬件通过证据；真机证据看 `mode=live` 目录的 `serial.raw.log`。
+2. **计数口径**：`summary.json.counts` 与 `timeline.json` 的 `suspects_total`/`avc_denied_total` 是真实总数；`timeline.json.suspects`（前 60）与 `timeline.json.avc_denied`（前 40）以及 `report.md` 的摘录只是截断样本，完整原文以 `serial.log`/`serial.raw.log` 为准。
+3. **一跑一目录**：同 `run-id` 重复时自动后缀，不覆盖旧证据。
+4. **脱敏**：串口日志可能含磁盘序列号、UUID、MAC 地址等；本仓库为私有仓库可原样提交，对外发布前必须脱敏。
+5. **体积**：单次整份日志上限 50 MiB（`REPO_LOG_MAX_BYTES`）；超限时上传失败并保留本地目录，可手工处理后另存。
+6. **与 install-logs 区分**：`install-logs/` 只收安装器失败四件套（`meta.txt`/`install.log`/`dmesg.txt`/`probe.txt`）；本目录收全流程串口抓取 6 件套，互不替代。
+7. **边界**：`mode=replay` 的目录时间轴是合成序号，不能当硬件耗时或硬件通过证据；真机证据看 `mode=live` 目录的 `serial.raw.log`。

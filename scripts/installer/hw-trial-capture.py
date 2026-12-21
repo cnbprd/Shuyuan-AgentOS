@@ -162,7 +162,9 @@ class Analyzer:
         self.milestone_counts: Dict[str, int] = {}
         self.errors: List[dict] = []
         self.suspects: List[dict] = []
+        self.suspects_total = 0
         self.avc_denied: List[str] = []
+        self.avc_total = 0
         self.verify_lines: List[str] = []
         self.sa_status: Dict[str, dict] = {}
         self.summary_parts: Optional[Tuple[int, int]] = None
@@ -397,18 +399,21 @@ class Analyzer:
                 self.init_exec_failed_in_installer = True
             self.error("init_exec_failed", elapsed, wall, line)
         if re.search(r"avc:\s*denied", line, re.I):
+            self.avc_total += 1
             if len(self.avc_denied) < 100:
                 self.avc_denied.append(line[:400])
             if "selinux_avc" not in self.milestone_counts:
                 self.milestone_counts["selinux_avc"] = 0
                 self._event("warning", "selinux_avc", elapsed, wall, line[:400])
-            self.milestone_counts["selinux_avc"] += 1
-        if SUSPECT_RE.search(line) and len(self.suspects) < 400:
+            self.milestone_counts["selinux_avc"] = self.avc_total
+        if SUSPECT_RE.search(line):
             # 避免把已记录的关键行重复计入可疑列表也无妨，报告只取前若干条
             if not any(k in line for k in ("SY_INSTALL_OK", "SY_INSTALL_FAIL")):
-                self.suspects.append(
-                    {"elapsed_s": round(elapsed, 3), "line_no": self.line_no, "text": line[:400]}
-                )
+                self.suspects_total += 1
+                if len(self.suspects) < 400:
+                    self.suspects.append(
+                        {"elapsed_s": round(elapsed, 3), "line_no": self.line_no, "text": line[:400]}
+                    )
 
         for e in self.events[before:]:
             if e["kind"] in ("milestone", "error"):
@@ -483,8 +488,8 @@ class Analyzer:
             problems.append(f"挂载失败：{mf['device']} -> {mf['mount']} err={mf['err']}")
         if self.summary_parts is not None and not summary_ok:
             problems.append(f"shuyuan_status 自证未满 5/5：summary={summary_text}")
-        if self.avc_denied:
-            problems.append(f"SELinux AVC denied {len(self.avc_denied)} 条（首条：{self.avc_denied[0][:200]}）")
+        if self.avc_total:
+            problems.append(f"SELinux AVC denied {self.avc_total} 条（首条：{self.avc_denied[0][:200]}）")
         if verdict in ("FAIL_INSTALL", "INCOMPLETE_INSTALL"):
             if missing_install:
                 problems.append("安装阶段缺少里程碑：" + ", ".join(missing_install))
@@ -493,7 +498,7 @@ class Analyzer:
                 problems.append("目标系统阶段缺少里程碑或未通过：" + ", ".join(missing_target))
         if self.sa_status and len(self.sa_status) < 5:
             problems.append(f"shuyuan_status 仅捕获 {len(self.sa_status)} 个 SA 明细行（期望 5 个）")
-        if verdict == "PASS_P0" and self.avc_denied:
+        if verdict == "PASS_P0" and self.avc_total:
             # P0 可以带 AVC 通过，但把 AVC 记为待查项
             pass
         if stop_reason in ("max_duration", "idle_timeout", "operator_interrupted", "serial_error"):
@@ -550,8 +555,8 @@ class Analyzer:
                 "nonempty_lines": self.nonempty_lines,
                 "milestones": len(self.milestones),
                 "errors": len(self.errors),
-                "suspects": len(self.suspects),
-                "avc_denied": len(self.avc_denied),
+                "suspects": self.suspects_total,
+                "avc_denied": self.avc_total,
             },
             "errors": self.errors,
             "milestones": list(self.milestones.values()),
@@ -567,6 +572,8 @@ class Analyzer:
             "errors": self.errors,
             "suspects": self.suspects[:60],
             "avc_denied": self.avc_denied[:40],
+            "suspects_total": self.suspects_total,
+            "avc_denied_total": self.avc_total,
             "verify_lines": self.verify_lines[:200],
         }
 
@@ -667,17 +674,32 @@ def render_report(meta: dict, summary: dict, timeline: dict) -> str:
     lines.append("## 可疑 / 报错行摘录")
     lines.append("")
     suspects = timeline.get("suspects", [])
+    counts = summary.get("counts", {})
+    suspects_total = int(counts.get("suspects", timeline.get("suspects_total", len(suspects))))
     if suspects:
-        for s in suspects[:40]:
+        shown = suspects[:40]
+        for s in shown:
             txt = str(s.get("text", "")).replace("`", "'")
             lines.append(f"- {fmt_t(s.get('elapsed_s'))}（第 {s.get('line_no')} 行）`{txt}`")
-        if len(suspects) > 40:
-            lines.append(f"- …其余 {len(suspects) - 40} 条见 `timeline.json`")
+        if suspects_total > len(shown):
+            lines.append(
+                f"- …其余 {suspects_total - len(shown)} 条：`timeline.json` 保留前 {len(suspects)} 条，完整内容见 `serial.log`"
+            )
+    elif suspects_total:
+        lines.append(
+            f"- `timeline.json` 未保留可疑/报错行摘录（摘要记录 {suspects_total} 条，完整内容见 `serial.log`）"
+        )
     else:
         lines.append("- 未捕获可疑/报错行。")
-    if timeline.get("avc_denied"):
+    avc_lines = timeline.get("avc_denied", [])
+    avc_total = int(counts.get("avc_denied", timeline.get("avc_denied_total", len(avc_lines))))
+    if avc_total:
         lines.append("")
-        lines.append(f"- SELinux AVC denied 共 {len(timeline['avc_denied'])} 条（首条：`{timeline['avc_denied'][0][:200]}`）")
+        first = avc_lines[0][:200] if avc_lines else "未保留样本"
+        note = ""
+        if avc_total > len(avc_lines):
+            note = f"；`timeline.json` 保留前 {len(avc_lines)} 条，完整内容见 `serial.log`"
+        lines.append(f"- SELinux AVC denied 共 {avc_total} 条（首条：`{first}`{note}）")
     lines.append("")
 
     lines.append("## 证据文件")
@@ -745,8 +767,20 @@ class RunWriter:
     def __init__(self, run_dir: Path, t0: float) -> None:
         self.run_dir = run_dir
         run_dir.mkdir(parents=True, exist_ok=False)
-        self.raw_f = (run_dir / "serial.raw.log").open("ab")
-        self.txt_f = (run_dir / "serial.log").open("w", encoding="utf-8", newline="\n")
+        self.raw_f = None
+        self.txt_f = None
+        try:
+            self.raw_f = (run_dir / "serial.raw.log").open("ab")
+            self.txt_f = (run_dir / "serial.log").open("w", encoding="utf-8", newline="\n")
+        except Exception:
+            for f in (self.raw_f, self.txt_f):
+                if f is not None:
+                    try:
+                        f.close()
+                    except OSError:
+                        pass
+            shutil.rmtree(run_dir, ignore_errors=True)
+            raise
         self._buf = b""
         self.t0 = t0
 
@@ -1073,7 +1107,11 @@ def run_replay(args: argparse.Namespace) -> int:
     meta = collect_meta(args, run_dir.name, "replay")
     analyzer = Analyzer(replay=True)
     read_failed = False
-    run_dir.mkdir(parents=True, exist_ok=False)
+    try:
+        run_dir.mkdir(parents=True, exist_ok=False)
+    except OSError as exc:
+        print(f"[error] 无法创建 replay 运行目录 {run_dir}: {exc}", file=sys.stderr)
+        return 3
     try:
         with (run_dir / "serial.raw.log").open("wb") as raw_f, \
                 (run_dir / "serial.log").open("w", encoding="utf-8", newline="\n") as txt_f:
@@ -1156,7 +1194,15 @@ def run_live(args: argparse.Namespace) -> int:
         return 3
 
     start = mono()
-    writer = RunWriter(run_dir, start)
+    try:
+        writer = RunWriter(run_dir, start)
+    except OSError as exc:
+        try:
+            ser.close()
+        except Exception:
+            pass
+        print(f"[error] 无法创建 live 运行目录 {run_dir}: {exc}", file=sys.stderr)
+        return 3
     analyzer = Analyzer(replay=False)
     last_data = start
     stop_reason = "operator_interrupted"
