@@ -108,6 +108,13 @@ ssize_t write(int fd, const void* buf, size_t count)
 
 int fsync(int fd)
 {
+    if (HasMode("fsync_after_one") && IsTargetFd(fd)) {
+        static int targetFsyncs = 0;
+        if (targetFsyncs++ >= 1) {
+            errno = EIO;
+            return -1;
+        }
+    }
     if (HasMode("append_fsync") && IsTargetFd(fd)) {
         errno = EIO;
         return -1;

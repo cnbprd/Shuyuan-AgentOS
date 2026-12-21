@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <string>
 
+using OHOS::Shuyuan::LingzhongInput::EvaluateEvidenceField;
 using OHOS::Shuyuan::LingzhongInput::EvaluateResourceId;
 using OHOS::Shuyuan::LingzhongInput::EvaluateResultSummary;
 using OHOS::Shuyuan::LingzhongInput::EvaluateTaskId;
@@ -73,6 +74,15 @@ int main()
         Is(EvaluateResourceId(""), InputDecision::DENY_EMPTY), 11);
     Check("resource_id_normal_allowed",
         Is(EvaluateResourceId("cpu-core"), InputDecision::ALLOW), 12);
+
+    // 3b. 状态流转证据字段（errorCode / resourceReceipt）：空值放行，64 KiB 放行，+1 拒绝。
+    Check("evidence_field_empty_allowed",
+        Is(EvaluateEvidenceField(""), InputDecision::ALLOW), 17);
+    Check("evidence_field_max_allowed",
+        Is(EvaluateEvidenceField(std::string(64 * 1024, 'e')), InputDecision::ALLOW), 18);
+    Check("evidence_field_over_max_denied",
+        Is(EvaluateEvidenceField(std::string(64 * 1024 + 1, 'e')),
+            InputDecision::DENY_TOO_LONG), 19);
 
     // 4. 枚举名：日志与断言都按字符串比对，改名必须显式失败。
     Check("name_allow", std::string(ToString(InputDecision::ALLOW)) == "allow", 13);

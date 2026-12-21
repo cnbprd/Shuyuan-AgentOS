@@ -136,6 +136,63 @@ void TestTaskAppendFsync(const std::string& path)
     Expect(reopened.Size() == 0, "task_append_fsync_reopen");
 }
 
+void TestTaskAttachCompactCrash(const std::string& path)
+{
+    // 回归：Attach 的 CREATED 追加恰好触发 4 MiB 自动压缩，随后 ADMITTED 追加失败。
+    // 压缩快照必须已经包含新任务，否则重启后任务消失（Create 早已先入内存，Attach 曾漏掉）。
+    const long kThreshold = 4L * 1024 * 1024;
+    TaskLedger ledger(path);
+    TaskRecord out;
+    TaskEvidence seedEv;
+    seedEv.resultSummary = std::string(100000, 'm');
+    Expect(ledger.Create("T-MEASURE", "tester", out) == SHUYUAN_OK,
+        "task_attach_compact_measure_create");
+    const long afterMeasureCreate = FileSize(path);
+    Expect(ledger.Transition("T-MEASURE", 1, TaskState::ADMITTED, seedEv, "seed", out) ==
+        SHUYUAN_OK, "task_attach_compact_measure_transition");
+    const long afterMeasureTransition = FileSize(path);
+    const long transitionLine = afterMeasureTransition - afterMeasureCreate;
+    const long overheadMeasure = transitionLine -
+        2L * static_cast<long>(seedEv.resultSummary.size());
+    Expect(overheadMeasure > 0, "task_attach_compact_measure_overhead");
+
+    Expect(ledger.Create("T-FILL", "tester", out) == SHUYUAN_OK,
+        "task_attach_compact_fill_create");
+    const long afterFillCreate = FileSize(path);
+    // T-MEASURE(9 字节) → T-FILL(6 字节)，taskId 十六进制编码少 6 字节。
+    const long overheadFill = overheadMeasure - 2L * (9 - 6);
+    long targetPre = kThreshold - 60;
+    if (((targetPre - afterFillCreate - overheadFill) % 2) != 0) {
+        --targetPre;
+    }
+    const long fillSummaryBytes = (targetPre - afterFillCreate - overheadFill) / 2;
+    Expect(fillSummaryBytes > 0, "task_attach_compact_fill_space");
+    TaskEvidence fillEv;
+    fillEv.resultSummary = std::string(static_cast<size_t>(fillSummaryBytes), 'f');
+    Expect(ledger.Transition("T-FILL", 1, TaskState::ADMITTED, fillEv, "seed", out) ==
+        SHUYUAN_OK, "task_attach_compact_fill_transition");
+    const long preAttach = FileSize(path);
+    Expect(preAttach == targetPre && preAttach < kThreshold &&
+        preAttach >= kThreshold - 100, "task_attach_compact_pre_threshold",
+        "pre=" + std::to_string(preAttach));
+
+    // 只在 Attach 期间开启故障：第 1 次目标 WAL fsync（CREATED）放行并触发压缩，
+    // 第 2 次（ADMITTED）失败，模拟状态转换提交中断。
+    SetFault("fsync_after_one", path);
+    const int32_t ret = ledger.Attach("T-ATTACH-CRASH", "tester", out);
+    SetFault("disabled", path);
+    Expect(ret == SHUYUAN_ERR_IO, "task_attach_compact_rc", std::to_string(ret));
+    ledger.CloseWal();
+
+    TaskLedger reopened(path);
+    TaskRecord loaded;
+    const int32_t getRet = reopened.Get("T-ATTACH-CRASH", loaded);
+    Expect(getRet == SHUYUAN_OK, "task_attach_compact_created_preserved",
+        "ret=" + std::to_string(getRet));
+    Expect(loaded.state == TaskState::CREATED && loaded.version == 1,
+        "task_attach_compact_created_state");
+}
+
 void TestTaskCompactFsync(const std::string& path)
 {
     TaskLedger ledger(path);
@@ -531,6 +588,8 @@ int Run(const std::string& mode)
         TestTaskAppendPartial(path);
     } else if (mode == "task_append_fsync") {
         TestTaskAppendFsync(path);
+    } else if (mode == "task_attach_compact_crash") {
+        TestTaskAttachCompactCrash(path);
     } else if (mode == "task_compact_fsync") {
         TestTaskCompactFsync(path);
     } else if (mode == "task_compact_rename") {

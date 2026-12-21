@@ -299,6 +299,14 @@ for d in /sys/class/block/nvme*n*; do
         *p[0-9]*) continue ;;
     esac
     [ -b "/dev/$dev" ] || continue
+    # 安装载荷所在整盘绝不能成为目标盘：外置 NVMe/USB-NVMe 盒启动时
+    # PAYLOAD_DEV 可能是 /dev/nvme0n1p2，若只按 sd* 排除会把载荷盘自身选为目标并擦掉。
+    case "$PAYLOAD_DEV" in
+        "/dev/$dev"|"/dev/${dev}p"[0-9]*|"/dev/$dev"[0-9]*)
+            log "skip installation payload disk: /dev/$dev (payload $PAYLOAD_DEV)"
+            continue
+            ;;
+    esac
     sz=$(cat "$d/size" 2>/dev/null)
     [ -n "$sz" ] || sz=0
     mib=$((sz / 2048))

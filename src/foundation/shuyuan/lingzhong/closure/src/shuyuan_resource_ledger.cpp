@@ -480,6 +480,7 @@ int32_t ResourceLedger::LoadLocked()
     }
 
     std::map<std::string, std::map<std::string, ResourceLease>> loaded;
+    size_t globalLeaseCount = 0;
     size_t start = 0;
     while (true) {
         const size_t newline = content.find('\n', start);
@@ -521,14 +522,29 @@ int32_t ResourceLedger::LoadLocked()
             if (resourceId.empty() || units <= 0) {
                 return SHUYUAN_ERR_IO;
             }
+            const auto existingTask = loaded.find(taskId);
+            const bool hasLease = existingTask != loaded.end() &&
+                existingTask->second.find(resourceId) != existingTask->second.end();
+            if (!hasLease) {
+                // 回放同样受 CR-026 配额约束：旧版本或伪造 WAL 不能把超限租约表带回内存。
+                const size_t taskLeaseCount = existingTask == loaded.end() ? 0 :
+                    existingTask->second.size();
+                if (taskLeaseCount >= LingzhongResource::kMaxLeasesPerTask ||
+                    globalLeaseCount >= LingzhongResource::kMaxLeasesGlobal) {
+                    return SHUYUAN_ERR_IO;
+                }
+            }
             ResourceLease& lease = loaded[taskId][resourceId];
             if (lease.units == 0) {
                 lease.taskId = taskId;
                 lease.resourceId = resourceId;
                 lease.acquiredAtEpoch = epoch;
             }
-            if (units > std::numeric_limits<int64_t>::max() - lease.units) {
+            if (lease.units > LingzhongResource::kMaxUnitsPerLease - units) {
                 return SHUYUAN_ERR_IO;
+            }
+            if (lease.units == 0) {
+                ++globalLeaseCount;
             }
             lease.units += units;
         } else if (op == 'R') {
@@ -546,6 +562,7 @@ int32_t ResourceLedger::LoadLocked()
             leaseIt->second.units -= units;
             if (leaseIt->second.units == 0) {
                 taskIt->second.erase(leaseIt);
+                --globalLeaseCount;
             }
             if (taskIt->second.empty()) {
                 loaded.erase(taskIt);
@@ -554,7 +571,11 @@ int32_t ResourceLedger::LoadLocked()
             if (!resourceId.empty() || units < 0) {
                 return SHUYUAN_ERR_IO;
             }
-            loaded.erase(taskId);
+            const auto taskIt = loaded.find(taskId);
+            if (taskIt != loaded.end()) {
+                globalLeaseCount -= taskIt->second.size();
+                loaded.erase(taskIt);
+            }
         } else {
             return SHUYUAN_ERR_IO;
         }

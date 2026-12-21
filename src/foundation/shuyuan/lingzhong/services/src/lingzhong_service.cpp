@@ -50,6 +50,19 @@ int32_t CheckResultSummaryInput(const char *operation, const std::string &result
     return SHUYUAN_ERR_INVALID_PARAM;
 }
 
+int32_t CheckEvidenceFieldInput(const char *operation, const char *field,
+    const std::string &value)
+{
+    const LingzhongInput::InputDecision decision =
+        LingzhongInput::EvaluateEvidenceField(value);
+    if (decision == LingzhongInput::InputDecision::ALLOW) {
+        return SHUYUAN_OK;
+    }
+    HiLog::Warn(LABEL, "%{public}s denies %{public}s len=%{public}zu reason=%{public}s.",
+        operation, field, value.size(), LingzhongInput::ToString(decision));
+    return SHUYUAN_ERR_INVALID_PARAM;
+}
+
 int32_t CheckResourceIdInput(const char *operation, const std::string &resourceId)
 {
     const LingzhongInput::InputDecision decision = LingzhongInput::EvaluateResourceId(resourceId);
@@ -601,7 +614,23 @@ int32_t LingzhongService::TransitionTask(const std::string& taskId, int64_t expe
     const std::string& resourceReceipt, int64_t auditSeq, int64_t reconcileDeadlineEpoch,
     std::string& finalState)
 {
-    if (taskId.empty() || expectedVersion < 0 ||
+    int32_t inputCheck = CheckTaskIdInput("TransitionTask", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckResultSummaryInput("TransitionTask", resultSummary);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckEvidenceFieldInput("TransitionTask", "errorCode", errorCode);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckEvidenceFieldInput("TransitionTask", "resourceReceipt", resourceReceipt);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    if (expectedVersion < 0 || reconcileDeadlineEpoch < 0 ||
         targetState < static_cast<int32_t>(Closure::TaskState::CREATED) ||
         targetState > static_cast<int32_t>(Closure::TaskState::UNKNOWN)) {
         return SHUYUAN_ERR_INVALID_PARAM;
@@ -619,7 +648,24 @@ int32_t LingzhongService::TransitionTaskWithApproval(const std::string& taskId,
     const std::string& errorCode, const std::string& resourceReceipt, int64_t auditSeq,
     int64_t reconcileDeadlineEpoch, const std::string& approvalId, std::string& finalState)
 {
-    if (taskId.empty() || expectedVersion < 0 ||
+    int32_t inputCheck = CheckTaskIdInput("TransitionTaskWithApproval", taskId);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckResultSummaryInput("TransitionTaskWithApproval", resultSummary);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckEvidenceFieldInput("TransitionTaskWithApproval", "errorCode", errorCode);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    inputCheck = CheckEvidenceFieldInput("TransitionTaskWithApproval", "resourceReceipt",
+        resourceReceipt);
+    if (inputCheck != SHUYUAN_OK) {
+        return inputCheck;
+    }
+    if (expectedVersion < 0 || reconcileDeadlineEpoch < 0 ||
         targetState < static_cast<int32_t>(Closure::TaskState::CREATED) ||
         targetState > static_cast<int32_t>(Closure::TaskState::UNKNOWN)) {
         return SHUYUAN_ERR_INVALID_PARAM;

@@ -24,6 +24,8 @@ namespace LingzhongInput {
  * 上界取的是“业务上够用、攻击面可控”的值，不是随便拍的：
  *   - 任务 ID 128 B：灵台生成格式约 40 B，留三倍余量；
  *   - resultSummary 64 KiB：与和鸣 `HEMING_MAX_PLAN_STEPS_BYTES` 同量级；
+ *   - errorCode / resourceReceipt 64 KiB：与 resultSummary 同口径，TransitionTask
+ *     会把它们同样写进 TaskRecord.evidence 与 WAL，不能成为未设上界的旁路；
  *   - resourceId 64 B：资源名是 `cpu-core` 这类短标识，不需要更长。
  *
  * 纯函数，不碰锁、不碰 IPC；服务层只负责把判决翻译成 `-3`。
@@ -31,6 +33,7 @@ namespace LingzhongInput {
 
 inline constexpr std::size_t kMaxTaskIdBytes = 128;
 inline constexpr std::size_t kMaxResultSummaryBytes = 64 * 1024;
+inline constexpr std::size_t kMaxEvidenceFieldBytes = 64 * 1024;
 inline constexpr std::size_t kMaxResourceIdBytes = 64;
 
 enum class InputDecision {
@@ -55,6 +58,15 @@ inline InputDecision EvaluateTaskId(const std::string& taskId)
 inline InputDecision EvaluateResultSummary(const std::string& resultSummary)
 {
     if (resultSummary.size() > kMaxResultSummaryBytes) {
+        return InputDecision::DENY_TOO_LONG;
+    }
+    return InputDecision::ALLOW;
+}
+
+/** TransitionTask 证据字段（errorCode / resourceReceipt）：允许为空，但不得超过 64 KiB。 */
+inline InputDecision EvaluateEvidenceField(const std::string& value)
+{
+    if (value.size() > kMaxEvidenceFieldBytes) {
         return InputDecision::DENY_TOO_LONG;
     }
     return InputDecision::ALLOW;

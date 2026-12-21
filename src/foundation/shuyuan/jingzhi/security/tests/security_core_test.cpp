@@ -1079,6 +1079,32 @@ void TestRootAuditLane()
     Expect(!tamperedOk && tampered.AuditFaulty(), "audit_root_tamper_detected", reason);
     Expect(reason.find("root log") != std::string::npos, "audit_root_tamper_reason_lane", reason);
 
+    // 行内字段会经过控制字符压平，防止旧 Audit() 原文伪造额外的尾读行。
+    // 本测试只检查单行性与内容保留，不把尾读当哈希链校验接口。
+    LegacyPreAuthorizeBridge injection;
+    std::string injected = "uid:2000 pid:9 forged\nFAKE 9999 deadbeef allow root spoof\t";
+    injected += "tail";
+    injected.push_back('\x01');
+    Expect(injection.Audit(injected), "audit_tail_injection_written");
+    const std::vector<std::string> injectedLines = injection.AuditTail(10);
+    bool singleLine = injectedLines.size() == 1 &&
+        injectedLines[0].find('\n') == std::string::npos &&
+        injectedLines[0].find('\r') == std::string::npos &&
+        injectedLines[0].find('\t') == std::string::npos &&
+        injectedLines[0].find('\x01') == std::string::npos;
+    Expect(singleLine, "audit_tail_sanitizes_control_chars",
+        injectedLines.empty() ? "no lines" : injectedLines[0]);
+    Expect(!injectedLines.empty() && injectedLines[0].find("forged") != std::string::npos &&
+        injectedLines[0].find("tail?") != std::string::npos,
+        "audit_tail_keeps_readable_payload");
+    bool forgedSeparateLine = false;
+    for (const auto& line : injectedLines) {
+        if (line.rfind("FAKE ", 0) == 0) {
+            forgedSeparateLine = true;
+        }
+    }
+    Expect(!forgedSeparateLine, "audit_tail_no_forged_line");
+
     std::remove(path.c_str());
     std::remove((path + ".1").c_str());
     std::remove(systemPath.c_str());

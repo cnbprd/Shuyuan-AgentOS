@@ -870,11 +870,15 @@ int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, 
         record.version = 1;
         record.updatedAtEpoch = static_cast<int64_t>(std::time(nullptr));
         record.deadlineEpoch = deadlineEpoch;
+        // 与 Create 同序：先放入内存，保证这条 CREATED 追加触发 4 MiB 压缩时
+        // 快照包含新任务；否则压缩后若在 ADMITTED 追加前崩溃，新任务会从主 WAL 消失。
+        records_.emplace(taskId, record);
         const int32_t appendRet = AppendLocked(record);
         if (appendRet != SHUYUAN_OK) {
+            records_.erase(taskId);
             return appendRet;
         }
-        it = records_.emplace(taskId, record).first;
+        it = records_.find(taskId);
         created = true;
     }
 

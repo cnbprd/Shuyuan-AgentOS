@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <unistd.h>
 
 using namespace OHOS::Shuyuan;
 using namespace OHOS::Shuyuan::LingzhongResource;
@@ -138,12 +139,154 @@ void TestLedgerEnforcement()
             global.Size() == kMaxLeasesGlobal);
 }
 
+std::string HexEncode(const std::string& input)
+{
+    static const char* digits = "0123456789abcdef";
+    std::string out;
+    out.reserve(input.size() * 2);
+    for (unsigned char c : input) {
+        out.push_back(digits[c >> 4]);
+        out.push_back(digits[c & 0x0F]);
+    }
+    return out;
+}
+
+uint64_t Fnv1a(const std::string& data)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (unsigned char c : data) {
+        hash ^= static_cast<uint64_t>(c);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+std::string WalLine(char op, const std::string& taskId, const std::string& resourceId,
+    int64_t units, int64_t epoch)
+{
+    std::string payload = "SHUYR1\t";
+    payload += op;
+    payload += '\t';
+    payload += HexEncode(taskId);
+    payload += '\t';
+    payload += HexEncode(resourceId);
+    payload += '\t';
+    payload += std::to_string(units);
+    payload += '\t';
+    payload += std::to_string(epoch);
+    char checksum[17] = {0};
+    std::snprintf(checksum, sizeof(checksum), "%016llx",
+        static_cast<unsigned long long>(Fnv1a(payload)));
+    return payload + "\t" + checksum + "\n";
+}
+
+bool WriteWal(const std::string& path, const std::string& content)
+{
+    std::remove(path.c_str());
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) {
+        return false;
+    }
+    const size_t written = std::fwrite(content.data(), 1, content.size(), file);
+    const bool ok = written == content.size() && std::fclose(file) == 0;
+    if (!ok) {
+        std::remove(path.c_str());
+    }
+    return ok;
+}
+
+void TestWalReplayQuota()
+{
+    const std::string path = "/tmp/shuyuan-resource-replay-" +
+        std::to_string(static_cast<long long>(getpid())) + ".wal";
+
+    // 边界内 WAL 正常回放：单条正好 1,000,000 units。
+    Check("replay_fixture_write",
+        WriteWal(path, WalLine('A', "task-a", "cpu-core", kMaxUnitsPerLease, 100) +
+            WalLine('A', "task-a", "gpu-mem", 1, 100)));
+    Closure::ResourceLedger valid;
+    const int32_t validRet = valid.OpenWal(path);
+    Check("ledger_replay_valid_boundary", validRet == SHUYUAN_OK && valid.IsWalOpen() &&
+        valid.Size() == 2 && valid.OutstandingUnits("task-a") == kMaxUnitsPerLease + 1,
+        "ret=" + std::to_string(validRet));
+    valid.CloseWal();
+
+    // 单条超 1,000,000：旧版本/伪造 WAL 不得把超限租约带回内存。
+    Check("replay_single_over_fixture",
+        WriteWal(path, WalLine('A', "task-a", "cpu-core", kMaxUnitsPerLease + 1, 100)));
+    Closure::ResourceLedger singleOver;
+    const int32_t singleRet = singleOver.OpenWal(path);
+    Check("ledger_replay_rejects_single_over_units", singleRet == SHUYUAN_ERR_IO &&
+        !singleOver.IsWalOpen() && singleOver.Size() == 0, "ret=" + std::to_string(singleRet));
+
+    // 同一租约多条累加超限。
+    Check("replay_cumulative_over_fixture",
+        WriteWal(path, WalLine('A', "task-a", "cpu-core", 600000, 100) +
+            WalLine('A', "task-a", "cpu-core", 600000, 100)));
+    Closure::ResourceLedger cumulativeOver;
+    Check("ledger_replay_rejects_cumulative_over_units",
+        cumulativeOver.OpenWal(path) == SHUYUAN_ERR_IO && cumulativeOver.Size() == 0);
+
+    // 单任务 33 条新租约：回放必须在第 33 条拒绝。
+    std::string taskOver;
+    for (std::size_t i = 0; i <= kMaxLeasesPerTask; ++i) {
+        taskOver += WalLine('A', "task-b", "r-" + std::to_string(i), 1, 100);
+    }
+    Check("replay_task_over_fixture", WriteWal(path, taskOver));
+    Closure::ResourceLedger taskOverLedger;
+    Check("ledger_replay_rejects_task_over_quota",
+        taskOverLedger.OpenWal(path) == SHUYUAN_ERR_IO && taskOverLedger.Size() == 0);
+
+    // 先占满 32 条，再释放一条，新租约应能回放；证明 R 的计数同步回收。
+    std::string taskReuse;
+    for (std::size_t i = 0; i < kMaxLeasesPerTask; ++i) {
+        taskReuse += WalLine('A', "task-b", "r-" + std::to_string(i), 1, 100);
+    }
+    taskReuse += WalLine('R', "task-b", "r-0", 1, 100);
+    taskReuse += WalLine('A', "task-b", "r-new", 1, 100);
+    Check("replay_task_reuse_fixture", WriteWal(path, taskReuse));
+    Closure::ResourceLedger taskReuseLedger;
+    Closure::ResourceLease reusedLease;
+    Check("ledger_replay_task_quota_reopens_after_release",
+        taskReuseLedger.OpenWal(path) == SHUYUAN_OK && taskReuseLedger.Size() == kMaxLeasesPerTask &&
+            taskReuseLedger.Get("task-b", "r-new", reusedLease) &&
+            !taskReuseLedger.Get("task-b", "r-0", reusedLease));
+
+    // 全局 4097 条拒绝。
+    std::string globalOver;
+    for (std::size_t i = 0; i <= kMaxLeasesGlobal; ++i) {
+        globalOver += WalLine('A', "T-" + std::to_string(i), "gpu-mem", 1, 100);
+    }
+    Check("replay_global_over_fixture", WriteWal(path, globalOver));
+    Closure::ResourceLedger globalOverLedger;
+    Check("ledger_replay_rejects_global_over_quota",
+        globalOverLedger.OpenWal(path) == SHUYUAN_ERR_IO && globalOverLedger.Size() == 0);
+
+    // 全局 4096 条 + 一条 X 释放 + 一条新任务：证明 X 的全局计数同步回收。
+    std::string globalReuse;
+    for (std::size_t i = 0; i < kMaxLeasesGlobal; ++i) {
+        globalReuse += WalLine('A', "T-" + std::to_string(i), "gpu-mem", 1, 100);
+    }
+    globalReuse += WalLine('X', "T-0", "", 1, 100);
+    globalReuse += WalLine('A', "T-extra", "gpu-mem", 1, 100);
+    Check("replay_global_reuse_fixture", WriteWal(path, globalReuse));
+    Closure::ResourceLedger globalReuseLedger;
+    Closure::ResourceLease globalLease;
+    Check("ledger_replay_global_quota_reopens_after_release_all",
+        globalReuseLedger.OpenWal(path) == SHUYUAN_OK &&
+            globalReuseLedger.Size() == kMaxLeasesGlobal &&
+            globalReuseLedger.Get("T-extra", "gpu-mem", globalLease));
+
+    std::remove(path.c_str());
+}
+
 } // namespace
 
 int main()
 {
     TestPurePolicy();
     TestLedgerEnforcement();
+    TestWalReplayQuota();
     std::printf("[resource-policy] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);
     return g_failed == 0 ? 0 : 1;

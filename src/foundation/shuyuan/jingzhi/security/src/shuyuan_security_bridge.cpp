@@ -102,6 +102,25 @@ std::string MapLegacyVerb(const std::string& normalized)
     return verb;
 }
 
+// 审计尾读是一行一条的文本视图；旧 Audit() 原文可由任意 uid 写入并允许换行/控制字符。
+// 若原样拼进返回行，调用方就能伪造额外的尾读行（例如冒充 root 道），所以输出前把
+// 换行、制表与 C0/DEL 控制字符压平，同时保留 UTF-8 非 ASCII 字节。
+std::string SanitizeAuditTailField(const std::string& value)
+{
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value) {
+        if (c == '\n' || c == '\r' || c == '\t') {
+            out.push_back(' ');
+        } else if (c < 0x20 || c == 0x7F) {
+            out.push_back('?');
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
 } // namespace
 
 ToolCallRequest LegacyPreAuthorizeBridge::MakeRequest(const std::string& subject,
@@ -863,8 +882,9 @@ std::vector<std::string> LegacyPreAuthorizeBridge::AuditTail(size_t limit) const
         // 带上 seq 与 lane：前者证明链真的回放了，后者证明记录进了哪条道。
         const std::string hashPrefix = record.hash.size() > 16 ? record.hash.substr(0, 16) :
             record.hash;
-        lines.push_back(std::to_string(record.seq) + " " + hashPrefix + " " + record.decision +
-            " " + merged[i].lane + " " + record.resource);
+        lines.push_back(std::to_string(record.seq) + " " + SanitizeAuditTailField(hashPrefix) +
+            " " + SanitizeAuditTailField(record.decision) + " " + merged[i].lane + " " +
+            SanitizeAuditTailField(record.resource));
     }
     return lines;
 }
