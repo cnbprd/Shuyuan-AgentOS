@@ -386,8 +386,16 @@ class Handler(BaseHTTPRequestHandler):
         token = CFG["token"]
         if not token:
             return True
+        # HTTP 头由 http.server 按 latin-1 解码。hmac.compare_digest 对 str 只接受 ASCII，
+        # 非 ASCII token（UTF-8）或恶意非 ASCII 头会让它抛 TypeError，连接直接断开且不回 401。
+        # 先还原请求头原始字节，再与期望值的 UTF-8 字节做常量时间比较。
         got = self.headers.get("Authorization", "")
-        return hmac.compare_digest(got, "Bearer " + token)
+        try:
+            got_bytes = got.encode("latin-1")
+        except (AttributeError, UnicodeEncodeError):
+            return False
+        want_bytes = ("Bearer " + token).encode("utf-8", "surrogateescape")
+        return hmac.compare_digest(got_bytes, want_bytes)
 
     def do_GET(self):
         path = urlsplit(self.path).path

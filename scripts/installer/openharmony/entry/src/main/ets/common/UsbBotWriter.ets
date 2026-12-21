@@ -495,9 +495,27 @@ export class UsbBotWriter {
         const blocks = Math.min(sectorsPerChunk, totalSectors - lba);
         const bytes = blocks * 512;
         const ab = new ArrayBuffer(bytes);
-        const n = fs.readSync(fd, ab, { offset: lba * 512, length: bytes });
-        if (n !== bytes) {
-          throw new Error(`读取镜像失败（LBA ${lba}，期望 ${bytes} 字节，实际 ${n} 字节）`);
+        // fileIo.readSync 允许短读（例如分块/跨页读取只返回一部分）；旧实现只调用一次并要求
+        // n === bytes，会把合法镜像误判为“读取镜像失败”。这里循环读满当前块，保留短读次数。
+        // ReadOptions.offset/length 只控制文件侧，不提供缓冲区偏移，因此短读时先读临时缓冲再拷入目标位置。
+        let got = 0;
+        let shortReads = 0;
+        while (got < bytes) {
+          const remain = bytes - got;
+          const part = new ArrayBuffer(remain);
+          const nr = fs.readSync(fd, part, { offset: lba * 512 + got, length: remain });
+          if (nr <= 0) {
+            throw new Error(`读取镜像失败（LBA ${lba}，已读 ${got}/${bytes} 字节，readSync=${nr}）`);
+          }
+          const copyLen = Math.min(nr, remain);
+          if (copyLen < remain) {
+            shortReads++;
+          }
+          new Uint8Array(ab, got, copyLen).set(new Uint8Array(part, 0, copyLen));
+          got += copyLen;
+        }
+        if (shortReads > 0) {
+          opts.onLog(`镜像读取出现 ${shortReads} 次短读，已循环补齐（LBA ${lba}，${bytes} 字节）`);
         }
         const chunk = new Uint8Array(ab, 0, bytes);
         const srcBlob: cryptoFramework.DataBlob = { data: chunk };

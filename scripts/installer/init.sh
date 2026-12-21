@@ -483,15 +483,20 @@ else
         log "  [$i] /dev/$dev"
     done
     printf "Select target NVMe disk [1-%d]: " "$COUNT"
-    read sel
+    IFS= read -r sel || [ -n "${sel:-}" ] || fail "no target disk selection"
+    SEL_RAW=$sel
     case "$sel" in
-        ''|*[!0-9]*) fail "invalid target disk selection: $sel" ;;
+        ''|*[!0-9]*) fail "invalid target disk selection: $SEL_RAW" ;;
     esac
-    [ "$sel" -ge 1 ] && [ "$sel" -le "$COUNT" ] || fail "target disk selection out of range: $sel"
+    # 允许前导零（"01"）：先按十进制规范化，再做范围与索引比较，避免 [ "$i" = "$sel" ] 匹配失败。
+    while [ "${sel#0}" != "$sel" ]; do sel=${sel#0}; done
+    if [ -z "$sel" ] || [ "${#sel}" -gt 6 ] || [ "$sel" -lt 1 ] || [ "$sel" -gt "$COUNT" ]; then
+        fail "target disk selection out of range: $SEL_RAW"
+    fi
     i=0
     for dev in $CANDS; do
         i=$((i + 1))
-        [ "$i" = "$sel" ] && TARGET="$dev"
+        [ "$i" -eq "$sel" ] && TARGET="$dev"
     done
     [ -n "$TARGET" ] || fail "target disk selection failed"
 fi
