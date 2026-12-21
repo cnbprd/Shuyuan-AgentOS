@@ -23,10 +23,11 @@
                  Idempotency-Key: <同 sha256>（可选）
                  Authorization: Bearer <TOKEN>（服务端设了 token 时必需）
          响应：201 新接收；200 已存在且内容完全相同（幂等，不覆盖）；400 载荷非法；401 鉴权失败；
-               409 同 report-id 已存在但内容不同（拒绝覆盖/丢弃）；413 过大；500 落盘失败。
+               409 同 report-id 已存在但内容不同（拒绝覆盖/丢弃）；413 过大（body 或解压流超限）；500 落盘失败。
 """
 import argparse
 import errno
+import gzip
 import hashlib
 import hmac
 import io
@@ -45,6 +46,11 @@ from urllib.parse import urlsplit
 
 MAX_BODY = 32 * 1024 * 1024       # tar.gz 上限 32 MiB（源目录上限 20 MiB）
 MAX_UNPACKED = 64 * 1024 * 1024   # 解包后上限，防压缩炸弹
+# 解压后的 tar 流总上限（含 512 字节头/填充余量）与单次 read 上限。
+# tarfile 在处理 GNU longname / PAX 扩展头时会按头里声明的 size 一次性 read，
+# 旧实现 r|gz 会先读入整块再交给成员校验，一个 130 KB 的压缩包就能放大出数百 MB 内存。
+MAX_STREAM = MAX_UNPACKED + 8 * 1024 * 1024
+MAX_TAR_READ = 1024 * 1024
 MAX_MEMBERS = 200
 MAX_MEMBER_PART_BYTES = 255       # 单个路径组件上限（Linux NAME_MAX）
 MAX_MEMBER_PATH_BYTES = 4000      # 归一化成员路径上限，给 staging 前缀留出 PATH_MAX 余量
@@ -59,6 +65,66 @@ class ApiError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class _TarStreamLimit(Exception):
+    """解压流或单次头读取超过硬上限。"""
+
+
+class _BoundedTarStream:
+    """包住 gzip.GzipFile 的只前进流：限制总解压字节与单次 read，防 tarfile 扩展头放大内存。"""
+
+    def __init__(self, raw, limit):
+        self._raw = raw
+        self._limit = limit
+        self._pos = 0
+        self.mode = "rb"
+
+    def tell(self):
+        return self._pos
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            size = 64 * 1024
+        if size > MAX_TAR_READ:
+            raise _TarStreamLimit(
+                "tar metadata/header too large (%d bytes read request, limit %d)"
+                % (size, MAX_TAR_READ)
+            )
+        remaining = self._limit - self._pos
+        if size > remaining:
+            raise _TarStreamLimit(
+                "decompressed tar stream exceeds %d bytes" % self._limit
+            )
+        try:
+            data = self._raw.read(size)
+        except (OSError, EOFError, zlib.error) as exc:
+            raise tarfile.ReadError("corrupt gzip stream: %s" % exc) from exc
+        self._pos += len(data)
+        if self._pos > self._limit:
+            raise _TarStreamLimit(
+                "decompressed tar stream exceeds %d bytes" % self._limit
+            )
+        return data
+
+    def seek(self, pos, whence=0):
+        if whence != 0:
+            raise OSError("only absolute forward seek is supported")
+        if pos < self._pos:
+            raise OSError("backward seek is not supported")
+        while self._pos < pos:
+            if not self.read(min(64 * 1024, pos - self._pos)):
+                break
+        return self._pos
+
+    def close(self):
+        pass
 
 
 def parse_meta(text):
@@ -148,15 +214,21 @@ def store_bundle(body, report_id, sha_header):
     storage = CFG["storage"]
     os.makedirs(storage, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".incoming-", dir=storage)
+    gzf = None
+    stream = None
     try:
         total = 0
         count = 0
         seen_paths = set()
         try:
-            # 流式顺序读取（r|gz），绝不能用 getmembers()：后者会先把整份归档的
-            # 成员表完整物化，几十万个小成员在成员数上限生效前就能吃光内存；
-            # 且 seek 式跳过成员数据会对 gzip 做大量解压，形成压缩炸弹。
-            tf = tarfile.open(fileobj=io.BytesIO(body), mode="r|gz")
+            # gzip 解压流加硬上限后再交给 tarfile（显式 r: 无压缩 tar）。
+            # 旧实现直接用 r|gz：tarfile 的内部 _Stream 会按扩展头声明大小
+            # 把整块 PAX/GNU longname 数据读进内存，成员计数与 MAX_UNPACKED 根本来不及生效。
+            gzf = gzip.GzipFile(fileobj=io.BytesIO(body), mode="rb")
+            stream = _BoundedTarStream(gzf, MAX_STREAM)
+            tf = tarfile.TarFile(fileobj=stream, mode="r")
+        except _TarStreamLimit as exc:
+            raise ApiError(413, "decompressed tar stream too large: %s" % exc)
         except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
             raise ApiError(400, "not a valid tar.gz: %s" % exc)
         try:
@@ -213,6 +285,8 @@ def store_bundle(body, report_id, sha_header):
                             raise ApiError(400, "truncated member: %r" % m.name)
                         out.flush()
                         os.fsync(out.fileno())
+        except _TarStreamLimit as exc:
+            raise ApiError(413, "decompressed tar stream too large: %s" % exc)
         except (tarfile.TarError, EOFError, zlib.error) as exc:
             # 截断/损坏的压缩流是在遍历成员时才暴露的；它是客户端载荷问题（400），
             # 不是落盘失败（500），否则上传端会按 5xx 重试三次并误报服务异常。
@@ -286,6 +360,10 @@ def store_bundle(body, report_id, sha_header):
             "sha256": actual_sha,
         }
     finally:
+        if stream is not None:
+            stream.close()
+        if gzf is not None:
+            gzf.close()
         shutil.rmtree(staging, ignore_errors=True)
 
 

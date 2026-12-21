@@ -17,8 +17,33 @@ DEVICE=""
 NOTE=""
 
 json_escape() {
-    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' -e 's/\r/\\r/g' \
-        | awk 'BEGIN { ORS = "" } NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
+    # 逐字节按 JSON 规则转义：反斜杠/引号/换行/回车/制表/退格/换页显式转义，
+    # 其余 U+0000..U+001F 控制字符转 \u00XX（NUL 无法存在 bash 变量中）。
+    # 旧实现只处理 \、"、\t、\r、\n，--note 带 \x01/\x1b/\b/\f 时会写出非法 JSON。
+    local s=$1 out="" c code esc i
+    local LC_ALL=C
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        case "$c" in
+            '\') out+='\\' ;;
+            '"') out+='\"' ;;
+            $'\n') out+='\n' ;;
+            $'\r') out+='\r' ;;
+            $'\t') out+='\t' ;;
+            $'\b') out+='\b' ;;
+            $'\f') out+='\f' ;;
+            *)
+                printf -v code '%d' "'$c"
+                if [ "$code" -lt 32 ]; then
+                    printf -v esc '\\u%04x' "$code"
+                    out+=$esc
+                else
+                    out+=$c
+                fi
+                ;;
+        esac
+    done
+    printf '%s' "$out"
 }
 
 # 冲突时生成合法且不超过 128 字符的报告目录名（对齐 REPORT_ID_RE）。
@@ -182,7 +207,9 @@ for d in "$SRC"/*; do
     fi
     DEST="$DEST_ROOT/$BASE"
     n=1
-    while [ -e "$DEST" ]; do
+    # 悬空符号链接对 [ -e ] 为假；只用 -e 会把已有悬空链接当作空位，
+    # 随后 mv -T 拒绝覆盖非目录并中断整次收集。必须同时用 -L 检查目录项是否存在。
+    while [ -e "$DEST" ] || [ -L "$DEST" ]; do
         n=$((n + 1))
         DEST="$DEST_ROOT/$(report_dest_name "$BASE" "$n")"
     done
@@ -193,6 +220,15 @@ for d in "$SRC"/*; do
         rm -rf "$STAGING"
         STAGING=""
         echo "ERROR: failed to copy report $BASE (staging removed)" >&2
+        exit 2
+    fi
+    # cp -a 会把源目录权限一并套到 staging 上；只读来源（如 0555 挂载/目录）会让
+    # 后续写 collected.json 以 Permission denied 失败（非 root 收集时实测复现）。
+    # staging 归当前收集用户所有，复制后强制恢复属主可写可进入。
+    if ! chmod u+rwx -- "$STAGING"; then
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: cannot make staging writable for $BASE (staging removed)" >&2
         exit 2
     fi
     if ! required_files_ok "$STAGING"; then
@@ -209,7 +245,9 @@ for d in "$SRC"/*; do
         echo "ERROR: failed to replace collected.json for $BASE (staging removed)" >&2
         exit 2
     }
-    if ! {
+    # 注意不能用 `if ! { ...; } > 文件; then`：bash 在复合命令重定向失败时
+    # 会让 `!` 后的条件走向假分支并继续执行，旧版因此曾静默成功但没写 collected.json。
+    if {
         printf '{\n'
         printf '  "report_id": "%s",\n' "$(json_escape "$(basename "$DEST")")"
         printf '  "collected_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -219,6 +257,8 @@ for d in "$SRC"/*; do
         printf '  "note": "%s"\n' "$(json_escape "$NOTE")"
         printf '}\n'
     } > "$STAGING/collected.json"; then
+        :
+    else
         rm -rf "$STAGING"
         STAGING=""
         echo "ERROR: failed to write collected.json for $BASE (staging removed)" >&2

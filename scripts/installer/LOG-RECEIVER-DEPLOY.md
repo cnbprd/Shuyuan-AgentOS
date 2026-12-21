@@ -96,7 +96,7 @@ SY_LOG_TOKEN=<TOKEN> bash scripts/installer/upload-install-log.sh <report-dir>
 - 落盘结构同 `install-logs/`：`<存储根>/<report-id>/{meta.txt,install.log,dmesg.txt,probe.txt,...}`；同 report-id 仅当解包后的目录树与已落盘内容逐字节相同才幂等返回 200（不覆盖），内容不同返回 409 `already exists with different content` 并保留第一份报告，上传端可用新的 report-id 重传第二份日志。
 - 服务只增不删：不做自动清理；容量监控/归档/清理策略由运维按“只增不改、长期保留”原则人工执行（可参考 `install-logs/README.md` 的规则）。
 - 报告含 `dmesg.txt`，可能带磁盘序列号/UUID/MAC：存储盘与备份按内部敏感数据管理，不对外公开。
-- 建议限制：单请求 body ≤ 32 MiB（接收器内置）、解包 ≤ 64 MiB、成员 ≤ 200；写入磁盘前做 sha256 校验（请求头 `X-Sy-Sha256` 不匹配返回 400）。
+- 建议限制：单请求 body ≤ 32 MiB（接收器内置）、解包 ≤ 64 MiB、成员 ≤ 200；接收器对 gzip 解压流另有硬上限（单次 `read` ≤ 1 MiB、累计解压 ≤ 72 MiB = 64 MiB 解包上限 + 8 MiB 头部/对齐余量），避免 GNU longname/PAX 扩展头在成员校验前按声明大小放大内存，超限返回 413；写入磁盘前做 sha256 校验（请求头 `X-Sy-Sha256` 不匹配返回 400）。
 
 ## 6. 排障
 
@@ -104,7 +104,7 @@ SY_LOG_TOKEN=<TOKEN> bash scripts/installer/upload-install-log.sh <report-dir>
 |---|---|
 | `curl: (60) SSL certificate problem` | 证书链不完整或私有 CA：补全链，或客户端配 `SY_LOG_CACERT` / `CACERT=` |
 | 401 `unauthorized` | 服务端 `SY_LOG_TOKEN` 与客户端不一致，或代理剥掉了 `Authorization` 头 |
-| 400 `sha256 mismatch` / `unsafe member path` / `member path (component) too long` / `too many members` / `missing or empty required file` | 报告包被改动、条目/路径超限或非安装器产出，重新从 U 盘收集，勿编辑原始日志；上传脚本已提前拦截 >199 条目与 >20 MiB |
-| 413 `body exceeds` | 报告异常过大（目录 > 20 MiB 上传脚本已先拒绝）；检查日志是否暴涨 |
+| 400 `sha256 mismatch` / `unsafe member path` / `member path (component) too long` / `too many members` / `missing or empty required file` / `corrupt tar.gz` | 报告包被改动、截断/损坏、条目/路径超限或非安装器产出，重新从 U 盘收集，勿编辑原始日志；上传脚本已提前拦截 >199 条目与 >20 MiB |
+| 413 `body exceeds` / `decompressed tar stream too large` | 报告异常过大（目录 > 20 MiB 上传脚本已先拒绝），或 tar 头/扩展头声明解压体积超限（单次读取 >1 MiB 或累计解压 >72 MiB）；检查日志是否暴涨或包是否为安装器产出 |
 | 502/504 | 反代连不上 `127.0.0.1:8080`：`systemctl status sy-log-receiver`、`journalctl -u sy-log-receiver` |
 | 脚本 exit 4 且重试 3 次 | 网络不通/服务未起/TLS 失败；看 `curl` 报错与接收器日志 |
