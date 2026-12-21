@@ -7,7 +7,8 @@
 # 检查项：
 #   1. ELF 是 LoongArch 64-bit；
 #   2. vermagic 含 6.6.76 与 LOONGARCH；
-#   3. depends 的每个模块在目标 .config 中有 =y 或 =m；
+#   3. depends 的每个模块在目标 .config 中末次状态为 =y 或 =m；
+#      未知依赖无法映射到 CONFIG_* 时直接 FAIL，不降级为 WARN 放行；
 #   4. A 路线测试内核必须关掉 CONFIG_DRM_LOONGSON（避免 lsdc 先绑定 7A2000）；
 #   5. CONFIG_FB_EFI=y 作为 gsgpu 失败时的文本控制台回退。
 #
@@ -46,14 +47,29 @@ pass() { echo "PASS: $*"; }
 bad()  { echo "FAIL: $*"; fail=$((fail + 1)); }
 warning() { echo "WARN: $*"; warn=$((warn + 1)); }
 
+config_last_line() {
+    # 同时识别启用行和 "# CONFIG_X is not set"；取文件里最后一次出现，
+    # 对齐 Kconfig 语义（重复行时最后一项生效），避免旧启用行掩盖后来关闭。
+    grep -E "^$1=|^# $1 is not set$" "$KCONFIG" 2>/dev/null | tail -1
+}
+
 config_value() {
-    # 只取最后一个赋值，避免 .config 里重复行
-    grep -E "^$1=" "$KCONFIG" 2>/dev/null | tail -1 | cut -d= -f2-
+    local line
+    line="$(config_last_line "$1")"
+    case "$line" in
+        "$1="*) printf '%s\n' "${line#*=}" ;;
+        *) printf '\n' ;;
+    esac
 }
 
 config_enabled() {
-    # y 或 m 都算“目标内核里有这个能力”
-    grep -qE "^$1=(y|m)$" "$KCONFIG" 2>/dev/null
+    # 只看末次状态；y 或 m 都算“目标内核里有这个能力”
+    local line
+    line="$(config_last_line "$1")"
+    case "$line" in
+        "$1=y"|"$1=m") return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 echo "== gsgpu module gate =="
@@ -94,7 +110,7 @@ if [ -n "$DEPENDS" ]; then
             ttm)            sym=CONFIG_DRM_TTM ;;
             regmap-i2c)     sym=CONFIG_REGMAP_I2C ;;
             *)
-                warning "未知依赖 $dep，需人工补映射"
+                bad "未知依赖 $dep，无法映射到 CONFIG_*；拒绝放行（请补映射后再验证）"
                 continue
                 ;;
         esac
@@ -107,7 +123,7 @@ if [ -n "$DEPENDS" ]; then
 fi
 
 # 4. A 路线测试内核必须关掉 lsdc
-if grep -qE '^CONFIG_DRM_LOONGSON=(y|m)$' "$KCONFIG" 2>/dev/null; then
+if config_enabled CONFIG_DRM_LOONGSON; then
     bad "CONFIG_DRM_LOONGSON=$(config_value CONFIG_DRM_LOONGSON) 仍开启；A 路线测试内核应关闭它，避免 lsdc 先绑定 7A2000"
 else
     pass "CONFIG_DRM_LOONGSON 未开启"
@@ -123,7 +139,7 @@ fi
 # 6. 如果 .config 里没有 SCHED/BUDDY，但 AMDGPU=m，说明还没 olddefconfig；
 #    这不是最终可判定的 .config，给出提示而不是假装通过。
 if ! config_enabled CONFIG_DRM_SCHED || ! config_enabled CONFIG_DRM_BUDDY; then
-    if grep -qE '^CONFIG_DRM_AMDGPU=m$' "$KCONFIG" 2>/dev/null; then
+    if [ "$(config_value CONFIG_DRM_AMDGPU)" = "m" ]; then
         warning "AMDGPU=m 已开但 SCHED/BUDDY 未出现，可能还没 make olddefconfig"
     fi
 fi

@@ -32,6 +32,7 @@
 | 22 | `loongarch/patch-3a6000-flash-tool.py [OHOS_ROOT] [--dry-run]` | 幂等修补 3A6000 `flash_tool/flash.sh`：写 GPT type 码、`-p` 跳过分区时仍推进 `part_num`、依赖检查补 `partprobe`/`blockdev`；改前备份；仅当五处补丁最终形态全部核验通过才 SKIP，含标记但补丁不完整时 rc1 拒绝盲改 | 已同步 `vendor/loongson`；只改脚本，不碰磁盘 |
 | 23 | `loongarch/check-3a6000-flash-tool.sh [OHOS_ROOT]` | 只读检查刷机脚本：非注释 `REQUIRED_TOOLS` 含 `partprobe`/`blockdev`、有效 GPT type 命令、`write_images_to_device()` 非注释 `part_num` 自增顺序且无残留 `((part_num++))`、`partition_config.json` 为对象且 `partitions` 非空数组、每项 `type` 为 4 位十六进制（优先 jq，无 jq 回退 python3）；PASS 后才允许上真机 | 已同步 `vendor/loongson` |
 | 24 | `loongarch/check-3a6000-p0-image.sh [IMAGES_DIR]` | 只读检查 3A6000 镜像载荷：`init`/`sa_main`/`shuyuan_status`、五层 service cfg + `/system/profile/*_service.json` + 五只 service 库、`shuyuan_boot.cfg` 五层与自证启动行、`shuyuan_token_init.cfg` 建目录、`shuyuan_verify.cfg` 精确 `shuyuan_client` 域、vendor fstab，并校验 `shuyuan_status` 为 ELF64 且全部 `NEEDED` 库可解析（含符号链接目标与 `chipset-pub-sdk`）；不检查内核/UEFI/磁盘 | 已构建 `ls3a5000` 镜像；需 `debugfs`/`readelf` |
+| 25 | `loongarch/check-gsgpu-module.sh <gsgpu.ko> <kernel.config>` | 只读检查 gsgpu 模块：ELF 64-bit LoongArch、vermagic 6.6.76/LOONGARCH、`depends` 各依赖在 `.config` 末次状态为 `=y`/`=m`、未知依赖直接 FAIL 拒绝放行、`CONFIG_DRM_LOONGSON` 末次状态未开启、`CONFIG_FB_EFI=y` 文本控制台回退（非 y 仍 WARN）；重复 `.config` 行按末次状态判定 | 已编译 `gsgpu.ko` 与目标 `kernel.config`（如 `release/gsgpu-prep-20261211`） |
 
 > 安全启动与分发架构预留（P2，当前不启用签名）：见 `docs/SECURE_BOOT_AND_DISTRIBUTION.md`。
 
