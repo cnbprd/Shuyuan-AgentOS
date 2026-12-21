@@ -88,3 +88,4 @@ bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 - QEMU 回归：`CANCEL_CHECK=1` / `SMALL_DISK_CHECK=1` 会校验报告包能从 U 盘副本中取出。
 - 上传分发：`scripts/installer/upload-install-log.sh`（repo/http 双后端）；配置 `scripts/installer/log-destination.conf`；参考接收器 `scripts/installer/log-receiver.py`。
 - `.gitignore` 全局 `*.log` 会吞掉 `install.log`，已用 `!install-logs/*/install.log` 反排除；上传脚本提交前会断言四个必需文件确实进入暂存区。
+- 上传脚本用 `git commit --only -- <REL>` 只提交本次报告目录：仓库里其他已暂存改动不会被夹带进日志提交，也不会被这次日志上传推走；push 仍会推送当前分支已有的本地提交。

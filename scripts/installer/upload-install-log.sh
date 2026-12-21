@@ -152,8 +152,9 @@ case "$BACKEND" in
         if git diff --cached --quiet -- "$REL"; then
             echo "NOTE: $REL already committed; nothing to do"
         else
-            git commit -m "install-logs: add $NAME (result=${RESULT:-unknown})" \
-                       -m "reason: ${REASON:-n/a}"
+            # --only 限定只提交本条日志路径，不能把用户已暂存的其他改动一起卷进日志提交。
+            git commit --only -m "install-logs: add $NAME (result=${RESULT:-unknown})" \
+                       -m "reason: ${REASON:-n/a}" -- "$REL"
         fi
 
         if [ "${SY_LOG_NO_PUSH:-0}" = "1" ]; then

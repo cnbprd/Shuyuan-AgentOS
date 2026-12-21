@@ -46,6 +46,7 @@ SA_RE = re.compile(r"sa=(\d+)\s+name=(\w+)\s+present=(\d)\s+ready=(\d)\s+ret=(-?
 SUMMARY_RE = re.compile(r"summary=(\d+)/(\d+)\s+ready")
 SY_FAIL_RE = re.compile(r"SY_INSTALL_FAIL\s+reason=(.*)")
 SY_TARGET_RE = re.compile(r"selected target:\s*(\S+)")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 SUSPECT_RE = re.compile(
     r"(?i)(\bfail(?:ed|ure)?\b|\berror\b|\bpanic\b|avc:\s*denied|\bdenied\b|"
     r"\btimed?\s*out\b|not found device|no such device|\bsegfault\b|\bkilled\b|"
@@ -778,7 +779,18 @@ class RunWriter:
         self.txt_f.close()
 
 
+def validate_run_id(run_id: str) -> str:
+    if not RUN_ID_RE.fullmatch(run_id):
+        raise ValueError(
+            "非法 run-id：必须只含字母/数字/点/下划线/连字符、以字母或数字开头且长度 1-81："
+            f"{run_id!r}"
+        )
+    return run_id
+
+
 def unique_run_dir(out_root: Path, run_id: str) -> Path:
+    run_id = validate_run_id(run_id)
+    out_root = Path(out_root).resolve()
     base = out_root / run_id
     if not base.exists():
         return base
@@ -1271,6 +1283,13 @@ def self_test() -> int:
     return 0 if ok else 1
 
 
+def _run_id_arg(value: str) -> str:
+    try:
+        return validate_run_id(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="hw-trial-capture.py",
@@ -1280,7 +1299,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--port", help="串口，例如 COM5 或 /dev/ttyUSB0")
     ap.add_argument("--baud", type=int, default=115200, help="波特率（默认 115200，8N1）")
     ap.add_argument("--out", help="输出根目录（默认 <repo>/release/hardware-trial）")
-    ap.add_argument("--run-id", help="运行 ID（默认 hw-trial-YYYYMMDD-HHMMSS）")
+    ap.add_argument("--run-id", type=_run_id_arg, help="运行 ID（默认 hw-trial-YYYYMMDD-HHMMSS；仅允许单级目录名）")
     ap.add_argument("--label", help="本次试跑备注标签")
     ap.add_argument("--image", help="本次使用的安装镜像路径（记录大小与 SHA-256）")
     ap.add_argument("--max-duration", type=int, default=1800, help="最长抓取秒数（默认 1800）")

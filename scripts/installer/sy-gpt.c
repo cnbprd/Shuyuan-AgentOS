@@ -375,7 +375,6 @@ static int main(int argc, char **argv)
     cur = 2048;
 
     for (i = 0; i < nparts; i++) {
-        u64 sec = parts[i].size_mib * 2048UL;
         if (cur > last_usable) {
             wstr("sy-gpt: no space before partition ");
             wstr(parts[i].name);
@@ -387,14 +386,15 @@ static int main(int argc, char **argv)
         if (parts[i].size_mib == 0) {
             parts[i].last = last_usable;
         } else {
-            if (sec == 0 || cur + sec - 1 > last_usable) {
+            /* 先按剩余扇区做上界判断，避免 size_mib*2048 溢出后绕过“too large”。 */
+            if (parts[i].size_mib > (last_usable - cur + 1) / 2048UL) {
                 wstr("sy-gpt: partition too large: ");
                 wstr(parts[i].name);
                 wstr("\n");
                 sys_close(fd);
                 return 1;
             }
-            parts[i].last = cur + sec - 1;
+            parts[i].last = cur + parts[i].size_mib * 2048UL - 1;
         }
         cur = parts[i].last + 1;
     }
@@ -528,6 +528,14 @@ static int main(int argc, char **argv)
             rc = 1;
         }
     }
+    if (!rc && sys6(SYS_PREAD64, fd, (long)vbuf, sizeof(vbuf), (long)(backup_entries_lba * 512UL), 0, 0) != (long)sizeof(vbuf)) {
+        wstr("sy-gpt: backup entries readback failed\n");
+        rc = 1;
+    }
+    if (!rc && crc32(vbuf, sizeof(vbuf)) != entries_crc) {
+        wstr("sy-gpt: backup entries crc mismatch\n");
+        rc = 1;
+    }
     if (!rc) {
         if (sys_fsync(fd) != 0) {
             wstr("sy-gpt: verify fsync failed\n");
@@ -538,8 +546,15 @@ static int main(int argc, char **argv)
         long rr;
         rr = sys6(SYS_IOCTL, fd, BLKRRPART, 0, 0, 0, 0);
         wstr("sy-gpt: verify=ok rereadpt=");
-        if (rr == 0) wstr("ok"); else { wstr("err:"); wu64((u64)(-rr)); }
-        wstr("\n");
+        if (rr == 0) {
+            wstr("ok\n");
+        } else {
+            wstr("err:");
+            wu64((u64)(-rr));
+            wstr("\n");
+            wstr("sy-gpt: partition table reread failed; refusing to continue with stale partition nodes\n");
+            rc = 1;
+        }
     }
     sys_close(fd);
     return rc;

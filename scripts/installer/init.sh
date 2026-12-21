@@ -291,14 +291,52 @@ done
 log "payload mounted: $PAYLOAD_DEV -> $PAYLOAD"
 
 # 写盘前先校验载荷清单，避免半截 U 盘或坏块被写进目标盘。
+# 清单必须非空、格式严格，且后面 write_part() 只允许写已在此处校验过的 images/*。
+payload_image_verified() {
+    case "$VERIFIED_IMAGES" in
+        *"|images/$1|"*) return 0 ;;
+    esac
+    return 1
+}
+
+verify_payload_manifest() {
+    MANIFEST="$PAYLOAD/SHA256SUMS"
+    [ -f "$MANIFEST" ] || fail "payload manifest missing: SHA256SUMS"
+    VERIFIED_IMAGES=""
+    MANIFEST_ENTRIES=0
+    while read -r sum file extra; do
+        [ -n "$sum" ] || continue
+        if [ -z "${file:-}" ]; then
+            fail "payload SHA256SUMS line missing path"
+        fi
+        if [ -n "${extra:-}" ]; then
+            fail "payload SHA256SUMS malformed line: $file"
+        fi
+        case "$sum" in
+            *[!0-9a-f]*) fail "payload SHA256SUMS invalid checksum: $file" ;;
+        esac
+        [ "${#sum}" -eq 64 ] || fail "payload SHA256SUMS invalid checksum length: $file"
+        case "$file" in
+            images/*) ;;
+            *) fail "payload SHA256SUMS path not under images/: $file" ;;
+        esac
+        case "/$file/" in
+            *"/../"*|*"/./"*|*"//"*) fail "payload SHA256SUMS unsafe path: $file" ;;
+        esac
+        case "$VERIFIED_IMAGES" in
+            *"|$file|"*) fail "payload SHA256SUMS duplicate entry: $file" ;;
+        esac
+        [ -f "$PAYLOAD/$file" ] || fail "payload file missing: $file"
+        got=$(sha256sum "$PAYLOAD/$file" | cut -d' ' -f1)
+        [ "$got" = "$sum" ] || fail "payload sha256 mismatch: $file"
+        VERIFIED_IMAGES="${VERIFIED_IMAGES}|$file|"
+        MANIFEST_ENTRIES=$((MANIFEST_ENTRIES + 1))
+        log "payload file ok: $file"
+    done < "$MANIFEST"
+    [ "$MANIFEST_ENTRIES" -gt 0 ] || fail "payload SHA256SUMS has no image entries"
+}
 cd "$PAYLOAD" || fail "cd payload"
-while read sum file; do
-    [ -n "$sum" ] || continue
-    [ -f "$PAYLOAD/$file" ] || fail "payload file missing: $file"
-    got=$(sha256sum "$PAYLOAD/$file" | cut -d' ' -f1)
-    [ "$got" = "$sum" ] || fail "payload sha256 mismatch: $file"
-    log "payload file ok: $file"
-done < "$PAYLOAD/SHA256SUMS"
+verify_payload_manifest
 
 # 目标盘探测：只接受 NVMe 整盘（nvmeXnY，排除 nvmeXnYpZ 分区），
 # 不接受 sd*（那是安装 U 盘自身），也不写死 /dev/nvme0n1。
@@ -417,6 +455,7 @@ write_part() {
         log "p$W_PN: images/$W_IMG absent -> skip (partition stays empty)"
         return 0
     fi
+    payload_image_verified "$W_IMG" || fail "payload image not listed in verified SHA256SUMS: images/$W_IMG"
     [ -b "$W_DEV" ] || fail "missing partition device $W_DEV"
     set -- $(wc -c < "$PAYLOAD/images/$W_IMG")
     W_SIZE=$1
