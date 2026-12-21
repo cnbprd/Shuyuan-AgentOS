@@ -8,6 +8,8 @@
 
 2026-12-21 D666 收集器再加固：新增 `Test-ReparsePointInPath`，`-FromPath` 转绝对路径后从盘符根逐级检查每个路径组件（父目录 junction/符号链接、叶子、带尾斜杠均拒绝）；新增 `Get-ReportBytes` 按普通文件字节总和统计 staging 体积，补写 `collected.json` 后再复核 ≤20 MiB（20971520 字节），防止源恰为 20 MiB 时落盘即超限。旧/新对比 `16/16 PASS`，Linux 收集器/上传器 `24/24 PASS`（见 `SECURITY_MODEL.md` INV-35）。
 
+2026-12-21 D674 源码加固（仍未重打包 exe）：`run-unblocked.cmd` 不再把 `%EXE%` 拼入 PowerShell 单引号，改经 `SY_UNBLOCK_TARGET` 环境变量传 `-LiteralPath $env:SY_UNBLOCK_TARGET`，路径含单引号（如 `O'Brien`）也能解除 `Zone.Identifier`；`downloads/usb-maker/run-unblocked.cmd` 同步为同一内容；`collect-install-log.ps1` 新增 Win32 `GetFileInformationByHandle` 硬链接计数检查，报告内任意普通文件 `NumberOfLinks > 1` 即按 `contains hardlink` 跳过（与 Linux 收集器/上传器 `-links +1` 对齐），查询失败 fail-closed。旧/新对比：run-unblocked `5/5 PASS`、收集器 `12/12 PASS`（见 `SECURITY_MODEL.md` INV-40）；未用真实下载 exe 重新打包，未在真实 FAT32/exFAT U 盘或管理员卷锁定场景复测。
+
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物

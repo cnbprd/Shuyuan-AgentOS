@@ -7,7 +7,8 @@ if not exist "%EXE%" (
     pause
     exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath '%EXE%' -ErrorAction SilentlyContinue"
+set "SY_UNBLOCK_TARGET=%EXE%"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Unblock-File -LiteralPath $env:SY_UNBLOCK_TARGET -ErrorAction SilentlyContinue"
 if errorlevel 1 (
     echo [WARN] Unblock-File failed. Right-click the exe, open Properties, check Unblock, then OK.
 )

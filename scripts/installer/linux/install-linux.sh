@@ -15,22 +15,54 @@ BIN_LINK="${BIN_HOME}/shuyuan-usb-maker"
 DESKTOP_DIR="${DATA_HOME}/applications"
 ICON_DIR="${DATA_HOME}/icons/hicolor/256x256/apps"
 
+# .desktop 的 Exec 参数引用（Desktop Entry Specification）：
+# 先按 Exec 规则在双引号内转义 \ " ` $，再按 string 值规则把反斜杠翻倍
+# （string 解析先于 Exec 引用解析），% 按字段码规则写成 %%。
+desktop_exec_arg() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//\`/\\\`}
+  s=${s//\$/\\\$}
+  s=${s//\\/\\\\}
+  s=${s//%/%%}
+  printf '"%s"' "$s"
+}
+
+# Icon 是普通 string 值：只需按 string 规则转义反斜杠。
+desktop_string_value() {
+  local s=$1
+  s=${s//\\/\\\\}
+  printf '%s' "$s"
+}
+
 mkdir -p "${APP_DIR}" "${BIN_HOME}" "${DESKTOP_DIR}" "${ICON_DIR}"
 install -m 755 "${SRC_DIR}/shuyuan-usb-maker.sh" "${APP_DIR}/shuyuan-usb-maker.sh"
 install -m 755 "${SRC_DIR}/shuyuan-verify-image.py" "${APP_DIR}/shuyuan-verify-image.py"
 install -m 644 "${SRC_DIR}/shuyuan-usb-maker.png" "${ICON_DIR}/shuyuan-usb-maker.png"
 
-cat > "${BIN_LINK}" <<EOF
-#!/usr/bin/env bash
-exec "${APP_DIR}/shuyuan-usb-maker.sh" "\$@"
-EOF
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'exec %q "$@"\n' "${APP_DIR}/shuyuan-usb-maker.sh"
+} > "${BIN_LINK}"
 chmod 755 "${BIN_LINK}"
 
 # .desktop 使用绝对路径，避免桌面环境的 PATH 不包含 ~/.local/bin。
+# 逐行替换 Exec=/Icon=，不用 sed 替换串：APP_DIR 含空格/|/&/$ 时旧实现会生成
+# 无效的 Exec 路径、把 & 展开成匹配文本，甚至因 | 破坏 s|...| 分隔符而安装失败。
 DESKTOP_OUT="${DESKTOP_DIR}/shuyuan-usb-maker.desktop"
-sed -e "s|^Exec=.*|Exec=${APP_DIR}/shuyuan-usb-maker.sh --gui|" \
-    -e "s|^Icon=.*|Icon=${ICON_DIR}/shuyuan-usb-maker.png|" \
-    "${SRC_DIR}/shuyuan-usb-maker.desktop.in" > "${DESKTOP_OUT}"
+DESKTOP_EXEC="$(desktop_exec_arg "${APP_DIR}/shuyuan-usb-maker.sh") --gui"
+DESKTOP_ICON="$(desktop_string_value "${ICON_DIR}/shuyuan-usb-maker.png")"
+{
+  while IFS= read -r line || [ -n "${line}" ]; do
+    line=${line%$'\r'}
+    case "${line}" in
+      Exec=*) printf 'Exec=%s\n' "${DESKTOP_EXEC}" ;;
+      Icon=*) printf 'Icon=%s\n' "${DESKTOP_ICON}" ;;
+      *) printf '%s\n' "${line}" ;;
+    esac
+  done < "${SRC_DIR}/shuyuan-usb-maker.desktop.in"
+} > "${DESKTOP_OUT}"
 chmod 644 "${DESKTOP_OUT}"
 
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true

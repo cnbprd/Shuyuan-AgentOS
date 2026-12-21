@@ -81,6 +81,69 @@ function Test-ReparsePoint {
     return (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 }
 
+# 拒绝硬链接（与 Linux upload-install-log.sh 的 find -links +1 口径一致）：
+# NTFS 允许普通用户为同一文件建立多个目录项，来自本地卷/解包目录的硬链接会把
+# 宿主机其他文件的内容当成日志复制进 install-logs 并上传。用 Win32
+# GetFileInformationByHandle 读取 NumberOfLinks；查询失败一律抛错（fail-closed）。
+if (-not ("SyFileLinkCount" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+public static class SyFileLinkCount
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+        uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(
+        SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION info);
+
+    public static uint GetLinkCount(string path)
+    {
+        using (SafeFileHandle h = CreateFileW(path, 0x80, 7, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
+        {
+            if (h == null || h.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(h, out info))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            return info.NumberOfLinks;
+        }
+    }
+}
+"@
+}
+
+function Get-HardLinkCount {
+    param([string]$Path)
+    return [uint32][SyFileLinkCount]::GetLinkCount($Path)
+}
+
 # SY-LOGS 本身必须是真实目录：旧实现只 Test-Path，NTFS junction/符号链接
 # 指向宿主目录时会被当成 U 盘报告根，把本地文件复制进 install-logs 并上传。
 function Test-SafeDirectory {
@@ -156,6 +219,10 @@ function Get-ReportPlan {
                 [void]$dirs.Add($entry)
                 $stack.Push($entry)
             } elseif ($entry -is [System.IO.FileInfo]) {
+                $linkCount = Get-HardLinkCount -Path $entry.FullName
+                if ($linkCount -gt 1) {
+                    throw "contains hardlink (link count $linkCount): $($entry.Name)"
+                }
                 $totalBytes += $entry.Length
                 if ($totalBytes -gt (20 * 1024 * 1024)) { throw "size exceeds 20 MiB limit" }
                 [void]$files.Add($entry)
@@ -187,6 +254,10 @@ function Get-ReportBytes {
             if ($entry -is [System.IO.DirectoryInfo]) {
                 $stack.Push($entry)
             } elseif ($entry -is [System.IO.FileInfo]) {
+                $linkCount = Get-HardLinkCount -Path $entry.FullName
+                if ($linkCount -gt 1) {
+                    throw "contains hardlink (link count $linkCount): $($entry.Name)"
+                }
                 $totalBytes += $entry.Length
             } else {
                 throw "contains special file: $($entry.Name)"
