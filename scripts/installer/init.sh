@@ -87,6 +87,7 @@ report_probe() {
 
 write_report() {
     WR_ROOT="$1"
+    [ -n "$REPORT_ID" ] || return 1
     WR_DIR="$WR_ROOT/$LOG_ROOT_NAME/$REPORT_ID"
     # meta/probe 是逐行 key=value 协议：dd/mke2fs 的 stderr 可能多行，原样写入会
     # 多出伪造的 result=/reason= 行，上传端与接收器按首条/末条解析会被污染。
@@ -94,15 +95,38 @@ write_report() {
     META_REASON=$(printf '%s' "$RP_REASON" | sed -n '1p')
     [ -n "$META_REASON" ] || META_REASON="unknown failure"
     mkdir -p "$WR_DIR" 2>/dev/null || return 1
-    cp "$LOG_BUF" "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+    if [ -s "$LOG_BUF" ]; then
+        cp "$LOG_BUF" "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+        [ -s "$WR_DIR/install.log" ] || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+    else
+        # LOG_BUF 退回 /dev/null 时 cp 会“成功”得到空 install.log，接收器随后会因空文件拒收。
+        # 写一条最小失败记录兜底，保证“任何报错都留下可上传报告”。
+        {
+            echo "$(now) $PROMPT_TAG install log buffer was not writable; failure happened before log could be recorded"
+            echo "$(now) $PROMPT_TAG result=${RP_RESULT:-unknown} reason=$META_REASON"
+        } > "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+    fi
     # ESP 只剩十几 MiB：dmesg 只保留尾部 2000 行，避免写满引导分区。
     # 捕获 stderr 并兜底占位：内核收紧了 dmesg 权限时输出为空，若不兜底，
     # 日志接收器/上传脚本会以“dmesg.txt 为空”拒收整份失败报告，违背“任何报错都上传日志”。
-    dmesg 2>&1 | tail -n 2000 > "$WR_DIR/dmesg.txt" 2>/dev/null
+    if ! dmesg 2>&1 | tail -n 2000 > "$WR_DIR/dmesg.txt" 2>/dev/null; then
+        rm -rf "$WR_DIR" 2>/dev/null
+        return 1
+    fi
     if [ ! -s "$WR_DIR/dmesg.txt" ]; then
-        echo "(dmesg produced no output; kernel ring buffer unavailable or empty; see probe.txt)" > "$WR_DIR/dmesg.txt"
+        echo "(dmesg produced no output; kernel ring buffer unavailable or empty; see probe.txt)" > "$WR_DIR/dmesg.txt" 2>/dev/null \
+            || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
     fi
     report_probe "$WR_DIR/probe.txt"
+    if [ ! -s "$WR_DIR/probe.txt" ]; then
+        {
+            echo "# Shuyuan OS installer probe (minimal fallback)"
+            echo "report_id=$REPORT_ID"
+            echo "result=$RP_RESULT"
+            echo "reason=$META_REASON"
+            echo "probe_note=full probe output could not be written"
+        } > "$WR_DIR/probe.txt" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+    fi
     {
         echo "report_id=$REPORT_ID"
         echo "result=$RP_RESULT"
@@ -114,8 +138,8 @@ write_report() {
         echo "payload_dev=${PAYLOAD_DEV:-none}"
         echo "auto_confirm=$AUTO_CONFIRM"
         echo "log_version=1"
-    } > "$WR_DIR/meta.txt"
-    cat > "$WR_DIR/README.txt" <<'EOT'
+    } > "$WR_DIR/meta.txt" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
+    cat > "$WR_DIR/README.txt" 2>/dev/null <<'EOT'
 Shuyuan OS installer error report
 =================================
 This folder is written by the Shuyuan OS installer ("Yingshi") when an
@@ -136,13 +160,54 @@ Contents:
 Do not edit the files. If the report may contain sensitive data, say so in
 the upload commit message; never publish this folder outside the repository.
 EOT
+    # 写盘失败时不能把半成品目录当成功路径返回给 save_report：上传/接收端会因
+    # 缺文件或空文件拒收，调用方还误以为日志已保存。全部写完并复验协议字段后才报成功。
+    for wr_file in install.log dmesg.txt probe.txt meta.txt README.txt; do
+        if [ ! -f "$WR_DIR/$wr_file" ] || [ ! -s "$WR_DIR/$wr_file" ]; then
+            rm -rf "$WR_DIR" 2>/dev/null
+            return 1
+        fi
+    done
+    WR_META_ID=$(sed -n '1p' "$WR_DIR/meta.txt" 2>/dev/null)
+    WR_META_RESULT=$(sed -n '2p' "$WR_DIR/meta.txt" 2>/dev/null)
+    if [ "$WR_META_ID" != "report_id=$REPORT_ID" ] || [ "$WR_META_RESULT" != "result=$RP_RESULT" ]; then
+        rm -rf "$WR_DIR" 2>/dev/null
+        return 1
+    fi
     sync
     echo "$WR_DIR"
 }
 
+# 只读挂载候选 ESP 并校验 SY-INSTALL-TAG，确认目标后才 remount 为可写；
+# 避免故障扫描时把任意非安装盘 vfat 分区短暂挂成可写。
+try_mount_esp_rw() {
+    _esp_try_dev="$1"
+    ESP_DEV=""
+    [ -b "$_esp_try_dev" ] || return 1
+    # 本内核 FAT 默认 codepage 是 936 但只内建了 437；显式指定内建值，避免
+    # "FAT-fs (sda1): codepage cp936 not found" 导致 ESP 挂不上。
+    mount -t vfat -o ro,iocharset=utf8,codepage=437 "$_esp_try_dev" "$ESP_MNT" 2>"$RUNDIR/sy-esp-mount.err" || return 1
+    if [ ! -f "$ESP_MNT/SY-INSTALL-TAG" ]; then
+        umount "$ESP_MNT" 2>/dev/null
+        return 1
+    fi
+    if mount -o remount,rw "$ESP_MNT" 2>>"$RUNDIR/sy-esp-mount.err"; then
+        ESP_DEV="$_esp_try_dev"
+        return 0
+    fi
+    umount "$ESP_MNT" 2>/dev/null || { ESP_DEV=""; return 1; }
+    if mount -t vfat -o rw,iocharset=utf8,codepage=437 "$_esp_try_dev" "$ESP_MNT" 2>>"$RUNDIR/sy-esp-mount.err"; then
+        ESP_DEV="$_esp_try_dev"
+        return 0
+    fi
+    ESP_DEV=""
+    return 1
+}
+
 mount_esp_rw() {
+    ESP_DEV=""
     ESP_MODDIR="${MODDIR:-/lib/modules/$(uname -r)}"
-    mkdir -p "$ESP_MNT"
+    mkdir -p "$ESP_MNT" 2>/dev/null || return 1
     mountpoint -q "$ESP_MNT" && umount "$ESP_MNT" 2>/dev/null
     [ -f "$ESP_MODDIR/fat.ko" ] && insmod "$ESP_MODDIR/fat.ko" 2>/dev/null
     [ -f "$ESP_MODDIR/vfat.ko" ] && insmod "$ESP_MODDIR/vfat.ko" 2>/dev/null
@@ -151,10 +216,7 @@ mount_esp_rw() {
         # 先取出末尾连续数字串，再整段删除，兼容 sda12 / nvme0n1p12 / mmcblk0p10。
         PART_DIGITS="${PAYLOAD_DEV##*[!0-9]}"
         ESP_DEV="${PAYLOAD_DEV%"$PART_DIGITS"}1"
-        [ -b "$ESP_DEV" ] || return 1
-        # 本内核 FAT 默认 codepage 是 936 但只内建了 437；显式指定内建值，避免
-        # "FAT-fs (sda1): codepage cp936 not found" 导致 ESP 挂不上。
-        mount -t vfat -o rw,iocharset=utf8,codepage=437 "$ESP_DEV" "$ESP_MNT" 2>"$RUNDIR/sy-esp-mount.err" || return 1
+        try_mount_esp_rw "$ESP_DEV" || return 1
         return 0
     fi
     # 载荷分区还没找到就失败（内核版本/模块错误）时，按 SY-INSTALL-TAG 标记扫描 U 盘 ESP。
@@ -168,15 +230,9 @@ mount_esp_rw() {
         case "$bd" in
             loop*|ram*|zram*|dm-*|md*|sr*) continue ;;
         esac
-        ESP_DEV="/dev/$bd"
-        [ -b "$ESP_DEV" ] || continue
-        # 与上面 PAYLOAD_DEV 分支一致：显式指定内建 codepage=437，避免默认 cp936 缺失导致 ESP 挂载失败。
-        mount -t vfat -o rw,iocharset=utf8,codepage=437 "$ESP_DEV" "$ESP_MNT" 2>/dev/null || continue
-        if [ -f "$ESP_MNT/SY-INSTALL-TAG" ]; then
+        if try_mount_esp_rw "/dev/$bd"; then
             return 0
         fi
-        umount "$ESP_MNT" 2>/dev/null
-        ESP_DEV=""
     done
     return 1
 }

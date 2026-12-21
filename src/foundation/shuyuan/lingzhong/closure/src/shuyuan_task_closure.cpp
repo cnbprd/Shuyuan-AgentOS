@@ -903,7 +903,6 @@ int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, 
     }
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = records_.find(taskId);
-    bool created = false;
     if (it == records_.end()) {
         TaskRecord record;
         record.taskId = taskId;
@@ -921,7 +920,6 @@ int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, 
             return appendRet;
         }
         it = records_.find(taskId);
-        created = true;
     }
 
     TaskRecord& record = it->second;
@@ -930,16 +928,12 @@ int32_t TaskLedger::Attach(const std::string& taskId, const std::string& owner, 
         const int32_t transitionRet = TransitionLocked(record, TaskState::ADMITTED, TaskEvidence(),
             "attached");
         if (transitionRet != SHUYUAN_OK) {
-            if (created) {
-                records_.erase(taskId);
-            }
             return transitionRet;
         }
         const int32_t commitRet = CommitLocked(record, before);
         if (commitRet != SHUYUAN_OK) {
-            if (created) {
-                records_.erase(taskId);
-            }
+            // CREATED 已在上一步成功 fsync，不能因 ADMITTED 提交失败把内存记录删掉：
+            // 否则调用方重试 Attach 会再次追加 CREATED v1，重放时因版本不单调而整库失败。
             return commitRet;
         }
     }

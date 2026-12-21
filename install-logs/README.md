@@ -75,6 +75,8 @@ bash scripts/installer/collect-install-log.sh --from-path /media/$USER/<USB>/SY-
 bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 ```
 
+Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空、为普通文件且文件名精确小写（按目录项实际大小写比对，兼容 FAT32 挂载大小写不敏感），`collected.json` 不能是目录，来源子项超过 198 个或超过 20 MiB 即拒收；单个坏报告跳过并继续处理同一 `SY-LOGS` 下后续合法报告（全部无效退出 2，没有任何报告退出 3）。收集时先复制到 `install-logs/.staging.*`，复验四件套、写入 `collected.json` 后按最终体积再检查 20 MiB 上限，最后原子改名为 `<report-id>`；失败不会留下半成品目录。安装器 `write_report()` 同样只有在五件套全部写完、非空且 `meta.txt` 前两行协议字段正确后才宣布保存成功，日志缓冲不可写时也会写一条最小失败 `install.log`。
+
 ## 规则
 
 1. **只增不改**：报告包内容不得编辑、裁剪或“美化”，否则证据失效。

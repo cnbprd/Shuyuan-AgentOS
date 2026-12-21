@@ -182,6 +182,15 @@ void TestTaskAttachCompactCrash(const std::string& path)
     const int32_t ret = ledger.Attach("T-ATTACH-CRASH", "tester", out);
     SetFault("disabled", path);
     Expect(ret == SHUYUAN_ERR_IO, "task_attach_compact_rc", std::to_string(ret));
+    // CREATED 记录已经成功 fsync，内存必须保留它，否则内存与 WAL 分叉；
+    // 此时重试 Attach 会再追加一条 CREATED v1，重放时因版本不单调而整库损坏。
+    TaskRecord live;
+    const int32_t liveRet = ledger.Get("T-ATTACH-CRASH", live);
+    Expect(liveRet == SHUYUAN_OK && live.state == TaskState::CREATED && live.version == 1,
+        "task_attach_compact_created_kept_live", "ret=" + std::to_string(liveRet));
+    const int32_t retryRet = ledger.Attach("T-ATTACH-CRASH", "tester", out);
+    Expect(retryRet == SHUYUAN_OK && out.state == TaskState::ADMITTED && out.version == 2,
+        "task_attach_compact_retry_admitted", "ret=" + std::to_string(retryRet));
     ledger.CloseWal();
 
     TaskLedger reopened(path);
@@ -189,8 +198,33 @@ void TestTaskAttachCompactCrash(const std::string& path)
     const int32_t getRet = reopened.Get("T-ATTACH-CRASH", loaded);
     Expect(getRet == SHUYUAN_OK, "task_attach_compact_created_preserved",
         "ret=" + std::to_string(getRet));
-    Expect(loaded.state == TaskState::CREATED && loaded.version == 1,
+    Expect(loaded.state == TaskState::ADMITTED && loaded.version == 2,
         "task_attach_compact_created_state");
+}
+
+void TestTaskAttachRetry(const std::string& path)
+{
+    // 非压缩路径：CREATED 已成功 fsync、ADMITTED 第二次 fsync 失败后，
+    // 重试 Attach 必须从内存里的 CREATED 继续，不能再次追加 CREATED v1。
+    TaskLedger ledger(path);
+    TaskRecord out;
+    const int32_t ret = ledger.Attach("T-ATTACH-RETRY", "tester", out);
+    SetFault("disabled", path);
+    Expect(ret == SHUYUAN_ERR_IO, "task_attach_retry_commit_rc", std::to_string(ret));
+    TaskRecord live;
+    Expect(ledger.Get("T-ATTACH-RETRY", live) == SHUYUAN_OK &&
+        live.state == TaskState::CREATED && live.version == 1,
+        "task_attach_retry_created_kept_live");
+    const int32_t retry = ledger.Attach("T-ATTACH-RETRY", "tester", out);
+    Expect(retry == SHUYUAN_OK && out.state == TaskState::ADMITTED && out.version == 2,
+        "task_attach_retry_admitted", "ret=" + std::to_string(retry));
+    ledger.CloseWal();
+
+    TaskLedger reopened(path);
+    TaskRecord loaded;
+    const int32_t getRet = reopened.Get("T-ATTACH-RETRY", loaded);
+    Expect(getRet == SHUYUAN_OK && loaded.state == TaskState::ADMITTED &&
+        loaded.version == 2, "task_attach_retry_wal_replay", "ret=" + std::to_string(getRet));
 }
 
 void TestTaskCompactFsync(const std::string& path)
@@ -590,6 +624,8 @@ int Run(const std::string& mode)
         TestTaskAppendFsync(path);
     } else if (mode == "task_attach_compact_crash") {
         TestTaskAttachCompactCrash(path);
+    } else if (mode == "task_attach_retry_fsync_after_one") {
+        TestTaskAttachRetry(path);
     } else if (mode == "task_compact_fsync") {
         TestTaskCompactFsync(path);
     } else if (mode == "task_compact_rename") {

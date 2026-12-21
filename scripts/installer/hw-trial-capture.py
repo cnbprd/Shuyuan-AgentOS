@@ -1045,43 +1045,55 @@ def finalize_and_write(run_dir: Path, meta: dict, analyzer: Analyzer, stop_reaso
 
 
 def run_replay(args: argparse.Namespace) -> int:
+    replay_paths = [Path(name) for name in args.replay]
+    for p in replay_paths:
+        if not p.is_file():
+            print(f"[error] replay 文件不存在或不是普通文件：{p}", file=sys.stderr)
+            return 3
     run_id = args.run_id or ("replay-" + time.strftime("%Y%m%d-%H%M%S"))
     out_root = Path(args.out).expanduser().resolve() if args.out else (Path(__file__).resolve().parents[2] / "release" / "hardware-trial")
     run_dir = unique_run_dir(out_root, run_id)
     meta = collect_meta(args, run_dir.name, "replay")
     analyzer = Analyzer(replay=True)
+    read_failed = False
     run_dir.mkdir(parents=True, exist_ok=False)
-    raw_f = (run_dir / "serial.raw.log").open("wb")
-    txt_f = (run_dir / "serial.log").open("w", encoding="utf-8", newline="\n")
-    seq = 0
     try:
-        for name in args.replay:
-            p = Path(name)
-            if not p.is_file():
-                print(f"[error] replay 文件不存在：{p}", file=sys.stderr)
-                return 3
-            data = p.read_bytes()
-            raw_f.write(data)
-            text = data.decode("utf-8", errors="replace")
-            for raw in text.splitlines():
-                clean = raw.replace("\r", "")
-                if not clean.strip():
-                    continue
-                seq += 1
-                elapsed = seq * 0.001  # 回放无真实时间，使用合成序号时间轴（报告中会标注 replay）
-                wall = "replay"
-                if args.verbose:
-                    print(clean)
-                hits = analyzer.process_line(clean, elapsed, wall)
-                txt_f.write(f"[+{elapsed:010.3f}] {clean}\n")
-                for h in hits:
+        with (run_dir / "serial.raw.log").open("wb") as raw_f, \
+                (run_dir / "serial.log").open("w", encoding="utf-8", newline="\n") as txt_f:
+            seq = 0
+            for p in replay_paths:
+                try:
+                    data = p.read_bytes()
+                except OSError as exc:
+                    print(f"[error] 读取 replay 文件失败：{p}: {exc}", file=sys.stderr)
+                    read_failed = True
+                    break
+                raw_f.write(data)
+                text = data.decode("utf-8", errors="replace")
+                for raw in text.splitlines():
+                    clean = raw.replace("\r", "")
+                    if not clean.strip():
+                        continue
+                    seq += 1
+                    elapsed = seq * 0.001  # 回放无真实时间，使用合成序号时间轴（报告中会标注 replay）
+                    wall = "replay"
                     if args.verbose:
-                        print(f"  >>> {h}", file=sys.stderr)
-        raw_f.flush()
-        txt_f.flush()
-    finally:
-        raw_f.close()
-        txt_f.close()
+                        print(clean)
+                    hits = analyzer.process_line(clean, elapsed, wall)
+                    txt_f.write(f"[+{elapsed:010.3f}] {clean}\n")
+                    for h in hits:
+                        if args.verbose:
+                            print(f"  >>> {h}", file=sys.stderr)
+            raw_f.flush()
+            txt_f.flush()
+    except OSError as exc:
+        print(f"[error] 写入 replay 运行目录失败：{run_dir}: {exc}", file=sys.stderr)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        return 3
+    if read_failed:
+        # 输入在任何分析前就已确认存在；中途读失败不留空壳运行目录，避免与真实抓取混淆。
+        shutil.rmtree(run_dir, ignore_errors=True)
+        return 3
     summary = finalize_and_write(run_dir, meta, analyzer, "replay_eof")
     print(f"\n[replay] verdict={summary['verdict']}  exit={summary['exit_code']}  report={run_dir / 'report.md'}")
     print(f"[replay] problems: {len(summary['problems'])}")

@@ -49,6 +49,7 @@ g++ -std=c++17 -Wall -Wextra -Werror \
 
 for mode in \
     task_append_partial task_append_fsync task_attach_compact_crash \
+    task_attach_retry_fsync_after_one \
     task_compact_fsync task_compact_rename task_parent_fsync \
     task_archive task_archive_rotation task_archive_copy task_archive_restore task_archive_restore_file \
     resource_append_partial resource_append_fsync \

@@ -43,7 +43,7 @@
 
 - 默认服务路径：`/data/shuyuan/closure.wal`，启动时自动重放；`/data/service/el1/public/...` 与 `/data/local/tmp/...` 是回退路径。
 - 每行格式：`SHUY1 + 15 个十六进制字段 + FNV-1a 校验`；同一 `taskId` 以最后一条有效记录为准。
-- 写路径：先改内存，再 `write + fsync`；失败时把记录回滚到变更前，返回 `SHUYUAN_ERR_IO`。崩溃留下的半行会在重放时先截断，避免后续追加接在半行后面；完整行损坏则 `OpenWal` 失败关闭。
+- 写路径：先改内存，再 `write + fsync`；失败时把记录回滚到变更前，返回 `SHUYUAN_ERR_IO`。崩溃留下的半行会在重放时先截断，避免后续追加接在半行后面；完整行损坏则 `OpenWal` 失败关闭。`Attach` 对新任务先追加 `CREATED`，若随后 `ADMITTED` 追加失败，保留已落盘的 `CREATED v1` 在内存中并返回 IO；调用方重试时从 `CREATED→ADMITTED` 继续，不会再次追加 `CREATED v1` 导致重放版本不单调。
 - 快照压缩的 `rename` 成功后还会 `fsync` 父目录；父目录 `fsync` 失败时 `Compact()` 返回 `SHUYUAN_ERR_IO`，但新快照已经替换旧 WAL，调用方不能按“旧 WAL 不变”处理，应重新打开账本并重试。
 - 主机测试的故障注入不进入生产库：`tests/wal_fault_inject.c` 只在 `LD_PRELOAD` 下拦截 `write/fsync/rename`，对目标 WAL 或 `.compact` 文件注入一次失败；`tests/wal_fault_test.cpp` 分别验证部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync` 的返回码和重开结果。
 - 任务 WAL 仍是单文件主账本；追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；压缩前保留 `.archive.1`/`.archive.2` 两代独立副本，归档不参与启动重放。`ReadArchive(generation, out)` 可只读校验并解析归档，缺代返回 `SHUYUAN_ERR_NOT_FOUND`、代数越界返回 `SHUYUAN_ERR_INVALID_PARAM`、校验失败返回 IO；测试会把 `.archive.1` 复制为 `.recovered` 后用新账本重放，验证归档可作为恢复源。`RestoreWalFile(walPath, generation, backupPath, restoredCount)` 提供离线恢复：校验归档、复验临时文件、用 `link` 保留旧主 WAL 的 `.corrupt.<epoch>.<pid>` 备份、`rename` 原子替换并 `fsync` 父目录；主 WAL 不存在时允许直接恢复；备份依赖同目录硬链接，不支持时返回 IO 且不碰主 WAL。该接口不自动在服务启动时调用，调用前必须停止服务/关闭账本。资源 WAL 同样在超过 4 MiB 时按当前租约生成快照并原子替换，避免长期只增不减。
@@ -66,9 +66,9 @@ cd src/foundation/shuyuan/lingzhong/closure
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**202/202 PASS**，外加 18 个 WAL 故障注入模式、148 项检查全 PASS；编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**202/202 PASS**，外加 19 个 WAL 故障注入模式、154 项检查全 PASS；编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
-覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放/快照压缩/重开/空账本、任务 WAL 半行尾截断后继续追加与重开恢复、任务/资源 `OpenWal("")` 及打开失败清空旧状态、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本；WAL 故障注入覆盖任务/资源的追加部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync`，以及任务归档、归档轮转、归档复制失败、`ReadArchive` 缺代/越界、复制归档后重放、`RestoreWalFile` 损坏主 WAL 恢复/备份/缺代/损坏归档拒绝/主 WAL 缺失恢复。
+覆盖：状态名/终态、转移表、创建幂等、CAS、完整成功路径、终态幂等与覆盖冲突、`UNKNOWN` 截止校验与对账超时、取消回执、TTL 过期、`SetDeadline` 版本失效、死信列表、任务 WAL 写入/关闭/重放/快照压缩/重开/空账本、任务 WAL 半行尾截断后继续追加与重开恢复、任务/资源 `OpenWal("")` 及打开失败清空旧状态、资源借入/累加/部分释放/超量冲突/全量释放/回执格式、资源 WAL 写入/重放/截断/半行尾恢复/损坏拒绝、资源 WAL 快照压缩/重开/空账本；WAL 故障注入覆盖任务/资源的追加部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync`，以及任务归档、归档轮转、归档复制失败、`ReadArchive` 缺代/越界、复制归档后重放、`RestoreWalFile` 损坏主 WAL 恢复/备份/缺代/损坏归档拒绝/主 WAL 缺失恢复、`Attach` 压缩窗口失败后重试/重放（`task_attach_compact_crash` 12 项）与短 WAL 非压缩路径提交失败重试（`task_attach_retry_fsync_after_one` 4 项）。
 
 OHOS 构建树验证（WSL，`/root/oh`）：
 

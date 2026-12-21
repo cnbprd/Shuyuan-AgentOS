@@ -21,6 +21,26 @@ json_escape() {
         | awk 'BEGIN { ORS = "" } NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
 }
 
+# 四件套必须存在、非空、是普通文件，且目录项大小写精确为小写：
+# FAT32 挂载大小写不敏感，仅用 [ -f "$dir/META.TXT" ] 可能误接受大写文件名，
+# 上传后解包到 ext4 接收端会因缺小写文件被拒收。
+required_files_ok() {
+    local dir="$1" name entry
+    for name in meta.txt install.log dmesg.txt probe.txt; do
+        local found=0
+        for entry in "$dir"/*; do
+            [ -f "$entry" ] || continue
+            [ "$(basename -- "$entry")" = "$name" ] || continue
+            if [ -s "$entry" ]; then
+                found=1
+                break
+            fi
+        done
+        [ "$found" -eq 1 ] || return 1
+    done
+    return 0
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --from-path)
@@ -45,7 +65,9 @@ fi
 mkdir -p "$DEST_ROOT"
 
 TMP_MNT=""
+STAGING=""
 cleanup() {
+    if [ -n "$STAGING" ]; then rm -rf "$STAGING" 2>/dev/null || true; fi
     if [ -n "$TMP_MNT" ] && mountpoint -q "$TMP_MNT"; then
         umount "$TMP_MNT" || true
     fi
@@ -77,31 +99,55 @@ else
 fi
 
 COUNT=0
+SKIPPED=0
 for d in "$SRC"/*; do
     [ -d "$d" ] || continue
     # 报告包来自不可信的 U 盘/外部目录：目录或内部任意条目是符号链接、
     # 或者含设备/FIFO/套接字等特殊文件，都可能把宿主机文件拷进 install-logs 并随后被上传。
     if [ -L "$d" ]; then
-        echo "ERROR: refusing symlink report entry: $d" >&2
-        exit 2
+        echo "ERROR: refusing symlink report entry: $d (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
     fi
     BASE=$(basename "$d")
     # 与 upload-install-log.sh / log-receiver.py 的 REPORT_ID_RE 保持同一口径。
     if ! [[ "$BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
-        echo "ERROR: invalid report directory name: $BASE" >&2
-        exit 2
+        echo "ERROR: invalid report directory name: $BASE (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
     fi
     UNSAFE=$(find "$d" -mindepth 1 \( -type l -o \( ! -type f ! -type d \) \) -print -quit)
     if [ -n "$UNSAFE" ]; then
-        echo "ERROR: refusing report $BASE: contains symlink or special file: $UNSAFE" >&2
-        exit 2
+        echo "ERROR: refusing report $BASE: contains symlink or special file: $UNSAFE (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    # 与 upload-install-log.sh / log-receiver.py 同口径：四件套缺一、为空或大小写不符都拒收；
+    # 单个坏报告跳过，不阻断同一 U 盘里排在其后的合法报告（与 Windows 收集器一致）。
+    if ! required_files_ok "$d"; then
+        echo "ERROR: refusing report $BASE: missing/empty required files meta.txt/install.log/dmesg.txt/probe.txt (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    if [ -e "$d/collected.json" ] && [ ! -f "$d/collected.json" ]; then
+        echo "ERROR: refusing report $BASE: collected.json is not a regular file (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    # log-receiver.py MAX_MEMBERS=200：顶层报告目录 + collected.json 占 2，来源子项最多 198。
+    MEMBER_COUNT=$(find "$d" -mindepth 1 -printf '.' | wc -c | tr -d '[:space:]')
+    if [ "${MEMBER_COUNT:-0}" -gt 198 ]; then
+        echo "ERROR: refusing report $BASE: ${MEMBER_COUNT} entries exceed 198 member limit (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
     fi
     # 来源是不可信 U 盘：先量体积再拷，避免超大报告把宿主机磁盘写满。
     # 与 upload-install-log.sh 的 20 MiB 入库上限同口径。
     REPORT_KB=$(du -sk "$d" | cut -f1)
     if [ "${REPORT_KB:-0}" -gt 20480 ]; then
-        echo "ERROR: refusing report $BASE: ${REPORT_KB} KiB exceeds 20480 KiB upload limit" >&2
-        exit 2
+        echo "ERROR: refusing report $BASE: ${REPORT_KB} KiB exceeds 20480 KiB upload limit (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
     fi
     DEST="$DEST_ROOT/$BASE"
     n=1
@@ -109,15 +155,30 @@ for d in "$SRC"/*; do
         n=$((n + 1))
         DEST="$DEST_ROOT/$BASE-$n"
     done
-    mkdir -p "$DEST"
-    if ! cp -a "$d"/. "$DEST"/; then
-        rm -rf "$DEST"
-        echo "ERROR: failed to copy report $BASE (partial destination removed)" >&2
+    # 先复制到同目录 staging，复验并补写 collected.json 后再原子改名：
+    # 拷贝/写元数据失败或加入 collected.json 后超限，都不会留下半成品 DEST。
+    STAGING=$(mktemp -d "$DEST_ROOT/.staging.XXXXXX") || { echo "ERROR: cannot create staging dir" >&2; exit 2; }
+    if ! cp -a "$d"/. "$STAGING"/; then
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: failed to copy report $BASE (staging removed)" >&2
         exit 2
     fi
-    # 先把源包里可能存在的 collected.json 符号链接移除，避免重定向覆盖到宿主机任意文件。
-    rm -f "$DEST/collected.json"
-    {
+    if ! required_files_ok "$STAGING"; then
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: report $BASE incomplete after copy (staging removed, skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    # 源包里已有 collected.json 就用本次收集元数据覆盖；来源已确认无符号链接和特殊文件。
+    rm -f -- "$STAGING/collected.json" || {
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: failed to replace collected.json for $BASE (staging removed)" >&2
+        exit 2
+    }
+    if ! {
         printf '{\n'
         printf '  "report_id": "%s",\n' "$(json_escape "$(basename "$DEST")")"
         printf '  "collected_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -126,15 +187,43 @@ for d in "$SRC"/*; do
         printf '  "source": "%s",\n' "$(json_escape "$DEVICE")"
         printf '  "note": "%s"\n' "$(json_escape "$NOTE")"
         printf '}\n'
-    } > "$DEST/collected.json"
+    } > "$STAGING/collected.json"; then
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: failed to write collected.json for $BASE (staging removed)" >&2
+        exit 2
+    fi
+    # 20 MiB 上限按最终入库内容计算，避免源目录刚好 20480 KiB 时补写 collected.json 后超限。
+    STAGING_KB=$(du -sk "$STAGING" | cut -f1)
+    if [ "${STAGING_KB:-0}" -gt 20480 ]; then
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: refusing report $BASE: ${STAGING_KB} KiB exceeds 20480 KiB after collected.json (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    if ! mv -T "$STAGING" "$DEST"; then
+        rm -rf "$STAGING"
+        STAGING=""
+        echo "ERROR: failed to finalize report $BASE (staging removed)" >&2
+        exit 2
+    fi
+    STAGING=""
     echo "collected: ${DEST#$REPO_ROOT/}"
     COUNT=$((COUNT + 1))
 done
 
 if [ "$COUNT" -eq 0 ]; then
+    if [ "$SKIPPED" -gt 0 ]; then
+        echo "ERROR: no valid report collected under $SRC ($SKIPPED invalid skipped)" >&2
+        exit 2
+    fi
     echo "ERROR: no report found under $SRC" >&2
     exit 3
 fi
 
 echo "SY_LOG_COLLECTED count=$COUNT dir=$DEST_ROOT"
+if [ "$SKIPPED" -gt 0 ]; then
+    echo "WARN: skipped $SKIPPED invalid report(s) under $SRC" >&2
+fi
 echo "next: bash scripts/installer/upload-install-log.sh install-logs/<report-id>"
