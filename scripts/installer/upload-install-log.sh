@@ -121,9 +121,13 @@ for f in meta.txt install.log dmesg.txt probe.txt; do
         { echo "ERROR: missing or empty $f in $NAME" >&2; exit 1; }
 done
 
-SIZE_KB=$(du -sk "$ABS" | cut -f1)
-if [ "$SIZE_KB" -gt 20480 ]; then
-    echo "ERROR: report is ${SIZE_KB} KiB, limit is 20480 KiB (20 MiB)" >&2
+# 20 MiB 上限按报告内普通文件字节总和计算（与 Windows/Linux 收集器同口径）。
+# 旧实现用 `du -sk` 按文件系统块取整：ext4 上 19.53 MiB 的 198×101 KiB 报告
+# 会被算成 20596 KiB 误拒；NTFS 上小文件常驻 MFT 计 0 块，刚过 20 MiB 的报告
+# 反而可能被放行。字节口径不受文件系统影响。
+SIZE_BYTES=$(find "$ABS" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}')
+if [ "${SIZE_BYTES:-0}" -gt $((20 * 1024 * 1024)) ]; then
+    echo "ERROR: report is ${SIZE_BYTES} bytes, limit is $((20 * 1024 * 1024)) bytes (20 MiB)" >&2
     exit 1
 fi
 

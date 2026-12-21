@@ -72,6 +72,24 @@ if [ -n "$FROM_PATH" ] && [ -n "$DEVICE" ]; then
     echo "ERROR: --from-path and --device are mutually exclusive" >&2
     exit 2
 fi
+# --from-path 的任意一级路径都不能是符号链接：只在最后检查 `-L "$FROM_PATH"`
+# 会漏掉父目录是符号链接（如 linkroot -> realroot，而 realroot/SY-LOGS 是真实目录）
+# 或带尾斜杠的情况，旧版会跟随链接把链接目标里的报告收进 install-logs 并上传。
+# 用 cd -L 与 cd -P 的落点对比判断整条路径是否经过符号链接。
+if [ -n "$FROM_PATH" ] && [ -d "$FROM_PATH" ]; then
+    FROM_PATH_PHYS="$(CDPATH= cd -P -- "$FROM_PATH" 2>/dev/null && pwd -P)" || {
+        echo "ERROR: cannot resolve --from-path: $FROM_PATH" >&2
+        exit 2
+    }
+    FROM_PATH_LOGICAL="$(CDPATH= cd -L -- "$FROM_PATH" 2>/dev/null && pwd -L)" || {
+        echo "ERROR: cannot resolve --from-path: $FROM_PATH" >&2
+        exit 2
+    }
+    if [ "$FROM_PATH_PHYS" != "$FROM_PATH_LOGICAL" ]; then
+        echo "ERROR: $FROM_PATH contains a symbolic link component, refusing to collect" >&2
+        exit 2
+    fi
+fi
 mkdir -p "$DEST_ROOT"
 
 TMP_MNT=""
@@ -153,10 +171,12 @@ for d in "$SRC"/*; do
         continue
     fi
     # 来源是不可信 U 盘：先量体积再拷，避免超大报告把宿主机磁盘写满。
-    # 与 upload-install-log.sh 的 20 MiB 入库上限同口径。
-    REPORT_KB=$(du -sk "$d" | cut -f1)
-    if [ "${REPORT_KB:-0}" -gt 20480 ]; then
-        echo "ERROR: refusing report $BASE: ${REPORT_KB} KiB exceeds 20480 KiB upload limit (skipped)" >&2
+    # 与 upload-install-log.sh 的 20 MiB（20971520 字节）入库上限同口径；
+    # 不用 `du -sk`：它按文件系统块取整计费，ext4 上会把 19.53 MiB 的
+    # 198×101 KiB 报告算成 20592 KiB 误拒，NTFS 上又会把常驻小文件算 0 漏拒。
+    REPORT_BYTES=$(find "$d" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}')
+    if [ "${REPORT_BYTES:-0}" -gt $((20 * 1024 * 1024)) ]; then
+        echo "ERROR: refusing report $BASE: ${REPORT_BYTES} bytes exceeds 20 MiB upload limit (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
@@ -204,12 +224,13 @@ for d in "$SRC"/*; do
         echo "ERROR: failed to write collected.json for $BASE (staging removed)" >&2
         exit 2
     fi
-    # 20 MiB 上限按最终入库内容计算，避免源目录刚好 20480 KiB 时补写 collected.json 后超限。
-    STAGING_KB=$(du -sk "$STAGING" | cut -f1)
-    if [ "${STAGING_KB:-0}" -gt 20480 ]; then
+    # 20 MiB 上限按最终入库内容的文件字节总和计算，避免源目录刚好 20 MiB
+    # 时补写 collected.json 后超限；与上传器同口径，不受文件系统块取整影响。
+    STAGING_BYTES=$(find "$STAGING" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}')
+    if [ "${STAGING_BYTES:-0}" -gt $((20 * 1024 * 1024)) ]; then
         rm -rf "$STAGING"
         STAGING=""
-        echo "ERROR: refusing report $BASE: ${STAGING_KB} KiB exceeds 20480 KiB after collected.json (skipped)" >&2
+        echo "ERROR: refusing report $BASE: ${STAGING_BYTES} bytes exceeds 20 MiB limit after collected.json (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi

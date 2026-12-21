@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-install-log.ps1 -Upload
 ```
 
-Windows 收集脚本把 U 盘报告目录当作不可信输入：目录名须匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空且为普通文件；`SY-LOGS` 根目录本身必须是真实目录（`-FromPath` 指向 junction/符号链接直接拒绝，磁盘扫描跳过），拒绝报告目录内 junction/符号链接、超过 20 MiB 或超过 198 个子项的目录，只收集有效报告（全部无效时非零退出）。临时分配的无盘符 ESP 盘符在成功或异常退出时都会在 `finally` 中移除。
+Windows 收集脚本把 U 盘报告目录当作不可信输入：目录名须匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空且为普通文件；`SY-LOGS` 根目录本身必须是真实目录，且 `-FromPath` 整条路径任一级（父目录或叶子、含尾斜杠）存在 junction/符号链接即拒绝（D666，磁盘扫描跳过），拒绝报告目录内 junction/符号链接、超过 20 MiB 或超过 198 个子项的目录，只收集有效报告（全部无效时非零退出）。20 MiB 以普通文件字节总和计算（`20971520` 字节），补写 `collected.json` 后会按 staging 最终字节再复检一次（D666）。临时分配的无盘符 ESP 盘符在成功或异常退出时都会在 `finally` 中移除。
 
 Linux / WSL：
 
@@ -75,13 +75,15 @@ bash scripts/installer/collect-install-log.sh --from-path /media/$USER/<USB>/SY-
 bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 ```
 
-Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空、为普通文件且文件名精确小写（按目录项实际大小写比对，兼容 FAT32 挂载大小写不敏感），`collected.json` 不能是目录，拒绝符号链接、硬链接（`-links +1`）与特殊文件，来源子项超过 198 个或超过 20 MiB 即拒收；单个坏报告跳过并继续处理同一 `SY-LOGS` 下后续合法报告（全部无效退出 2，没有任何报告退出 3）。收集时先复制到 `install-logs/.staging.*`，复验四件套、写入 `collected.json` 后按最终体积再检查 20 MiB 上限，最后原子改名为 `<report-id>`；失败不会留下半成品目录。安装器 `write_report()` 同样只有在五件套全部写完、非空且 `meta.txt` 前两行协议字段正确后才宣布保存成功，日志缓冲不可写时也会写一条最小失败 `install.log`。
+Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空、为普通文件且文件名精确小写（按目录项实际大小写比对，兼容 FAT32 挂载大小写不敏感），`collected.json` 不能是目录，拒绝 `--from-path` 整条路径任一级符号链接（D666，含父目录链接、尾斜杠、相对路径）、符号链接、硬链接（`-links +1`）与特殊文件，来源子项超过 198 个或普通文件字节总和超过 20 MiB（`20971520` 字节，按 `find -type f -printf '%s'` 字节统计，不用 `du -sk` 块占用）即拒收；单个坏报告跳过并继续处理同一 `SY-LOGS` 下后续合法报告（全部无效退出 2，没有任何报告退出 3）。收集时先复制到 `install-logs/.staging.*`，复验四件套、写入 `collected.json` 后按最终文件字节总和再检查 20 MiB 上限，最后原子改名为 `<report-id>`；失败不会留下半成品目录。安装器 `write_report()` 同样只有在五件套全部写完、非空且 `meta.txt` 前两行协议字段正确后才宣布保存成功，日志缓冲不可写时也会写一条最小失败 `install.log`。
 
-`upload-install-log.sh` 在走 repo/http 后端之前先统计报告目录内条目数：因 `tar -czf -C parent -- NAME` 会额外打包顶层报告目录本身，目录内超过 199 个条目（总成员将超过接收器 `MAX_MEMBERS=200`）会直接 `ERROR` 退出 1，不再提交/上传后才被接收端以 400 拒绝。收集器生成的新报告会额外补写 `collected.json`，因此收集端对来源子项的上限仍是 198。
+`upload-install-log.sh` 在走 repo/http 后端之前先统计报告目录内条目数与普通文件字节总和（D666 起 20 MiB 上限改为 `find -type f -printf '%s'` 字节口径，与 Windows/Linux 收集器一致，不再用 `du -sk` 受 ext4 尾块和 NTFS 常驻小文件影响）：因 `tar -czf -C parent -- NAME` 会额外打包顶层报告目录本身，目录内超过 199 个条目（总成员将超过接收器 `MAX_MEMBERS=200`）或字节总和超过 `20971520` 字节会直接 `ERROR` 退出 1，不再提交/上传后才被接收端以 400 拒绝。收集器生成的新报告会额外补写 `collected.json`，因此收集端对来源子项的上限仍是 198，并对补写后的 staging 总字节再复检一次。
 
 **同名冲突改名（2026-12-21 D662）**：Linux/Windows 收集器遇到 `install-logs/<report-id>` 已存在时，不再直接拼 `<report-id>-2`，而是把原名截到 `128 - len("-N")` 再拼 `-N`（N 从 2 递增并循环避让），保证结果仍在 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` 且不超过 128 字符；`collected.json` 的 `report_id` 与最终目录名一致。旧实现下 127/128 字符的报告 ID 冲突后会生成 129/130 字符目录，收集成功但上传/接收端必然拒收。
 
 **证据链加固（2026-12-21 D664）**：① Windows 收集器要求 `SY-LOGS` 根目录本身是真实目录：`-FromPath` 指向 junction/符号链接直接报错，磁盘扫描跳过，处理前再复检；旧实现只 `Test-Path`，会跟随 junction 把宿主目录文件当报告收走。② `upload-install-log.sh` 的 repo 后端对已在 `HEAD` 的报告强制只读：工作区或暂存区有任何修改/增删（含被 `.gitignore` 忽略的附加文件）直接 exit 1，不再二次提交改写证据；新报告在提交前逐文件 `git check-ignore` 与 `git ls-files --error-unmatch`，任何被 `.gitignore` 静默漏掉的附加文件都会报错而不是假成功。③ 上传器与 Linux 收集器拒绝硬链接普通文件（`-type f -links +1`）：GNU tar 会为硬链接生成 `LNKTYPE` 成员，接收器只接受普通文件/目录会以 400 拒收。④ `log-receiver.py` 同 report-id 只有落盘目录树与新包解包内容逐字节相同才 200 `already-exists`；不同内容（含并发竞争）返回 409 并保留原报告，不再把不同现场日志当幂等成功静默丢弃。测试为 Windows Temp/WSL 临时 git 仓库与本地 HTTP harness `4/4 + 10/10 + 11/11 = 25/25 PASS`。
+
+**路径与体积口径收口（2026-12-21 D666）**：① Linux 收集器 `--from-path` 改用 `cd -P`/`cd -L` 落点比较，拒绝整条路径任一级符号链接（父目录链接、尾斜杠、相对路径）；旧实现只查叶子路径，会跟随父目录链接收集宿主目录里的报告。② Windows 收集器新增 `Test-ReparsePointInPath` 逐级查 `-FromPath` 每一级 `ReparsePoint`，补写 `collected.json` 后用 `Get-ReportBytes` 按最终普通文件字节复核 20 MiB 上限。③ Windows/Linux 收集器与上传器的 20 MiB 统一为普通文件字节总和，不再用 `du -sk`：ext4 上 198×101 KiB（19.53 MiB）报告会被旧版按 4 KiB 尾块算成 20592 KiB 误拒，NTFS 上小文件常驻 MFT 计 0 块会让旧上传器放行刚超 20 MiB 的报告。测试为 Windows 收集器 `16/16` + Linux 收集器/上传器 `24/24` = `40/40 PASS`。
 
 ## 规则
 

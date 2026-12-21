@@ -92,6 +92,29 @@ function Test-SafeDirectory {
     return (-not (Test-ReparsePoint -Item $item))
 }
 
+# 检查整条路径的每一级（含父目录与最终叶子）是否经过 junction/符号链接。
+# 旧实现只检查最终 SY-LOGS 目录本身：`-FromPath linkroot`（linkroot 是指向
+# realroot 的 junction，realroot\SY-LOGS 是真实目录）会被放行，从而把链接
+# 目标里的报告收进 install-logs；带尾斜杠时 `Get-Item` 也可能直接跟随链接。
+function Test-ReparsePointInPath {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $full = $null
+    try { $full = [System.IO.Path]::GetFullPath($Path) } catch { return $true }
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if ([string]::IsNullOrEmpty($root)) { return $true }
+    $rest = $full.Substring($root.Length)
+    $cur = $root
+    foreach ($comp in ($rest -split '[\\/]')) {
+        if ([string]::IsNullOrEmpty($comp)) { continue }
+        $cur = Join-Path $cur $comp
+        $item = Get-Item -LiteralPath $cur -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item) { return $false }
+        if (Test-ReparsePoint -Item $item) { return $true }
+    }
+    return $false
+}
+
 function Test-ReportRoot {
     param([string]$Root)
     if ([string]::IsNullOrWhiteSpace($Root)) { return $false }
@@ -144,6 +167,35 @@ function Get-ReportPlan {
     return [pscustomobject]@{ Dirs = $dirs; Files = $files; TotalBytes = $totalBytes }
 }
 
+# 统计报告目录内所有普通文件的字节总和，与 upload-install-log.sh / Linux
+# collect-install-log.sh 的 20 MiB（20971520 字节）口径一致。旧版用 `du -sk`
+# 按块占用判定，受文件系统影响：198 个 101 KiB 文件（总字节 19.53 MiB）在
+# ext4 上按 4 KiB 尾块取整成 20592 KiB 被误拒，而 20 MiB 边界源报告在 NTFS
+# 上又因小文件常驻 MFT 不计块、被 `du` 低估而漏拒；Windows 收集器旧版则只
+# 检查补写 collected.json 之前的字节数，补写后超限仍落盘、上传时才被拒。
+function Get-ReportBytes {
+    param([string]$Root)
+    $totalBytes = [int64]0
+    $stack = New-Object System.Collections.Stack
+    $stack.Push((New-Object System.IO.DirectoryInfo -ArgumentList $Root))
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        foreach ($entry in $dir.GetFileSystemInfos()) {
+            if (Test-ReparsePoint -Item $entry) {
+                throw "contains reparse point/junction/symlink: $($entry.Name)"
+            }
+            if ($entry -is [System.IO.DirectoryInfo]) {
+                $stack.Push($entry)
+            } elseif ($entry -is [System.IO.FileInfo]) {
+                $totalBytes += $entry.Length
+            } else {
+                throw "contains special file: $($entry.Name)"
+            }
+        }
+    }
+    return $totalBytes
+}
+
 function Test-ReportComplete {
     param([string]$Root)
     $children = @(Get-ChildItem -LiteralPath $Root -File -Force -ErrorAction SilentlyContinue)
@@ -168,6 +220,9 @@ $collected = 0
 $collectedNames = @()
 try {
     if (-not [string]::IsNullOrWhiteSpace($FromPath)) {
+        if (Test-ReparsePointInPath -Path $FromPath) {
+            throw "拒绝收集：-FromPath 路径包含 junction/符号链接（reparse point）：$FromPath"
+        }
         $resolved = (Resolve-Path -LiteralPath $FromPath).Path
         if ((Split-Path $resolved -Leaf) -ieq "SY-LOGS") {
             $markerPath = $resolved
@@ -301,6 +356,10 @@ try {
                     note         = $Note
                 }
                 ($info | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $staging "collected.json") -Encoding UTF8
+                $finalBytes = Get-ReportBytes -Root $staging
+                if ($finalBytes -gt (20 * 1024 * 1024)) {
+                    throw ("size exceeds 20 MiB limit after collected.json ({0} bytes)" -f $finalBytes)
+                }
                 [System.IO.Directory]::Move($staging, $dest)
             } catch {
                 if (Test-Path -LiteralPath $staging) {

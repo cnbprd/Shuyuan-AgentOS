@@ -6,6 +6,8 @@
 
 2026-12-21 D664 收集器加固：`collect-install-log.ps1` 新增 `Test-SafeDirectory`，要求 `SY-LOGS` 根目录本身是真实目录且非 reparse point（`-FromPath` 指向 junction/符号链接直接报错，磁盘扫描跳过，处理前再次复检）；旧实现只 `Test-Path`，会跟随 junction 把宿主目录文件当报告收走。旧/新对比 `4/4 PASS`（见 `SECURITY_MODEL.md` INV-33）。
 
+2026-12-21 D666 收集器再加固：新增 `Test-ReparsePointInPath`，`-FromPath` 转绝对路径后从盘符根逐级检查每个路径组件（父目录 junction/符号链接、叶子、带尾斜杠均拒绝）；新增 `Get-ReportBytes` 按普通文件字节总和统计 staging 体积，补写 `collected.json` 后再复核 ≤20 MiB（20971520 字节），防止源恰为 20 MiB 时落盘即超限。旧/新对比 `16/16 PASS`，Linux 收集器/上传器 `24/24 PASS`（见 `SECURITY_MODEL.md` INV-35）。
+
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
