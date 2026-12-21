@@ -143,6 +143,14 @@ int32_t JingzhiService::PreAuthorize(const std::string& subject, const std::stri
     if (action.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    // 旧接口字段上界必须在 NormalizeAction 与 HiLog 之前检查：否则超长 subject/action
+    // 仍会被整段复制、写进日志，随后才在桥里被拒，形成无界内存/日志放大。
+    if (subject.size() > Security::LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes ||
+        action.size() > Security::LegacyPreAuthorizeBridge::kMaxLegacyActionBytes) {
+        verdict = VERDICT_DENY;
+        reason = "legacy subject/action exceeds limit";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
 
     const int32_t callerUid = IPCSkeleton::GetCallingUid();
     const int32_t callerPid = IPCSkeleton::GetCallingPid();
@@ -265,6 +273,11 @@ int32_t JingzhiService::RequestApproval(const std::string& subject, const std::s
         reason = "empty action";
         return SHUYUAN_ERR_INVALID_PARAM;
     }
+    if (subject.size() > Security::LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes ||
+        action.size() > Security::LegacyPreAuthorizeBridge::kMaxLegacyActionBytes) {
+        reason = "legacy subject/action exceeds limit";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
     if (subject.empty()) {
         reason = "empty subject";
         return SHUYUAN_OK;
@@ -355,6 +368,11 @@ int32_t JingzhiService::PreAuthorizeWithApproval(const std::string& subject,
     verdict = VERDICT_DENY;
     if (action.empty()) {
         reason = "empty action";
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    if (subject.size() > Security::LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes ||
+        action.size() > Security::LegacyPreAuthorizeBridge::kMaxLegacyActionBytes) {
+        reason = "legacy subject/action exceeds limit";
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     if (subject.empty()) {

@@ -392,7 +392,6 @@ write_image() {
     return 0
   fi
   if [[ "${EUID}" -ne 0 ]]; then
-    [[ -t 0 ]] && confirm_interactive
     die "写入需要管理员权限：请用 sudo 运行，例如 sudo bash $0 --device ${DEVICE} --image '${IMAGE}'"
   fi
   confirm_interactive
@@ -564,7 +563,7 @@ gui_main() {
     exit 1
   fi
 
-  local logf pid rc fifo zpid
+  local logf pid rc fifo fifo_dir zpid
   logf="${LOG_FILE}"
   mkdir -p "$(dirname "${logf}")" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-gui-$$.log"
   rm -f "${logf}" 2>/dev/null || true
@@ -588,7 +587,9 @@ gui_main() {
     pid=$!
   fi
 
-  fifo="$(mktemp -u /tmp/shuyuan-usb-progress.XXXXXX)"
+  # 用私有临时目录承载进度 FIFO，避免 mktemp -u 在 /tmp 上被抢占/符号链接替换。
+  fifo_dir="$(mktemp -d /tmp/shuyuan-usb-progress.XXXXXX)"
+  fifo="${fifo_dir}/progress"
   mkfifo "${fifo}"
   "${ZENITY}" --progress --pulsate --auto-close --no-cancel --title='正在制作安装 U 盘' \
     --text='正在写入并读回校验，请勿拔出 U 盘……' < "${fifo}" &
@@ -600,7 +601,7 @@ gui_main() {
   set -e
   exec 9>&-
   wait "${zpid}" 2>/dev/null || true
-  rm -f "${fifo}"
+  rm -rf "${fifo_dir}"
 
   if [[ "${rc}" -eq 0 ]]; then
     gui_dialog --info --text="制作完成 ✓\n\n${DEVICE}\n镜像：${IMAGE}\n\n可安全弹出 U 盘：3A6000 开机选带 UEFI: 前缀的 U 盘。" || true

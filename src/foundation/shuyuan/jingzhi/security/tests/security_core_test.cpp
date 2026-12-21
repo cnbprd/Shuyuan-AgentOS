@@ -1168,6 +1168,65 @@ void TestAuditLogFinalLineWithoutNewline()
     std::remove(path.c_str());
 }
 
+void TestLegacyInputBounds()
+{
+    LegacyPreAuthorizeBridge bridge;
+    Verdict verdict = Verdict::DENY;
+    std::string reason;
+
+    // 上界内（含等号）仍按正常策略评估：subject=128 B、action=256 B。
+    const std::string maxSubject(LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes, 's');
+    const std::string maxAction = "query:" +
+        std::string(LegacyPreAuthorizeBridge::kMaxLegacyActionBytes - 6, 'x');
+    Expect(maxAction.size() == LegacyPreAuthorizeBridge::kMaxLegacyActionBytes,
+        "legacy_bounds_fixture_size");
+    Expect(bridge.PreAuthorize(maxSubject, maxAction, 1000, verdict, reason) &&
+        verdict == Verdict::ALLOW, "legacy_bounds_at_limit_allowed", reason);
+    const size_t recordsAfterAllowed = bridge.AuditRecordCount();
+
+    // 超长 subject/action 必须在进入策略/审计前拒绝，且不追加任何审计记录。
+    verdict = Verdict::ALLOW;
+    Expect(!bridge.PreAuthorize(
+        std::string(LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes + 1, 's'),
+        "allow:query", 1000, verdict, reason) && verdict == Verdict::DENY &&
+        reason == "legacy subject/action exceeds limit" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_oversized_subject_rejected", reason);
+    verdict = Verdict::ALLOW;
+    Expect(!bridge.PreAuthorize("lingtai",
+        std::string(LegacyPreAuthorizeBridge::kMaxLegacyActionBytes + 1, 'a'),
+        1000, verdict, reason) && verdict == Verdict::DENY &&
+        reason == "legacy subject/action exceeds limit" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_oversized_action_rejected", reason);
+
+    std::string approvalId = "sentinel";
+    std::string digest = "sentinel";
+    verdict = Verdict::ALLOW;
+    Expect(!bridge.RequestApproval("lingtai",
+        std::string(LegacyPreAuthorizeBridge::kMaxLegacyActionBytes + 1, 'a'),
+        1000, verdict, approvalId, digest, reason) && verdict == Verdict::DENY &&
+        approvalId.empty() && digest.empty() &&
+        reason == "legacy subject/action exceeds limit" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_approval_oversized_action_rejected", reason);
+
+    verdict = Verdict::ALLOW;
+    Expect(!bridge.PreAuthorizeWithApproval(
+        std::string(LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes + 1, 's'),
+        "dispatch", "apr_deadbeef00000000", 1000, verdict, reason) &&
+        verdict == Verdict::DENY &&
+        reason == "legacy subject/action exceeds limit" &&
+        bridge.AuditRecordCount() == recordsAfterAllowed,
+        "legacy_approval_exec_oversized_subject_rejected", reason);
+
+    // 边界值本身能正常签发审批凭证（subject=128 B）。
+    Expect(bridge.RequestApproval(maxSubject, "dispatch", 1000, verdict, approvalId, digest,
+        reason) && verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty() &&
+        digest.size() == 64, "legacy_bounds_request_approval_at_limit", reason);
+    Expect(bridge.VerifyAudit(reason), "legacy_bounds_audit_chain_valid", reason);
+}
+
 void TestStructuredInputBounds()
 {
     LegacyPreAuthorizeBridge bridge;
@@ -1221,6 +1280,7 @@ int main()
     TestAuditLanes();
     TestRootAuditLane();
     TestAuditLogFinalLineWithoutNewline();
+    TestLegacyInputBounds();
     TestStructuredInputBounds();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",

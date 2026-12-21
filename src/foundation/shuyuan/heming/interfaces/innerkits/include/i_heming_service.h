@@ -19,6 +19,10 @@ constexpr int32_t HEMING_SA_ID = 9903;
 // steps 是第一阶段兼容字段：只做边界校验和长度记录，不持久化、不执行。
 // 上限用于阻止调用方把无界大块文本塞进 IPC；超限直接拒绝，不静默丢弃。
 constexpr size_t HEMING_MAX_PLAN_STEPS_BYTES = 64 * 1024;
+// planId 即灵台任务 ID（令终侧入参上界同为 128 B）；approvalId 由敬止签发（apr_ + 16 hex）。
+// 两者都会进入 HiLog 与敬止的 subject/action 串，必须先设上界再使用。
+constexpr size_t HEMING_MAX_PLAN_ID_BYTES = 128;
+constexpr size_t HEMING_MAX_APPROVAL_ID_BYTES = 128;
 
 /**
  * 和鸣对外 IPC 接口。
@@ -44,12 +48,17 @@ public:
      * @param collabId 输出：和鸣侧协作实例标识。
      * @return SHUYUAN_OK 成功；steps 超限返回 SHUYUAN_ERR_INVALID_PARAM；
      *         任务不存在返回 SHUYUAN_ERR_NOT_FOUND；
-     *         非属主且非特权返回 SHUYUAN_ERR_PERMISSION_DENIED。
+     *         非属主且非特权返回 SHUYUAN_ERR_PERMISSION_DENIED；
+     *         planId 超长返回 SHUYUAN_ERR_INVALID_PARAM。
      */
     virtual int32_t DispatchPlan(const std::string& planId, const std::string& steps,
         std::string& collabId) = 0;
 
-    /** 查询协作实例状态（dispatched / running / done / failed）。 */
+    /**
+     * 查询协作实例状态（dispatched / running / done / failed）。
+     * 只允许任务属主或 root / system 查询；不存在与无权返回同一个 -2。
+     * 记录表上限 4096 条，满时淘汰最早记录（之后查询旧 ID 返回 -2）。
+     */
     virtual int32_t GetCollabStatus(const std::string& collabId, std::string& status) = 0;
 
     /** 查询本层是否就绪（IPC 可响应）。进程启动 ≠ 服务就绪。 */
@@ -62,7 +71,7 @@ public:
      * 调用 PreAuthorizeWithApproval，凭证必须由同一主体/动作申请并经 root 确认。
      * 追加在接口末尾：不打乱既有虚表槽位。
      * @return SHUYUAN_OK 成功；其余同 DispatchPlan，另加凭证不通过返回
-     *         SHUYUAN_ERR_PERMISSION_DENIED。
+     *         SHUYUAN_ERR_PERMISSION_DENIED；approvalId 超长返回 SHUYUAN_ERR_INVALID_PARAM。
      */
     virtual int32_t DispatchPlanWithApproval(const std::string& planId, const std::string& steps,
         const std::string& approvalId, std::string& collabId) = 0;

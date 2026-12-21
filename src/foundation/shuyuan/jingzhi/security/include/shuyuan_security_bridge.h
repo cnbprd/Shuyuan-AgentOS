@@ -30,6 +30,13 @@ namespace Security {
 
 class LegacyPreAuthorizeBridge {
 public:
+    // 旧 IPC（PreAuthorize / RequestApproval / PreAuthorizeWithApproval）的输入上界。
+    // subject 进入审计 principal（十六进制落盘后翻倍），action 进入 argsDigest 与审计；
+    // 无上界时特权调用方可写出超过审计段上限的单条记录，导致下次启动回放失败并全量
+    // fail-closed。128/256 B 覆盖现有调用（最长是 "dispatch:" + 128 B taskId = 137 B）。
+    static constexpr size_t kMaxLegacySubjectBytes = 128;
+    static constexpr size_t kMaxLegacyActionBytes = 256;
+
     /**
      * 审批确认结果。安全核心不依赖 shuyuan_common.h：错误码由服务层映射，
      * 这样核心库可以在主机上独立编译、独立做红队用例。
@@ -53,14 +60,14 @@ public:
 
     /**
      * 处理旧 PreAuthorize 请求。
-     * @return false 仅当 action 为空；其余情况返回裁决并由调用方映射为 VERDICT_*。
+     * @return false 当 action 为空，或 subject/action 超过上界；其余情况返回裁决并由调用方映射为 VERDICT_*。
      */
     bool PreAuthorize(const std::string& subject, const std::string& action,
         int32_t callerUid, Verdict& verdict, std::string& reason);
 
     /**
      * 请求一次性审批：把 NEEDS_APPROVAL 裁决转成可消费凭证。
-     * @return false 仅当 action 为空；其余情况返回裁决，approvalId 只在 PENDING 时非空。
+     * @return false 当 action 为空，或 subject/action 超过上界；其余情况返回裁决，approvalId 只在 PENDING 时非空。
      */
     bool RequestApproval(const std::string& subject, const std::string& action, int32_t callerUid,
         Verdict& verdict, std::string& approvalId, std::string& effectDigest,

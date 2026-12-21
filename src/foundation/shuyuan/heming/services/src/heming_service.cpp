@@ -85,13 +85,18 @@ void HemingService::OnStop()
     HiLog::Info(LABEL, "HemingService::OnStop enter.");
     std::lock_guard<std::mutex> lock(mutex_);
     ready_ = false;
-    collabStatus_.clear();
+    collabTable_.Clear();
 }
 
 int32_t HemingService::DispatchPlan(const std::string& planId, const std::string& steps,
     std::string& collabId)
 {
     if (planId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    if (planId.size() > HEMING_MAX_PLAN_ID_BYTES) {
+        HiLog::Error(LABEL, "DispatchPlan rejected: planId bytes=%{public}zu limit=%{public}zu.",
+            planId.size(), HEMING_MAX_PLAN_ID_BYTES);
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     // steps 是第一版兼容字段：超过上限直接拒绝，避免无界文本进入协作实例；
@@ -133,22 +138,20 @@ int32_t HemingService::DispatchPlan(const std::string& planId, const std::string
     std::string candidate;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        collabSeq_++;
-        candidate = "C-" + std::to_string(3000 + collabSeq_);
-        collabStatus_[candidate] = "reserving";
+        candidate = collabTable_.Reserve(ownerUid);
     }
     // 派发资格的唯一判定点：审批中 / 终态 / 已派发别的协作实例都在灵台锁内被拒。
     const int32_t reserveRet = RequestDispatchReservation(planId, candidate);
     if (reserveRet != SHUYUAN_OK) {
         std::lock_guard<std::mutex> lock(mutex_);
-        collabStatus_.erase(candidate);
+        collabTable_.Cancel(candidate);
         HiLog::Error(LABEL, "DispatchPlan denied: plan=%{public}s reserve ret=%{public}d.",
             planId.c_str(), reserveRet);
         return reserveRet;
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        collabStatus_[candidate] = "dispatched";
+        collabTable_.MarkDispatched(candidate);
     }
     collabId = candidate;
     HiLog::Info(LABEL,
@@ -162,6 +165,18 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
     const std::string& steps, const std::string& approvalId, std::string& collabId)
 {
     if (planId.empty()) {
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    if (planId.size() > HEMING_MAX_PLAN_ID_BYTES) {
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval rejected: planId bytes=%{public}zu limit=%{public}zu.",
+            planId.size(), HEMING_MAX_PLAN_ID_BYTES);
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    if (approvalId.size() > HEMING_MAX_APPROVAL_ID_BYTES) {
+        HiLog::Error(LABEL,
+            "DispatchPlanWithApproval rejected: approvalId bytes=%{public}zu limit=%{public}zu.",
+            approvalId.size(), HEMING_MAX_APPROVAL_ID_BYTES);
         return SHUYUAN_ERR_INVALID_PARAM;
     }
     const size_t stepsBytes = steps.size();
@@ -221,14 +236,12 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
     std::string candidate;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        collabSeq_++;
-        candidate = "C-" + std::to_string(3000 + collabSeq_);
-        collabStatus_[candidate] = "reserving";
+        candidate = collabTable_.Reserve(ownerUid);
     }
     const int32_t reserveRet = RequestDispatchReservation(planId, candidate);
     if (reserveRet != SHUYUAN_OK) {
         std::lock_guard<std::mutex> lock(mutex_);
-        collabStatus_.erase(candidate);
+        collabTable_.Cancel(candidate);
         HiLog::Error(LABEL,
             "DispatchPlanWithApproval denied: plan=%{public}s approval=%{public}s reserve ret=%{public}d.",
             planId.c_str(), approvalId.c_str(), reserveRet);
@@ -236,7 +249,7 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        collabStatus_[candidate] = "dispatched";
+        collabTable_.MarkDispatched(candidate);
     }
     collabId = candidate;
     HiLog::Info(LABEL,
@@ -248,12 +261,12 @@ int32_t HemingService::DispatchPlanWithApproval(const std::string& planId,
 
 int32_t HemingService::GetCollabStatus(const std::string& collabId, std::string& status)
 {
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = collabStatus_.find(collabId);
-    if (it == collabStatus_.end()) {
+    // 非属主非特权：不存在与无权统一返回 -2，不暴露 collabId 是否属于别人。
+    if (!collabTable_.Get(collabId, callerUid, IsPrivilegedUid(callerUid), status)) {
         return SHUYUAN_ERR_NOT_FOUND;
     }
-    status = it->second;
     return SHUYUAN_OK;
 }
 

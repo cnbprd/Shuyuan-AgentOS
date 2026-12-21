@@ -102,6 +102,12 @@ std::string MapLegacyVerb(const std::string& normalized)
     return verb;
 }
 
+bool LegacyFieldsWithinBounds(const std::string& subject, const std::string& action)
+{
+    return subject.size() <= LegacyPreAuthorizeBridge::kMaxLegacySubjectBytes &&
+        action.size() <= LegacyPreAuthorizeBridge::kMaxLegacyActionBytes;
+}
+
 // 审计尾读是一行一条的文本视图；旧 Audit() 原文可由任意 uid 写入并允许换行/控制字符。
 // 若原样拼进返回行，调用方就能伪造额外的尾读行（例如冒充 root 道），所以输出前把
 // 换行、制表与 C0/DEL 控制字符压平，同时保留 UTF-8 非 ASCII 字节。
@@ -442,6 +448,11 @@ bool LegacyPreAuthorizeBridge::PreAuthorize(const std::string& subject,
         reason = "empty action";
         return false;
     }
+    if (!LegacyFieldsWithinBounds(subject, action)) {
+        verdict = Verdict::DENY;
+        reason = "legacy subject/action exceeds limit";
+        return false;
+    }
     const std::string normalized = NormalizeAction(action);
     std::lock_guard<std::mutex> lock(mutex_);
     if (auditFaulty_) {
@@ -481,6 +492,11 @@ bool LegacyPreAuthorizeBridge::RequestApproval(const std::string& subject,
     if (action.empty()) {
         verdict = Verdict::DENY;
         reason = "empty action";
+        return false;
+    }
+    if (!LegacyFieldsWithinBounds(subject, action)) {
+        verdict = Verdict::DENY;
+        reason = "legacy subject/action exceeds limit";
         return false;
     }
     const std::string normalized = NormalizeAction(action);
@@ -562,6 +578,11 @@ bool LegacyPreAuthorizeBridge::PreAuthorizeWithApproval(const std::string& subje
     if (action.empty()) {
         verdict = Verdict::DENY;
         reason = "empty action";
+        return false;
+    }
+    if (!LegacyFieldsWithinBounds(subject, action)) {
+        verdict = Verdict::DENY;
+        reason = "legacy subject/action exceeds limit";
         return false;
     }
     const std::string normalized = NormalizeAction(action);

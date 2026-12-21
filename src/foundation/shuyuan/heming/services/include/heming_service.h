@@ -5,9 +5,9 @@
 #ifndef SHUYUAN_HEMING_SERVICE_H
 #define SHUYUAN_HEMING_SERVICE_H
 
+#include "heming_collab_table.h"
 #include "heming_service_stub.h"
 #include "system_ability.h"
-#include <map>
 #include <mutex>
 #include <string>
 
@@ -37,8 +37,7 @@ public:
 
 private:
     std::mutex mutex_;
-    std::map<std::string, std::string> collabStatus_;
-    int32_t collabSeq_ = 0;
+    HemingCollabTable collabTable_;
     bool ready_ = false;
 };
 
