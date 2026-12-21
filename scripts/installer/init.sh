@@ -381,6 +381,20 @@ payload_image_verified() {
     return 1
 }
 
+# 返回清单校验阶段记录的哈希快照（不是写盘后重新读取源文件得到的哈希）。
+payload_image_sha() {
+    _sha_rest="$VERIFIED_IMAGE_SHAS"
+    while [ -n "$_sha_rest" ]; do
+        _sha_rest=${_sha_rest#|}
+        _sha_item=${_sha_rest%%|*}
+        case "$_sha_item" in
+            "images/$1:"*) printf '%s\n' "${_sha_item#*:}"; return 0 ;;
+        esac
+        _sha_rest=${_sha_rest#"$_sha_item"}
+    done
+    return 1
+}
+
 verify_payload_manifest() {
     MANIFEST="$PAYLOAD/SHA256SUMS"
     if [ -L "$MANIFEST" ] || [ ! -f "$MANIFEST" ]; then
@@ -398,6 +412,7 @@ verify_payload_manifest() {
         fail "payload images directory missing or symlink: $PAYLOAD/images"
     fi
     VERIFIED_IMAGES=""
+    VERIFIED_IMAGE_SHAS=""
     MANIFEST_ENTRIES=0
     # 末行没有换行时 read 会返回非零但已经赋值，必须处理该行；否则清单最后一项被静默跳过，
     # verify 阶段放行，直到分区写完才在 write_part 因未验证失败。
@@ -424,6 +439,11 @@ verify_payload_manifest() {
         case "${file#images/}" in
             ''|*/*) fail "payload SHA256SUMS path must be a direct file under images/: $file" ;;
         esac
+        # VERIFIED_IMAGES 用 "|" 分隔且 payload_image_verified 用子串匹配；改为与 syos-verify /
+        # flash_shuyuan 同口径的安全字符集，避免分隔符/通配符等特殊文件名进入校验名单。
+        case "${file#images/}" in
+            *[!A-Za-z0-9._-]*) fail "payload SHA256SUMS unsafe image name: $file" ;;
+        esac
         case "$VERIFIED_IMAGES" in
             *"|$file|"*) fail "payload SHA256SUMS duplicate entry: $file" ;;
         esac
@@ -435,13 +455,27 @@ verify_payload_manifest() {
         got=$(sha256sum "$PAYLOAD/$file" | cut -d' ' -f1)
         [ "$got" = "$sum" ] || fail "payload sha256 mismatch: $file"
         VERIFIED_IMAGES="${VERIFIED_IMAGES}|$file|"
+        VERIFIED_IMAGE_SHAS="${VERIFIED_IMAGE_SHAS}|$file:$sum|"
         MANIFEST_ENTRIES=$((MANIFEST_ENTRIES + 1))
         log "payload file ok: $file"
     done < "$MANIFEST"
     [ "$MANIFEST_ENTRIES" -gt 0 ] || fail "payload SHA256SUMS has no image entries"
 }
+
+# 固定要写入目标盘的系统分区镜像（p4/p5/p7 可缺省：留空或现场格式化）。
+# 必须在分区/写盘前确认这些镜像都已列入清单并校验通过，避免清单只列一个无关文件、
+# write_part 逐个 "absent -> skip" 后仍打印 SY_INSTALL_OK 留下一块不可启动的盘。
+verify_required_payload_images() {
+    for req in efi.img system.img vendor.img eng_system.img; do
+        payload_image_verified "$req" || fail "payload SHA256SUMS missing required image: images/$req"
+        if [ -L "$PAYLOAD/images/$req" ] || [ ! -f "$PAYLOAD/images/$req" ]; then
+            fail "required payload image missing or symlink: images/$req"
+        fi
+    done
+}
 cd "$PAYLOAD" || fail "cd payload"
 verify_payload_manifest
+verify_required_payload_images
 
 # 目标盘探测：只接受 NVMe 整盘（nvmeXnY，排除 nvmeXnYpZ 分区），
 # 不接受 sd*（那是安装 U 盘自身），也不写死 /dev/nvme0n1。
@@ -560,12 +594,28 @@ done
 write_part() {
     W_PN=$1
     W_IMG=$2
+    W_REQUIRED=${3:-optional}
     W_DEV="/dev/${TARGET}p${W_PN}"
-    if [ ! -f "$PAYLOAD/images/$W_IMG" ]; then
+    if [ -L "$PAYLOAD/images/$W_IMG" ] || [ ! -f "$PAYLOAD/images/$W_IMG" ]; then
+        if [ "$W_REQUIRED" = "required" ]; then
+            fail "required payload image missing or symlink: images/$W_IMG"
+        fi
         log "p$W_PN: images/$W_IMG absent -> skip (partition stays empty)"
         return 0
     fi
     payload_image_verified "$W_IMG" || fail "payload image not listed in verified SHA256SUMS: images/$W_IMG"
+    # 读回必须对照清单校验阶段保存的哈希快照；若写盘后重新 sha256 源文件，恶意/不稳定 U 盘
+    # 在确认后换内容时，写入与“源文件”会一起变成新内容，从而掩盖清单不符。
+    W_EXPECT=""
+    if command -v payload_image_sha >/dev/null 2>&1; then
+        W_EXPECT=$(payload_image_sha "$W_IMG" 2>/dev/null || true)
+    fi
+    if [ -n "$W_EXPECT" ]; then
+        case "$W_EXPECT" in
+            *[!0-9a-f]*) fail "invalid verified sha256 snapshot for images/$W_IMG" ;;
+        esac
+        [ "${#W_EXPECT}" -eq 64 ] || fail "invalid verified sha256 snapshot length for images/$W_IMG"
+    fi
     [ -b "$W_DEV" ] || fail "missing partition device $W_DEV"
     set -- $(wc -c < "$PAYLOAD/images/$W_IMG")
     W_SIZE=$1
@@ -592,17 +642,20 @@ write_part() {
     W_SRC=$(sha256sum "$PAYLOAD/images/$W_IMG" | cut -d' ' -f1)
     W_GOT=$(head -c "$W_SIZE" "$W_DEV" | sha256sum | cut -d' ' -f1)
     [ "$W_SRC" = "$W_GOT" ] || fail "readback sha256 mismatch p$W_PN ($W_IMG)"
-    log "p$W_PN: readback sha256 ok $W_SRC"
+    if [ -n "$W_EXPECT" ] && [ "$W_GOT" != "$W_EXPECT" ]; then
+        fail "readback sha256 mismatch verified manifest hash p$W_PN ($W_IMG)"
+    fi
+    log "p$W_PN: readback sha256 ok $W_GOT"
 }
 
 # 分区与镜像对应关系来自 policy/partition.json（构建 build-install-usb-image.sh 时写入）。
 # p1=efi.img p2=system.img p3=vendor.img p4=sys_prod(img 缺) p5=chip_prod(img 缺) p6=eng_system.img p7=userdata(img 缺)
-write_part 1 efi.img
-write_part 2 system.img
-write_part 3 vendor.img
+write_part 1 efi.img required
+write_part 2 system.img required
+write_part 3 vendor.img required
 write_part 4 sys_prod.img
 write_part 5 chip_prod.img
-write_part 6 eng_system.img
+write_part 6 eng_system.img required
 write_part 7 userdata.img
 
 # 目标盘 p1 已写入的是目标系统专用 efi.img（内含 grub.cfg 指向 nvme0n1p2/3/7 与 vmlinux.efi/ramdisk.img），
