@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | 1 | `00-prepare-env.sh` | 安装编译基础依赖、git-lfs | 有 sudo 权限 |
 | 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、校验 `bootpic.zip`、下载预编译 | 已完成步骤 1 |
-| 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件 | 已完成步骤 2 |
+| 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件；结束后调用 `loongarch/post-build-sign-hook.sh`（P2 签名预留空实现，不读私钥、不改产物） | 已完成步骤 2 |
 | 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
 | 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补 `--file_context`，让构建期写入 SELinux 标签 | 已同步源码（幂等，带备份） |
@@ -30,8 +30,10 @@
 | 20 | `loongarch/check-bootpic.sh [OHOS_ROOT]` | 只读检查 `data/bootpic.zip` 不是 Git LFS 指针，且是真实 ZIP、`config.json` 的 `FrameRate` 为 30/60 | 已同步源码，安装 `unzip` |
 | 21 | `loongarch/check-image-selinux.sh [OHOS_ROOT] [OUT_DIR]` | 只读检查 system/vendor 的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里 `init_exec`/`samain_exec`/`vendor_etc_file` xattr；vendor 的 fstab 先查 `fstab.qemu...`/`fstab.ls3a5000`，找不到再扫 `/etc/fstab*` | 已同步源码；镜像检查需 `debugfs` |
 | 22 | `loongarch/patch-3a6000-flash-tool.py [OHOS_ROOT] [--dry-run]` | 幂等修补 3A6000 `flash_tool/flash.sh`：写 GPT type 码、`-p` 跳过分区时仍推进 `part_num`、依赖检查补 `partprobe`/`blockdev`；改前备份 | 已同步 `vendor/loongson`；只改脚本，不碰磁盘 |
-| 23 | `loongarch/check-3a6000-flash-tool.sh [OHOS_ROOT]` | 只读检查刷机脚本是否已修两处缺陷、`part_num` 自增顺序、`partition_config.json` 类型码；PASS 后才允许上真机 | 已同步 `vendor/loongson` |
+| 23 | `loongarch/check-3a6000-flash-tool.sh [OHOS_ROOT]` | 只读检查刷机脚本：非注释 `REQUIRED_TOOLS` 含 `partprobe`/`blockdev`、有效 GPT type 命令、`write_images_to_device()` 非注释 `part_num` 自增顺序且无残留 `((part_num++))`、`partition_config.json` 为对象且 `partitions` 非空数组、每项 `type` 为 4 位十六进制（优先 jq，无 jq 回退 python3）；PASS 后才允许上真机 | 已同步 `vendor/loongson` |
 | 24 | `loongarch/check-3a6000-p0-image.sh [IMAGES_DIR]` | 只读检查 3A6000 镜像载荷：`init`/`sa_main`/`shuyuan_status`、五层 service cfg + `/system/profile/*_service.json` + 五只 service 库、`shuyuan_boot.cfg` 五层与自证启动行、`shuyuan_token_init.cfg` 建目录、`shuyuan_verify.cfg` 精确 `shuyuan_client` 域、vendor fstab，并校验 `shuyuan_status` 为 ELF64 且全部 `NEEDED` 库可解析（含符号链接目标与 `chipset-pub-sdk`）；不检查内核/UEFI/磁盘 | 已构建 `ls3a5000` 镜像；需 `debugfs`/`readelf` |
+
+> 安全启动与分发架构预留（P2，当前不启用签名）：见 `docs/SECURE_BOOT_AND_DISTRIBUTION.md`。
 
 示例（WSL2 内）：
 
