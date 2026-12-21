@@ -22,7 +22,7 @@
 3. **选择目标 U 盘**：手机通过 OTG 连接 U 盘后点“刷新 USB 设备”。只枚举 USB Mass Storage (BOT) 整盘设备（class 0x08 / subclass 0x06 / protocol 0x50），要求逻辑块 512 字节、容量 ≥ 4 GiB。
 4. **写入设置**：固定 `GPT + UEFI (non-CSM) + DD raw`；默认开启“写入后读回校验（SHA-256）”。
 5. **点击“开始制作安装 U 盘”**：先弹写入前提醒（包含上机启动提示：关闭 Secure Boot 与 CSM；`继续写入（清空该 U 盘）` / `取消`），再弹出 `INSTALL` 二次确认输入框（仅大写 `INSTALL` 可解锁）。
-6. **写入 + 读回校验**：按 BOT CBW/CSW 协议 `WRITE(10)` 分块写入（每次 256 扇区 = 128 KiB），`SYNCHRONIZE CACHE(10)` 刷盘后，可选 `READ(10)` 读回整盘计算 SHA-256 与镜像比对。进度与运行日志显示在界面底部。
+6. **写入 + 读回校验**：按 BOT CBW/CSW 协议 `WRITE(10)` 分块写入（每次 256 扇区 = 128 KiB），每块同时累计源镜像 SHA-256，写入循环结束后与期望值复核一致才发 `SYNCHRONIZE CACHE(10)` 刷盘，随后可选 `READ(10)` 读回整盘计算 SHA-256 与镜像比对。CSW 必须签名/标签/status 正确且 `residue == 0`，非零残留一律报错；写前校验镜像大小为正且 512 对齐、不超过 U 盘容量、期望 SHA-256 为 64 位十六进制；`open()` 在 TUR/探测失败时释放接口并关闭管道。进度与运行日志显示在界面底部。
 
 ## 构建
 
@@ -48,6 +48,7 @@ Set-Location -LiteralPath 'F:\ShuyuanAgent OS\scripts\installer\openharmony'
   - `openharmony-main.png`：主界面（镜像卡片、目标 U 盘卡片、写入设置、开始按钮）。
   - `openharmony-second-warning.png`：未选镜像点“开始”时的拦截提示“未选择镜像”。
 - 模拟器解锁备注：模拟器启动后黑屏需先 `hdc shell power-shell wakeup`，再 `uitest uiInput swipe 640 2400 640 500 400` 解锁；否则 `aa start` 会报 `10106102`（锁屏无法自动解锁）。
+- 2026-12-21 写入器加固：DevEco 26.0.1 `hvigorw assembleHap` 重新构建 `BUILD SUCCESSFUL`（`entry-default-unsigned.hap`）；将新旧 `UsbBotWriter.ets` 用 TypeScript 转译后配 mock USB/fs/crypto 做 host 旧/新对比 `11/11 PASS`（CSW `residue` 非零、100 B 非对齐、超过容量、非法 SHA、写入中篡改源文件且 `verify=false` 五项旧成功→新拒绝；正常写入与读回不一致/CSW status/tag/sig 回归保持）。仍是编译与 host 逻辑测试，**未接真实 USB BOT 设备**。
 
 ## 未验证 / 边界
 

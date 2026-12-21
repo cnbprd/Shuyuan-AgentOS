@@ -45,7 +45,8 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
 ## 安全约束
 
 - 仅接受 `diskutil list external physical` 中的 `/dev/diskN` 整盘；拒绝分区、内置盘、容量 < 4 GiB 或小于镜像的盘。
-- 拒绝镜像文件位于目标 U 盘自身（比较 `df -P` 源设备经 `diskutil info` 解析出的 `Part of Whole`）。
+- 拒绝镜像文件位于目标 U 盘自身（比较 `df -P` 源设备经 `diskutil info` 解析出的 `Part of Whole`；`diskutil info` 失败时用 `sed -E` 将 `/dev/diskNs...` 归一为 `/dev/diskN`，仍无法解析即拒绝）。
+- 拒绝当前 macOS 启动根盘：GUI 选盘后与提权写盘前均用 `df -P /` 解析根盘整盘标识并与目标比较，`df` 失败/输出为空/整盘解析失败一律拒绝写入；镜像所在盘 `df -P` 失败或为空同样 fail-closed。
 - 启动警告、写入前提醒、`INSTALL` 二次确认三层确认，危险弹窗默认按钮均为取消。
 - 日志写入 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`；提权阶段通过 `--log` 写同一文件。
 
@@ -63,6 +64,7 @@ python3 scripts/installer/macos/build-macos-package.py
 ## 已测试范围与未实测边界
 
 - 已在 Linux/WSL 上验证：`bash -n` 语法、`--check-image` 校验逻辑（调用内置 Perl 校验器，真实镜像 SHA-256 与 GPT 校验通过）、`--version`；`shuyuan-verify-image.pl` 与 Python 版校验结果一致。
+- 2026-12-21 新增 WSL mock `diskutil/df` 函数级旧/新对比 harness `11/11 PASS`：`df -P` 镜像/根盘失败或为空、`diskutil` 失败时镜像在目标盘/根盘用 `/dev/diskN` 回退解析、目标即当前根盘等旧版放行场景现均拒绝；镜像在目标盘与 APFS 快照源仍拦截。该结果不是真实 macOS 运行证据。
 - **未在真实 macOS 上运行/实测 GUI、AppleScript 弹窗、`diskutil` 枚举、`osascript` 提权与真实 U 盘写入**（当前构建环境为 Windows）。首次在 Mac 上使用前，请先在“磁盘工具”确认目标外接盘型号并备份数据；不要在装有数据的硬盘上测试。
 - 应用未签名/未公证；不包含 Apple 私有框架，全部调用系统自带命令（/bin/bash 3.2 兼容、osascript、diskutil、dd、shasum、perl、head、tail、awk、sed）。
 

@@ -24,6 +24,8 @@ CHECK_IMAGE=0
 GUI=0
 ALLOW_NON_USB=0
 LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/shuyuan-usb-maker/usb-maker.log}"
+GUI_ACTIVE=0
+GUI_ZENITY=""
 
 IMAGE_SIZE=0
 IMAGE_SHA=""
@@ -66,6 +68,7 @@ log_file_setup() {
   if [[ -n "${LOG_FILE}" ]]; then
     mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
     touch "${LOG_FILE}" 2>/dev/null || true
+    chmod 600 "${LOG_FILE}" 2>/dev/null || true
   fi
 }
 
@@ -81,7 +84,13 @@ log() {
 }
 info() { log "INFO $*"; }
 warn() { log "WARN $*"; }
-die()  { log "FAIL $*"; exit 1; }
+die()  {
+  log "FAIL $*"
+  if [[ "${GUI_ACTIVE}" -eq 1 && -n "${GUI_ZENITY}" && -x "${GUI_ZENITY}" ]]; then
+    "${GUI_ZENITY}" --error --title='枢元 OS 安装 U 盘制作工具' --width=560 --text="操作已中止：$*" >/dev/null 2>&1 || true
+  fi
+  exit 1
+}
 
 require_cmd() {
   local c
@@ -138,7 +147,7 @@ disk_kname() { basename "$1"; }
 
 is_usb_disk() {
   local dev="$1" tran="" rm="" link=""
-  tran="$(lsblk -ndo TRAN -- "${dev}" 2>/dev/null | tr -d ' ' || true)"
+  tran="$(lsblk -ndo TRAN -- "${dev}" 2>/dev/null | tr -d '[:space:]')" || return 1
   rm="$(cat "/sys/block/$(disk_kname "${dev}")/removable" 2>/dev/null || echo 0)"
   link="$(readlink -f "/sys/block/$(disk_kname "${dev}")" 2>/dev/null || true)"
   if [[ "${tran}" == "usb" ]]; then
@@ -187,17 +196,29 @@ cmd_list() {
   fi
 }
 
-# 将 /dev/sdX1、/dev/mapper/... 解析为其底层整盘设备路径（如 /dev/sda）。
+# 将 /dev/sdX1、/dev/mapper/...、btrfs 子卷 /dev/sda1[/@] 解析为其底层整盘设备路径（如 /dev/sda）。
+# 查询失败或无法回溯到整盘时返回非零，由调用方 fail-closed 中止，绝不把分区名当整盘名返回。
 backing_disk_of() {
-  local src="$1" bottom=""
-  if [[ ! -b "${src}" ]]; then
-    return 1
-  fi
-  bottom="$(lsblk -s -nr -o NAME,TYPE -- "${src}" 2>/dev/null | awk '$2=="disk" {print $1; exit}')"
-  if [[ -z "${bottom}" ]]; then
-    bottom="$(basename "$(readlink -f "${src}")")"
-  fi
-  printf '/dev/%s\n' "${bottom}"
+  local src="$1" real="" chain="" line name kind cand=""
+  [[ -n "${src}" ]] || return 1
+  src="${src%%\[*}"
+  real="$(readlink -f -- "${src}" 2>/dev/null)" || return 1
+  [[ -b "${real}" ]] || return 1
+  chain="$(lsblk -s -nr -o NAME,TYPE -- "${real}" 2>/dev/null)" || return 1
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    read -r name kind <<<"${line}" || true
+    if [[ "${kind}" == "disk" ]]; then
+      case "${name}" in
+        /dev/*) cand="${name}" ;;
+        *) cand="/dev/${name}" ;;
+      esac
+      cand="$(readlink -f -- "${cand}" 2>/dev/null || printf '%s' "${cand}")"
+      printf '%s\n' "${cand}"
+      return 0
+    fi
+  done <<<"${chain}"
+  return 1
 }
 
 check_device() {
@@ -213,10 +234,12 @@ check_device() {
       die "${DEVICE} 是虚拟/特殊块设备（${kname}），拒绝写入" ;;
   esac
 
-  type="$(lsblk -ndo TYPE -- "${DEVICE}" 2>/dev/null | tr -d ' ' || true)"
+  type="$(lsblk -ndo TYPE -- "${DEVICE}" 2>/dev/null | tr -d '[:space:]')" \
+    || die "lsblk 无法读取设备类型: ${DEVICE}"
   [[ "${type}" == "disk" ]] || die "${DEVICE} 不是整盘设备（TYPE=${type:-unknown}），不要指定分区"
 
-  tran="$(lsblk -ndo TRAN -- "${DEVICE}" 2>/dev/null | tr -d ' ' || true)"
+  tran="$(lsblk -ndo TRAN -- "${DEVICE}" 2>/dev/null | tr -d '[:space:]')" \
+    || die "lsblk 无法读取设备传输类型: ${DEVICE}"
   if ! is_usb_disk "${DEVICE}"; then
     if [[ "${ALLOW_NON_USB}" -eq 1 ]]; then
       warn "设备传输类型为 ${tran:-unknown}，不是 USB；已按 --allow-non-usb 放行，请确认没有选错盘"
@@ -225,33 +248,64 @@ check_device() {
     fi
   fi
 
-  # 任何子分区/卷被挂载都拒绝。
-  if lsblk -nr -o MOUNTPOINT -- "${DEVICE}" 2>/dev/null | grep -q '[^[:space:]]'; then
+  # 任何子分区/卷被挂载都拒绝。先完整捕获 lsblk 输出再匹配：
+  # 旧写法 `lsblk | grep -q` 在输出较大时会让 grep 提前退出、lsblk 收到 SIGPIPE(141)，
+  # pipefail 下 if 条件变假，反而把“已挂载”当成“未挂载”放行。
+  local mountpoints
+  mountpoints="$(lsblk -nr -o MOUNTPOINT -- "${DEVICE}")" \
+    || die "lsblk 无法读取挂载状态: ${DEVICE}"
+  if grep -q '[^[:space:]]' <<<"${mountpoints}"; then
     die "${DEVICE} 或其分区当前已挂载，请先卸载（umount）后重试"
   fi
 
-  # swap / LVM / LUKS / RAID / 文件系统线索。
-  local fstypes holders
-  fstypes="$(lsblk -nr -o FSTYPE -- "${DEVICE}" 2>/dev/null || true)"
+  # swap / LVM / LUKS / RAID / 文件系统线索：查询失败一律 fail-closed。
+  local fstypes devtypes holders_out blocks blk holder_dir
+  fstypes="$(lsblk -nr -o FSTYPE -- "${DEVICE}")" \
+    || die "lsblk 无法读取文件系统类型: ${DEVICE}"
   if grep -qE '^(swap|LVM2_member|crypto_LUKS|linux_raid_member|zfs_member|bcache)$' <<<"${fstypes}"; then
     die "${DEVICE} 或其分区是 swap/LVM/LUKS/RAID/ZFS/BCache 成员，拒绝写入"
+  fi
+  devtypes="$(lsblk -nr -o TYPE -- "${DEVICE}")" \
+    || die "lsblk 无法读取子设备类型列表: ${DEVICE}"
+  if grep -Eq '^(lvm|crypt|raid[0-9]*)$' <<<"${devtypes}"; then
+    die "${DEVICE} 含 LVM/crypt/RAID 上层设备，拒绝写入"
   fi
   if [[ -r "/proc/swaps" ]] && grep -qE "^${DEVICE}([0-9]+)?[[:space:]]" /proc/swaps 2>/dev/null; then
     die "${DEVICE} 正被用作 swap，拒绝写入"
   fi
-  holders="/sys/block/${kname}/holders"
-  if [[ -d "${holders}" ]] && [[ -n "$(ls -A "${holders}" 2>/dev/null || true)" ]]; then
-    die "${DEVICE} 正被上层设备占用（$(ls -A "${holders}" | tr '\n' ' ')），拒绝写入"
-  fi
+  blocks="$(lsblk -nr -o NAME -- "${DEVICE}")" \
+    || die "lsblk 无法枚举 ${DEVICE} 的子设备，拒绝写入"
+  while IFS= read -r blk; do
+    [[ -n "${blk}" ]] || continue
+    blk="${blk##*/}"
+    holder_dir="/sys/class/block/${blk}/holders"
+    if [[ ! -d "${holder_dir}" ]]; then
+      die "无法确认 ${blk} 是否被上层设备占用（缺少 ${holder_dir}），拒绝写入"
+    fi
+    if ! holders_out="$(ls -A -- "${holder_dir}" 2>&1)"; then
+      die "无法读取 ${blk} 的 holder 列表: ${holders_out}"
+    fi
+    if [[ -n "${holders_out}" ]]; then
+      die "${DEVICE} 的 ${blk} 正被上层设备占用（$(printf '%s' "${holders_out}" | tr '\n' ' ')），拒绝写入"
+    fi
+  done <<<"${blocks}"
 
-  # 排除系统根盘及常见系统挂载点所在整盘。
+  # 排除系统根盘及常见系统挂载点所在整盘。findmnt/设备链解析失败一律拒绝，
+  # 不再用 `|| true`/`head` 管道把查询失败伪装成“未挂载系统盘”。
   local mp src disk
   for mp in / /boot /boot/efi /home /usr /var; do
-    src="$(findmnt -n -o SOURCE --target "${mp}" 2>/dev/null | head -n1 || true)"
-    [[ -n "${src}" && -b "${src}" ]] || continue
-    disk="$(backing_disk_of "${src}" || true)"
-    if [[ -n "${disk}" && "${disk}" == "${DEVICE}" ]]; then
-      die "拒绝写入系统盘：${mp} 挂载在 ${src}（底层整盘 ${disk}）"
+    [[ -e "${mp}" ]] || continue
+    src="$(findmnt -n -o SOURCE --target "${mp}" 2>/dev/null)" \
+      || die "无法读取系统挂载点 ${mp} 的源设备，拒绝写入"
+    src="${src%%$'\n'*}"
+    [[ -n "${src}" ]] || die "无法确定系统挂载点 ${mp} 的源设备，拒绝写入"
+    src="${src%%\[*}"
+    if [[ -b "${src}" ]]; then
+      disk="$(backing_disk_of "${src}")" \
+        || die "无法解析系统挂载点 ${mp} 的源设备链: ${src}，拒绝写入"
+      if [[ "${disk}" == "${DEVICE}" ]]; then
+        die "拒绝写入系统盘：${mp} 挂载在 ${src}（底层整盘 ${disk}）"
+      fi
     fi
   done
 
@@ -324,11 +378,16 @@ verify_image() {
 
 check_image_not_on_target() {
   [[ -n "${IMAGE}" && -n "${DEVICE}" && -b "${DEVICE}" ]] || return 0
-  local src img_disk
-  src="$(df -P -- "${IMAGE}" 2>/dev/null | awk 'NR==2{print $1}' || true)"
-  if [[ -n "${src}" && -b "${src}" ]]; then
-    img_disk="$(backing_disk_of "${src}" || true)"
-    if [[ -n "${img_disk}" && "${img_disk}" == "${DEVICE}" ]]; then
+  local df_out src img_disk
+  df_out="$(df -P -- "${IMAGE}" 2>/dev/null)" \
+    || die "无法判断镜像文件所在磁盘（df 失败），拒绝继续"
+  src="$(awk 'NR==2{print $1}' <<<"${df_out}")"
+  [[ -n "${src}" ]] || die "无法解析镜像文件所在磁盘（df 输出为空），拒绝继续"
+  src="${src%%\[*}"
+  if [[ -b "${src}" ]]; then
+    img_disk="$(backing_disk_of "${src}")" \
+      || die "无法解析镜像所在设备链: ${src}，拒绝继续"
+    if [[ "${img_disk}" == "${DEVICE}" ]]; then
       die "镜像文件位于目标 U 盘本身（${DEVICE}）上，写入会破坏源镜像；请先把镜像拷到本机硬盘"
     fi
   fi
@@ -376,12 +435,14 @@ EOF
 }
 
 unmount_target() {
-  local name mp m
+  local mps m
+  mps="$(lsblk -nr -o MOUNTPOINT -- "${DEVICE}")" \
+    || die "lsblk 无法读取挂载点，拒绝写入"
   while IFS= read -r m; do
     [[ -n "${m}" ]] || continue
     warn "发现挂载点 ${m}，尝试卸载"
     umount "${m}" 2>/dev/null || die "卸载 ${m} 失败，请手动 umount 后重试"
-  done < <(lsblk -nr -o MOUNTPOINT -- "${DEVICE}" 2>/dev/null | grep -v '^[[:space:]]*$' || true)
+  done <<<"${mps}"
 }
 
 write_image() {
@@ -488,6 +549,8 @@ gui_main() {
     exit 0
   fi
   log "用户已确认启动警告"
+  GUI_ACTIVE=1
+  GUI_ZENITY="${ZENITY}"
 
   local start_dir candidate
   candidate="${IMAGE:-}"
@@ -569,7 +632,7 @@ gui_main() {
   rm -f "${logf}" 2>/dev/null || true
   touch "${logf}" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-gui-$$.log"
   touch "${logf}"
-  chmod 666 "${logf}" 2>/dev/null || true
+  chmod 600 "${logf}" 2>/dev/null || true
 
   warn "开始 GUI 写入：设备 ${DEVICE}，镜像 ${IMAGE}"
   if [[ "${EUID}" -ne 0 ]]; then
@@ -660,7 +723,7 @@ main() {
     if gui_main; then exit 0; else GUI=0; fi
   fi
 
-  require_cmd lsblk dd sync sha256sum
+  require_cmd lsblk dd sync sha256sum findmnt readlink df awk
   if [[ -z "${DEVICE}" ]]; then
     run_interactive_cli
   else

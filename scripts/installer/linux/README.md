@@ -51,6 +51,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 - 自动排除 `/`、`/boot`、`/boot/efi`、`/home`、`/usr`、`/var` 所在底层整盘。
 - 拒绝容量 < 4 GiB 或小于镜像的设备。
 - 拒绝镜像文件位于目标 U 盘自身（避免写入破坏源镜像）。
+- 设备/镜像位置检查 fail-closed：`lsblk` 的挂载点/FSTYPE/TYPE/NAME/TRAN、`findmnt` 系统挂载来源、`df -P` 镜像所在盘与整盘回溯任一失败或输出为空即拒绝；挂载点先完整捕获再匹配，避免 `| grep -q` 的 SIGPIPE 误判；每个块设备及其分区 `/sys/class/block/<blk>/holders` 必须存在、可读且为空；btrfs 子卷后缀（如 `/dev/sdb1[/@]`）会剥离后解析。GUI 预检失败会弹出 zenity 错误框，GUI 日志权限为 `600`。
 - 镜像校验：≥4096 B 且 512 字节整数倍、MBR 55AA、`EFI PART`、主 GPT 头 CRC32、分区表项 CRC32、p1 EFI System GUID、`alternateLBA = 总扇区-1`、备份 GPT 头 CRC32；若存在 `<image>.sha256` 必须匹配，否则仍计算 SHA-256 并警告。
 - 写入命令：`dd if=镜像 of=整盘 bs=4M conv=fsync status=progress`，随后 `sync`、`blockdev --flushbufs`、`partprobe`/`blockdev --rereadpt`，并用 `sgdisk` 复核 p1 = EF00；读回用 `dd if=整盘 bs=4M iflag=count_bytes,skip_bytes count=镜像大小 | sha256sum` 与镜像 SHA-256 比对。
 - 日志：`~/.local/state/shuyuan-usb-maker/usb-maker.log`（可用 `--log` 或 `SHUYUAN_USB_MAKER_LOG` 覆盖）。
@@ -63,6 +64,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 ## 已测试范围与未实测边界
 
 - 已在 WSL Ubuntu 22.04 上验证：脚本语法、真实 `shuyuan-install-usb.img`（2,949,661,184 B，SHA-256 `5a758bbc...a50a7`）的镜像校验、无 USB 设备时的 `--list` 文案、失败退出码。
+- 2026-12-21 新增 mock `lsblk/findmnt/df/blockdev` 旧/新对比 harness `14/14 PASS`：挂载/FSTYPE/TYPE/NAME 查询失败、挂载 10 万行 SIGPIPE、findmnt/df 失败、根盘设备链失败、btrfs 镜像在目标盘等旧版放行场景现均拒绝；GUI 预检失败弹出 zenity 错误框。该结果仍是 mock，不是真实 U 盘写入证据。
 - **未在真实 Linux 桌面 + 真实 U 盘上实测 GUI 与写入**；`pkexec` 授权弹窗、zenity 进度条和真实块设备读回需在目标 Linux 发行版上验证。不要拿装有数据的硬盘测试。
 
 ## 常见问题

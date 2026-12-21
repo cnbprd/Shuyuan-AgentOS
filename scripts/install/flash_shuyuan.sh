@@ -51,6 +51,29 @@ EOF
 
 error() { echo "[FAIL] $*" >&2; exit 1; }
 
+backing_disk_of() {
+    local src="$1" real="" chain="" line name kind cand=""
+    [[ -n "$src" ]] || return 1
+    src="${src%%\[*}"
+    real="$(readlink -f "$src" 2>/dev/null)" || return 1
+    [[ -b "$real" ]] || return 1
+    chain="$(lsblk -s -nr -o NAME,TYPE -- "$real" 2>/dev/null)" || return 1
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        read -r name kind <<<"$line" || true
+        if [[ "$kind" == "disk" ]]; then
+            case "$name" in
+                /dev/*) cand="$name" ;;
+                *) cand="/dev/$name" ;;
+            esac
+            cand="$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")"
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done <<<"$chain"
+    return 1
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -d|--device) DEVICE="${2:-}"; shift 2 ;;
@@ -76,21 +99,32 @@ fi
 [[ -x "$BASE_DIR/flash_tool/flash.sh" || -f "$BASE_DIR/flash_tool/flash.sh" ]] || error "缺少 flash_tool/flash.sh"
 command -v python3 >/dev/null 2>&1 || error "缺少 python3"
 command -v lsblk >/dev/null 2>&1 || error "缺少 lsblk"
+command -v findmnt >/dev/null 2>&1 || error "缺少 findmnt"
 
 # 只接受整盘块设备；先按名字拒绝分区，再检查块设备存在
 if [[ ! "$DEVICE" =~ ^/dev/(nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+|hd[a-z]+|xvd[a-z]+)$ ]]; then
     error "只接受整盘块设备（如 /dev/nvme0n1、/dev/sdX），不接受分区或其他路径: $DEVICE"
 fi
-DEV="$(readlink -f "$DEVICE" 2>/dev/null || echo "$DEVICE")"
+DEV="$(readlink -f "$DEVICE" 2>/dev/null)" || error "无法解析设备路径: $DEVICE"
 if [[ ! "$DEV" =~ ^/dev/(nvme[0-9]+n[0-9]+|sd[a-z]+|vd[a-z]+|hd[a-z]+|xvd[a-z]+)$ ]]; then
     error "解析后的设备不是支持的整盘块设备: $DEV"
 fi
 [[ -b "$DEV" ]] || error "设备不存在或不是块设备: $DEV"
 
-MODEL="$(lsblk -dno MODEL "$DEV" 2>/dev/null | head -1 | xargs || true)"
-SERIAL="$(lsblk -dno SERIAL "$DEV" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
-SIZE="$(lsblk -dno SIZE "$DEV" 2>/dev/null | head -1 | xargs || true)"
-SIZE_BYTES="$(lsblk -dbno SIZE "$DEV" 2>/dev/null | head -1 | tr -d '[:space:]' || echo 0)"
+first_line() {
+    printf '%s\n' "${1%%$'\n'*}"
+}
+
+# 磁盘元数据查询失败一律中止，不能拿空串/0 继续做安全判断。
+MODEL_RAW="$(lsblk -dno MODEL "$DEV" 2>/dev/null)" || error "无法读取目标盘型号: $DEV"
+SERIAL_RAW="$(lsblk -dno SERIAL "$DEV" 2>/dev/null)" || error "无法读取目标盘序列号: $DEV"
+SIZE_RAW="$(lsblk -dno SIZE "$DEV" 2>/dev/null)" || error "无法读取目标盘容量描述: $DEV"
+SIZE_BYTES_RAW="$(lsblk -dbno SIZE "$DEV" 2>/dev/null)" || error "无法读取目标盘字节容量: $DEV"
+MODEL="$(first_line "$MODEL_RAW" | xargs || true)"
+SERIAL="$(first_line "$SERIAL_RAW" | tr -d '[:space:]')"
+SIZE="$(first_line "$SIZE_RAW" | xargs || true)"
+SIZE_BYTES="$(first_line "$SIZE_BYTES_RAW" | tr -d '[:space:]')"
+[[ "$SIZE_BYTES" =~ ^[0-9]+$ ]] || error "目标盘字节容量无效: ${SIZE_BYTES:-unknown}"
 echo "== 目标盘 =="
 echo "device: $DEV"
 echo "model:  ${MODEL:-unknown}"
@@ -104,27 +138,53 @@ m = json.load(open(sys.argv[1], encoding="utf-8"))
 print(int(m.get("requires", {}).get("min_disk_gb", 0)))
 PY
 )"
-if [[ "$MIN_GB" -gt 0 && "$SIZE_BYTES" -gt 0 ]]; then
+if [[ "$MIN_GB" -gt 0 ]]; then
     MIN_BYTES=$((MIN_GB * 1024 * 1024 * 1024))
-    [[ "$SIZE_BYTES" -ge "$MIN_BYTES" ]] || error "目标盘容量不足：需要至少 ${MIN_GB} GiB"
+    [[ "$SIZE_BYTES" -ge "$MIN_BYTES" ]] || error "目标盘容量不足：需要至少 ${MIN_GB} GiB（实际 ${SIZE_BYTES} B）"
 fi
 
-# 拒绝已挂载、swap、holder、lvm/crypt/raid 成员
-MOUNTS="$(lsblk -nr -o MOUNTPOINT "$DEV" 2>/dev/null | sed '/^[[:space:]]*$/d' || true)"
-[[ -z "$MOUNTS" ]] || error "目标盘或其分区已挂载：$MOUNTS"
-if lsblk -nr -o FSTYPE "$DEV" 2>/dev/null | grep -qx 'swap'; then
-    error "目标盘或其分区包含 swap"
+# 拒绝已挂载、swap、holder、lvm/crypt/raid 成员。所有 lsblk 查询失败都 fail-closed。
+MOUNTS="$(lsblk -nr -o MOUNTPOINT "$DEV" 2>/dev/null)" || error "lsblk 无法读取挂载状态: $DEV"
+if grep -q '[^[:space:]]' <<<"$MOUNTS"; then
+    error "目标盘或其分区已挂载：$MOUNTS"
 fi
-if lsblk -nr -o TYPE "$DEV" 2>/dev/null | grep -Eq '^(lvm|crypt|raid[0-9]*)$'; then
-    error "目标盘含 LVM/crypt/RAID 成员"
+FSTYPES="$(lsblk -nr -o FSTYPE "$DEV" 2>/dev/null)" || error "lsblk 无法读取文件系统类型: $DEV"
+if grep -qE '^(swap|LVM2_member|crypto_LUKS|linux_raid_member|zfs_member|bcache)$' <<<"$FSTYPES"; then
+    error "目标盘或其分区包含 swap/LVM/LUKS/RAID/ZFS/BCache 成员"
 fi
+DEVTYPES="$(lsblk -nr -o TYPE "$DEV" 2>/dev/null)" || error "lsblk 无法读取设备类型列表: $DEV"
+if grep -Eq '^(lvm|crypt|raid[0-9]*)$' <<<"$DEVTYPES"; then
+    error "目标盘含 LVM/crypt/RAID 上层设备"
+fi
+if [[ -r /proc/swaps ]] && grep -qE "^${DEV}([0-9]+)?[[:space:]]" /proc/swaps 2>/dev/null; then
+    error "目标盘正被用作 swap，拒绝写入"
+fi
+BLOCKS="$(lsblk -nr -o NAME "$DEV" 2>/dev/null)" || error "lsblk 无法枚举目标盘子设备: $DEV"
 while IFS= read -r blk; do
     [[ -n "$blk" ]] || continue
+    blk="${blk##*/}"
     holder_dir="/sys/class/block/${blk}/holders"
-    if [[ -d "$holder_dir" ]] && [[ -n "$(ls -A "$holder_dir" 2>/dev/null || true)" ]]; then
-        error "目标盘或其分区存在 holder: $blk"
+    [[ -d "$holder_dir" ]] || error "无法确认 ${blk} 是否被占用（缺少 ${holder_dir}），拒绝写入"
+    holders_out="$(ls -A "$holder_dir" 2>&1)" || error "无法读取 ${blk} 的 holder 列表: $holders_out"
+    if [[ -n "$holders_out" ]]; then
+        error "目标盘或其分区存在 holder: $blk ($(printf '%s' "$holders_out" | tr '\n' ' '))"
     fi
-done < <(lsblk -nr -o NAME "$DEV" 2>/dev/null || true)
+done <<<"$BLOCKS"
+
+# 排除系统盘/根盘所在整盘（含 /boot/efi 等常见系统挂载点）。查询/回溯失败一律拒绝。
+for mp in / /boot /boot/efi /home /usr /var; do
+    [[ -e "$mp" ]] || continue
+    src="$(findmnt -n -o SOURCE --target "$mp" 2>/dev/null)" || error "无法读取系统挂载点 $mp 的源设备，拒绝写入"
+    src="$(first_line "$src")"
+    [[ -n "$src" ]] || error "无法确定系统挂载点 $mp 的源设备，拒绝写入"
+    src="${src%%\[*}"
+    if [[ -b "$src" ]]; then
+        sys_disk="$(backing_disk_of "$src")" || error "无法解析系统挂载点 $mp 的源设备链: $src，拒绝写入"
+        if [[ "$sys_disk" == "$DEV" ]]; then
+            error "拒绝写入系统盘：$mp 挂载在 $src（底层整盘 $sys_disk）"
+        fi
+    fi
+done
 
 # 包内校验
 if [[ "$SKIP_VERIFY" -eq 0 ]]; then
@@ -232,13 +292,13 @@ if [[ -n "$EFI_IDX" ]]; then
                 error "ESP /$f 与包内不一致（读回校验失败）"
             fi
         done
-        umount "$MNT_DIR"
+        if ! umount "$MNT_DIR"; then
+            error "卸载 ESP 校验挂载点失败：$MNT_DIR"
+        fi
         rmdir "$MNT_DIR" || true
         MNT_DIR=""
     else
-        echo "[WARN] 无法挂载 ESP 做引导文件比对（$EFI_PART），请重启前手工检查"
-        rmdir "$MNT_DIR" 2>/dev/null || true
-        MNT_DIR=""
+        error "无法挂载 ESP 进行引导文件校验（$EFI_PART），拒绝报告安装成功；请检查分区/vfat 挂载能力后重装"
     fi
 fi
 

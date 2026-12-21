@@ -274,14 +274,69 @@ human_gib() {
   awk -v b="${1:-0}" 'BEGIN { printf "%.2f GiB", b/1073741824.0 }'
 }
 
+whole_disk_of_source() {
+  # 把 /dev/diskNsM（含 APFS 快照 /dev/diskNsMsK）归一到 /dev/diskN。
+  # diskutil info 失败时按 diskN 前缀退化解析；仍解析不出则返回 1（由调用方 fail-closed）。
+  local src="$1" whole=""
+  case "${src}" in
+    /dev/disk*) ;;
+    *) return 1 ;;
+  esac
+  whole="$(/usr/sbin/diskutil info "${src}" 2>/dev/null | sed -n 's/^[[:space:]]*Part of Whole:[[:space:]]*//p' | head -n1)"
+  if [ -z "${whole}" ]; then
+    whole="$(printf '%s' "${src}" | sed -E 's#^/dev/(disk[0-9]+).*#\1#')"
+  fi
+  case "${whole}" in
+    disk[0-9]*) printf '/dev/%s\n' "${whole}"; return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 check_image_not_on_target() {
-  local src whole
-  src="$(df -P "${IMAGE}" 2>/dev/null | awk 'NR==2{print $1}')"
+  local df_out src img_disk
+  if ! df_out="$(df -P "${IMAGE}" 2>&1)"; then
+    VERIFY_ERR="无法判断镜像文件所在磁盘（df 失败），拒绝继续: ${df_out}"
+    return 1
+  fi
+  src="$(printf '%s\n' "${df_out}" | awk 'NR==2{print $1}')"
+  if [ -z "${src}" ]; then
+    VERIFY_ERR="无法解析镜像文件所在磁盘（df 输出为空），拒绝继续"
+    return 1
+  fi
   case "${src}" in
     /dev/disk*)
-      whole="$(/usr/sbin/diskutil info "${src}" 2>/dev/null | sed -n 's/^[[:space:]]*Part of Whole:[[:space:]]*//p' | head -n1)"
-      if [ -n "${whole}" ] && [ "/dev/${whole}" = "${DEVICE}" ]; then
+      if ! img_disk="$(whole_disk_of_source "${src}")"; then
+        VERIFY_ERR="无法解析镜像所在整盘（${src}），拒绝继续"
+        return 1
+      fi
+      if [ "${img_disk}" = "${DEVICE}" ]; then
         VERIFY_ERR="镜像文件位于目标 U 盘本身（${DEVICE}）上，写入会破坏源镜像；请先把镜像复制到本机硬盘"
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
+check_target_not_root() {
+  local df_out root_src root_disk
+  if ! df_out="$(df -P / 2>&1)"; then
+    VERIFY_ERR="无法确定当前系统根盘（df / 失败），拒绝写入: ${df_out}"
+    return 1
+  fi
+  root_src="$(printf '%s\n' "${df_out}" | awk 'NR==2{print $1}')"
+  if [ -z "${root_src}" ]; then
+    VERIFY_ERR="无法解析当前系统根盘（df / 输出为空），拒绝写入"
+    return 1
+  fi
+  case "${root_src}" in
+    /dev/disk*)
+      if ! root_disk="$(whole_disk_of_source "${root_src}")"; then
+        VERIFY_ERR="无法解析当前系统根盘整盘标识（${root_src}），拒绝写入"
+        return 1
+      fi
+      if [ "${root_disk}" = "${DEVICE}" ]; then
+        VERIFY_ERR="拒绝写入当前系统根盘 ${DEVICE}（/ 挂载在 ${root_src}，本工具在 macOS 运行）"
         return 1
       fi
       ;;
@@ -309,6 +364,9 @@ elevated_write() {
   esac
   if ! is_external_physical "${DEVICE}"; then
     die "${DEVICE} 不是外接物理整盘（diskutil list external physical 未找到），拒绝写入"
+  fi
+  if ! check_target_not_root; then
+    die "${VERIFY_ERR}"
   fi
   local bytes
   bytes="$(disk_bytes "${DEVICE}")"
@@ -452,6 +510,10 @@ gui_main() {
 
   if ! is_external_physical "${DEVICE}"; then
     as_alert critical "设备无效" "${DEVICE} 不是外接物理整盘，已拒绝。"
+    exit 1
+  fi
+  if ! check_target_not_root; then
+    as_alert critical "系统盘保护" "${VERIFY_ERR}"
     exit 1
   fi
   local bytes

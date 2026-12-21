@@ -81,6 +81,22 @@ function bytesToHex(data: Uint8Array): string {
   return out;
 }
 
+function isValidSha256Hex(s: string): boolean {
+  if (s.length !== 64) {
+    return false;
+  }
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const isDigit = c >= 0x30 && c <= 0x39;
+    const isLower = c >= 0x61 && c <= 0x66;
+    const isUpper = c >= 0x41 && c <= 0x46;
+    if (!isDigit && !isLower && !isUpper) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise<void>((resolve) => {
     setTimeout(() => {
@@ -135,6 +151,7 @@ export class UsbBotWriter {
   private epIn: usbManager.USBEndpoint | null = null;
   private tag: number = 1;
   private isOpen: boolean = false;
+  private capacityBytes: number = 0;
 
   async open(device: Readonly<usbManager.USBDevice>, log: LogCallback): Promise<ProbeInfo> {
     const iface = findBotInterface(device);
@@ -197,9 +214,15 @@ export class UsbBotWriter {
     this.isOpen = true;
     log(`已接管接口 ${iface.id}：Bulk-OUT 0x${hex4(outEp.address)} / Bulk-IN 0x${hex4(inEp.address)}`);
 
-    await this.waitUnitReady(log);
-    const probe = await this.probe(log);
-    return probe;
+    try {
+      await this.waitUnitReady(log);
+      const probe = await this.probe(log);
+      this.capacityBytes = probe.capacityBytes;
+      return probe;
+    } catch (e) {
+      await this.close();
+      throw new Error((e as Error).message);
+    }
   }
 
   async close(): Promise<void> {
@@ -222,6 +245,7 @@ export class UsbBotWriter {
     this.epOut = null;
     this.epIn = null;
     this.isOpen = false;
+    this.capacityBytes = 0;
   }
 
   private async bulkOut(data: Uint8Array, timeoutMs: number): Promise<void> {
@@ -315,6 +339,9 @@ export class UsbBotWriter {
     }
     if (status !== 0) {
       throw new Error(`SCSI 命令失败（CSW status=${status}, residue=${residue}）`);
+    }
+    if (residue !== 0) {
+      throw new Error(`SCSI 数据传输不完整（CSW residue=${residue}），设备未接收或返回预期长度，拒绝继续`);
     }
   }
 
@@ -440,6 +467,16 @@ export class UsbBotWriter {
     if (!this.isOpen) {
       throw new Error('USB 设备尚未打开');
     }
+    if (opts.imageSize <= 0 || opts.imageSize % 512 !== 0) {
+      throw new Error(`镜像大小无效（${opts.imageSize}）；必须为 512 字节扇区的正整数倍`);
+    }
+    if (this.capacityBytes <= 0 || opts.imageSize > this.capacityBytes) {
+      throw new Error(`镜像（${opts.imageSize} B）大于 U 盘容量（${this.capacityBytes} B），拒绝写入`);
+    }
+    const expectedSha = opts.expectedSha.trim().toLowerCase();
+    if (!isValidSha256Hex(expectedSha)) {
+      throw new Error('缺少有效的 64 位 SHA-256 校验值，拒绝写入');
+    }
     const file = fs.openSync(opts.imageUri, fs.OpenMode.READ_ONLY);
     const fd = file.fd;
     try {
@@ -447,8 +484,9 @@ export class UsbBotWriter {
       if (stat.size !== opts.imageSize) {
         throw new Error(`镜像文件大小在确认后发生变化（确认 ${opts.imageSize}，当前 ${stat.size}）`);
       }
-      const totalSectors = Math.floor(opts.imageSize / 512);
+      const totalSectors = opts.imageSize / 512;
       const sectorsPerChunk = SCSI_TRANSFER_MAX_BYTES / 512; // 256 sectors = 128 KiB
+      const sourceMd = cryptoFramework.createMd('SHA256');
       let lba = 0;
       let lastPercent = -1;
       let nextLogPercent = 10;
@@ -462,6 +500,8 @@ export class UsbBotWriter {
           throw new Error(`读取镜像失败（LBA ${lba}，期望 ${bytes} 字节，实际 ${n} 字节）`);
         }
         const chunk = new Uint8Array(ab, 0, bytes);
+        const srcBlob: cryptoFramework.DataBlob = { data: chunk };
+        sourceMd.updateSync(srcBlob);
         await this.write10(lba, blocks, chunk);
         lba += blocks;
         const percent = Math.floor(lba * 100 / totalSectors);
@@ -474,6 +514,12 @@ export class UsbBotWriter {
           }
         }
       }
+      const sourceDigest = sourceMd.digestSync();
+      const sourceSha = bytesToHex(sourceDigest.data);
+      if (sourceSha !== expectedSha) {
+        throw new Error(`镜像内容在写入过程中与校验值不一致（文件可能在校验后被修改）\n期望: ${expectedSha}\n实际: ${sourceSha}`);
+      }
+      opts.onLog(`源镜像写入期间 SHA-256 复核通过: ${sourceSha}`);
       opts.onProgress(100, '正在刷新设备缓存（SYNCHRONIZE CACHE）…');
       await this.synchronizeCache10();
       opts.onLog('SYNCHRONIZE CACHE 完成，数据已落盘');
@@ -503,8 +549,8 @@ export class UsbBotWriter {
         }
         const digest = md.digestSync();
         readbackSha = bytesToHex(digest.data);
-        if (readbackSha !== opts.expectedSha.toLowerCase()) {
-          throw new Error(`读回校验不一致\n期望: ${opts.expectedSha}\n读回: ${readbackSha}`);
+        if (readbackSha !== expectedSha) {
+          throw new Error(`读回校验不一致\n期望: ${expectedSha}\n读回: ${readbackSha}`);
         }
         opts.onLog(`读回校验通过: SHA-256 ${readbackSha}`);
       }
