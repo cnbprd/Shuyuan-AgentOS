@@ -189,6 +189,74 @@ done
 # 包内校验
 if [[ "$SKIP_VERIFY" -eq 0 ]]; then
     [[ -f "$BASE_DIR/SHA256SUMS" ]] || error "缺少 $BASE_DIR/SHA256SUMS"
+    echo "[INFO] 校验包内清单路径与覆盖范围..."
+    if ! python3 - "$BASE_DIR" <<'PY'
+import os, re, stat, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+errors = []
+
+
+def safe_rel(rel):
+    if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
+        return False
+    parts = rel.split("/")
+    return all(p not in ("", ".", "..") for p in parts)
+
+
+sums = {}
+try:
+    text = (root / "SHA256SUMS").read_text(encoding="utf-8")
+except (OSError, UnicodeError) as exc:
+    errors.append("无法读取 SHA256SUMS: %s" % exc)
+    text = ""
+for lineno, line in enumerate(text.splitlines(), 1):
+    if not line.strip():
+        continue
+    m = re.match(r"^([0-9a-fA-F]{64}) [ *](.*)$", line)
+    if not m:
+        errors.append("SHA256SUMS 第 %d 行格式非法" % lineno)
+        continue
+    rel = m.group(2)
+    if not safe_rel(rel):
+        errors.append("SHA256SUMS 第 %d 行路径越界或非法: %r" % (lineno, rel))
+        continue
+    if rel in sums:
+        errors.append("SHA256SUMS 重复条目: %s" % rel)
+        continue
+    sums[rel] = m.group(1).lower()
+
+actual = set()
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for name in list(dirnames) + list(filenames):
+        p = Path(dirpath) / name
+        try:
+            st = p.lstat()
+        except OSError as exc:
+            errors.append("无法读取包内文件 %s: %s" % (p, exc))
+            continue
+        rel = p.relative_to(root).as_posix()
+        if stat.S_ISLNK(st.st_mode) or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            errors.append("包内存在非普通文件/目录: %s" % rel)
+        elif stat.S_ISREG(st.st_mode) and rel != "SHA256SUMS":
+            actual.add(rel)
+
+missing = sorted(actual - set(sums))
+extra = sorted(set(sums) - actual)
+if missing:
+    errors.append("SHA256SUMS 未覆盖文件: " + ", ".join(missing[:10]))
+if extra:
+    errors.append("SHA256SUMS 列出但包内不存在: " + ", ".join(extra[:10]))
+if errors:
+    print("[FAIL] 包内 SHA256SUMS 清单校验失败:")
+    for e in errors:
+        print("  -", e)
+    sys.exit(1)
+PY
+    then
+        error "包内校验清单不安全或不完整，拒绝安装"
+    fi
     echo "[INFO] 校验包内 SHA256SUMS（读约 2 GiB，可能需要几十秒）..."
     if ! (cd "$BASE_DIR" && sha256sum -c --quiet SHA256SUMS); then
         error "包内 SHA256SUMS 校验失败，拒绝安装"
@@ -201,20 +269,41 @@ fi
 # 由 manifest.json 打印计划，并生成“分区号|名称|文件|sha256|大小”表
 echo
 echo "== 安装计划（只读）=="
-python3 - "$BASE_DIR" "$PLAN_FILE" <<'PY'
-import json, sys
+if ! python3 - "$BASE_DIR" "$PLAN_FILE" <<'PY'
+import json, re, sys
 from pathlib import Path
+
 base = Path(sys.argv[1])
 plan_file = Path(sys.argv[2])
+
+
+def safe_rel(rel):
+    if not isinstance(rel, str) or not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
+        return False
+    parts = rel.split("/")
+    return all(p not in ("", ".", "..") for p in parts)
+
+
 m = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+if not isinstance(m, dict):
+    raise SystemExit("manifest.json 顶层不是对象")
 print(f"package: {m.get('build_id')}  board={m.get('board')}  product_config={m.get('product_config')}  selinux={m.get('security', {}).get('selinux')}")
 print(f"format: {m.get('format')}  signature: {m.get('signature', {}).get('status')}")
 print(f"partition_table: {m.get('partition_table')}  firmware: uefi  min_disk_gb: {m.get('requires', {}).get('min_disk_gb')}")
 lines = []
-for idx, img in enumerate(m.get("images", []), start=1):
+images = m.get("images", [])
+if not isinstance(images, list):
+    raise SystemExit("manifest images 不是数组")
+for idx, img in enumerate(images, start=1):
+    if not isinstance(img, dict):
+        raise SystemExit("manifest images 含非对象项")
     name = img.get("name", "?")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise SystemExit(f"manifest image 名称非法: {name!r}")
     rel = img.get("file")
-    if rel:
+    if rel is not None:
+        if not safe_rel(rel) or not (base / rel).is_file() or (base / rel).is_symlink():
+            raise SystemExit(f"manifest image 路径越界或不存在: {name}: {rel!r}")
         print(f"  p{idx}  {name:<10} <- {rel}  size={img.get('size')}  sha256={str(img.get('sha256'))[:12]}…")
         lines.append(f"{idx}|{name}|{rel}|{img.get('sha256')}|{img.get('size')}")
     else:
@@ -224,6 +313,9 @@ for w in m.get("warnings", []):
     print(f"  [WARN] {w}")
 plan_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
+then
+    error "manifest 校验失败，拒绝安装"
+fi
 
 if [[ "$APPLY" -eq 0 ]]; then
     echo
