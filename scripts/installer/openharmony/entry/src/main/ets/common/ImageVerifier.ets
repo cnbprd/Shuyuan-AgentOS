@@ -4,7 +4,8 @@
  *
  * 镜像校验（OpenHarmony / ArkTS）：与 Windows ShuyuanUsbMaker.cs、Linux/macOS 校验器同规格。
  * 校验项：大小 >=4096 且 512 字节整数倍；MBR 55AA；GPT 'EFI PART' 主头 CRC32；
- * 分区表项 CRC32；p1 = EFI System GUID；alternateLBA = 总扇区-1；备份 GPT 头 CRC32；
+ * 主分区表项 CRC32 与布局范围；p1 = EFI System GUID；alternateLBA = 总扇区-1；
+ * 备份 GPT 头（MyLBA/AlternateLBA=1/CRC32）与备份分区表项数组（位置/CRC32/与主表一致）；
  * 全文件 SHA-256（分块读取，进度回调）。
  */
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -121,6 +122,8 @@ function validateGptStructure(fd: number, size: number): number {
   const headerCrc = readU32LE(hv, 16);
   const myLba = readU64LE(hv, 24);
   const altLba = readU64LE(hv, 32);
+  const firstUsableLba = readU64LE(hv, 40);
+  const lastUsableLba = readU64LE(hv, 48);
   const entriesLba = readU64LE(hv, 72);
   const numEntries = readU32LE(hv, 80);
   const entrySize = readU32LE(hv, 84);
@@ -151,6 +154,13 @@ function validateGptStructure(fd: number, size: number): number {
   if (entriesBytes <= 0 || entriesBytes > 4 * 1024 * 1024) {
     throw new Error('镜像 GPT 分区表长度异常');
   }
+  const entriesSectors = Math.floor((entriesBytes + 511) / 512);
+  if (entriesSectors > firstUsableLba || entriesLba > firstUsableLba - entriesSectors) {
+    throw new Error('GPT 主分区表与可用区重叠或越界');
+  }
+  if (firstUsableLba < 2 || lastUsableLba < firstUsableLba || lastUsableLba >= altLba) {
+    throw new Error('GPT 头可用 LBA 范围异常');
+  }
   const entries = readExact(fd, entriesLba * 512, entriesBytes);
   if (crc32(entries) !== entriesCrc) {
     throw new Error('GPT 分区表项 CRC32 不符（分区表损坏）');
@@ -172,6 +182,13 @@ function validateGptStructure(fd: number, size: number): number {
   const bHeaderSize = readU32LE(bv, 12);
   const bHeaderCrc = readU32LE(bv, 16);
   const bMyLba = readU64LE(bv, 24);
+  const bAltLba = readU64LE(bv, 32);
+  const bFirstUsableLba = readU64LE(bv, 40);
+  const bLastUsableLba = readU64LE(bv, 48);
+  const bEntriesLba = readU64LE(bv, 72);
+  const bNumEntries = readU32LE(bv, 80);
+  const bEntrySize = readU32LE(bv, 84);
+  const bEntriesCrc = readU32LE(bv, 88);
   if (bHeaderSize < 92 || bHeaderSize > 512 || bMyLba !== altLba) {
     throw new Error('GPT 备份头字段异常');
   }
@@ -182,6 +199,36 @@ function validateGptStructure(fd: number, size: number): number {
   bCopy[19] = 0;
   if (crc32(bCopy) !== bHeaderCrc) {
     throw new Error('GPT 备份头 CRC32 不符（备份头损坏）');
+  }
+  if (bAltLba !== 1) {
+    throw new Error(`GPT 备份头 alternateLBA 应为 1，实际 ${bAltLba}`);
+  }
+  if (bFirstUsableLba !== firstUsableLba || bLastUsableLba !== lastUsableLba) {
+    throw new Error('GPT 备份头可用 LBA 范围与主头不一致');
+  }
+  if (bNumEntries !== numEntries || bEntrySize !== entrySize) {
+    throw new Error('GPT 备份头分区项数量/大小与主头不一致');
+  }
+  if (bEntriesCrc !== entriesCrc) {
+    throw new Error('GPT 备份分区表项 CRC32 与主头不一致');
+  }
+  const backupEntriesBytes = bNumEntries * bEntrySize;
+  if (backupEntriesBytes <= 0 || backupEntriesBytes > 4 * 1024 * 1024) {
+    throw new Error('GPT 备份分区表长度异常');
+  }
+  if (bEntriesLba <= bLastUsableLba || bEntriesLba >= altLba) {
+    throw new Error('GPT 备份分区表位置超出镜像范围');
+  }
+  const backupEntriesSectors = Math.floor((backupEntriesBytes + 511) / 512);
+  if (bEntriesLba + backupEntriesSectors > altLba) {
+    throw new Error('GPT 备份分区表与备份头重叠或越界');
+  }
+  const backupEntries = readExact(fd, bEntriesLba * 512, backupEntriesBytes);
+  if (crc32(backupEntries) !== bEntriesCrc) {
+    throw new Error('GPT 备份分区表项 CRC32 不符（备份分区表损坏）');
+  }
+  if (!bytesEqual(backupEntries, entries, backupEntriesBytes)) {
+    throw new Error('GPT 备份分区表项与主分区表不一致');
   }
   return totalSectors;
 }

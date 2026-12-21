@@ -66,6 +66,19 @@ def inspect_target_image(target):
             bcopy[16:20] = b"\x00" * 4
             checks["target_gpt_backup_crc"] = (zlib.crc32(bytes(bcopy)) & 0xFFFFFFFF) == bsaved
             checks["target_gpt_backup_reserved_zero"] = bhdr[92:] == b"\x00" * (512 - 92)
+            b_alt_lba = struct.unpack_from("<Q", bhdr, 32)[0]
+            checks["target_gpt_backup_alt_lba"] = b_alt_lba == 1
+            b_entries_lba = struct.unpack_from("<Q", bhdr, 72)[0]
+            b_num = struct.unpack_from("<I", bhdr, 80)[0]
+            b_esz = struct.unpack_from("<I", bhdr, 84)[0]
+            b_crc = struct.unpack_from("<I", bhdr, 88)[0]
+            b_entries_ok = False
+            if b_num > 0 and b_esz >= 128 and b_num * b_esz <= 4 * 1024 * 1024:
+                f.seek(b_entries_lba * 512)
+                bentries = f.read(b_num * b_esz)
+                b_entries_ok = (len(bentries) == b_num * b_esz and
+                    (zlib.crc32(bentries) & 0xFFFFFFFF) == b_crc and bentries == entries)
+            checks["target_gpt_backup_entries"] = b_entries_ok
         parts = []
         if esz >= 128:
             for i in range(num):

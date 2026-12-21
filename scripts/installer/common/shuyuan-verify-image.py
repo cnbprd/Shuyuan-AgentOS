@@ -7,9 +7,9 @@
   1. 镜像大小 >= 4096 且为 512 字节整数倍；
   2. 若存在 <image>.sha256，则首行首字段必须为 64 位十六进制并匹配；
   3. MBR 55AA 签名；
-  4. GPT 'EFI PART' 签名、主头 CRC32、分区表项 CRC32；
+  4. GPT 'EFI PART' 主头签名、主头 CRC32、主分区表项 CRC32 与布局范围；
   5. p1 类型 GUID = EFI System (C12A7328-F81F-11D2-BA4B-00A0C93EC93B)；
-  6. alternateLBA = 总扇区数 - 1，备份 GPT 头存在且 CRC32 正确。
+  6. alternateLBA = 总扇区数 - 1；备份 GPT 头（MyLBA/AlternateLBA=1/CRC32）、备份分区表项数组（位置/CRC32/与主表一致）。
 
 用法：
   python3 shuyuan-verify-image.py <image>
@@ -101,6 +101,8 @@ def verify_image(path):
         (header_crc,) = struct.unpack_from('<I', hdr, 16)
         (my_lba,) = struct.unpack_from('<Q', hdr, 24)
         (alt_lba,) = struct.unpack_from('<Q', hdr, 32)
+        (first_usable_lba,) = struct.unpack_from('<Q', hdr, 40)
+        (last_usable_lba,) = struct.unpack_from('<Q', hdr, 48)
         (entries_lba,) = struct.unpack_from('<Q', hdr, 72)
         (num_entries,) = struct.unpack_from('<I', hdr, 80)
         (entry_size,) = struct.unpack_from('<I', hdr, 84)
@@ -123,6 +125,10 @@ def verify_image(path):
         entries_bytes = num_entries * entry_size
         if entries_bytes <= 0 or entries_bytes > 4 * 1024 * 1024:
             raise VerifyError('镜像 GPT 分区表长度异常')
+        if entries_lba + (entries_bytes + 511) // 512 > first_usable_lba:
+            raise VerifyError('GPT 主分区表与可用区重叠或越界')
+        if first_usable_lba < 2 or last_usable_lba < first_usable_lba or last_usable_lba >= alt_lba:
+            raise VerifyError('GPT 头可用 LBA 范围异常')
         entries = read_exact(f, entries_lba * 512, entries_bytes)
         if zlib.crc32(entries) & 0xFFFFFFFF != entries_crc:
             raise VerifyError('GPT 分区表项 CRC32 不符（分区表损坏）')
@@ -140,12 +146,40 @@ def verify_image(path):
         (b_header_size,) = struct.unpack_from('<I', backup, 12)
         (b_header_crc,) = struct.unpack_from('<I', backup, 16)
         (b_my_lba,) = struct.unpack_from('<Q', backup, 24)
+        (b_alt_lba,) = struct.unpack_from('<Q', backup, 32)
+        (b_first_usable_lba,) = struct.unpack_from('<Q', backup, 40)
+        (b_last_usable_lba,) = struct.unpack_from('<Q', backup, 48)
+        (b_entries_lba,) = struct.unpack_from('<Q', backup, 72)
+        (b_num_entries,) = struct.unpack_from('<I', backup, 80)
+        (b_entry_size,) = struct.unpack_from('<I', backup, 84)
+        (b_entries_crc,) = struct.unpack_from('<I', backup, 88)
         if b_header_size < 92 or b_header_size > 512 or b_my_lba != alt_lba:
             raise VerifyError('GPT 备份头字段异常')
         b_zero = bytearray(backup[:b_header_size])
         b_zero[16:20] = b'\x00\x00\x00\x00'
         if zlib.crc32(bytes(b_zero)) & 0xFFFFFFFF != b_header_crc:
             raise VerifyError('GPT 备份头 CRC32 不符（备份头损坏）')
+        if b_alt_lba != 1:
+            raise VerifyError('GPT 备份头 alternateLBA 应为 1，实际 %d' % b_alt_lba)
+        if b_first_usable_lba != first_usable_lba or b_last_usable_lba != last_usable_lba:
+            raise VerifyError('GPT 备份头可用 LBA 范围与主头不一致')
+        if b_num_entries != num_entries or b_entry_size != entry_size:
+            raise VerifyError('GPT 备份头分区项数量/大小与主头不一致')
+        if b_entries_crc != entries_crc:
+            raise VerifyError('GPT 备份分区表项 CRC32 与主头不一致')
+        backup_entries_bytes = b_num_entries * b_entry_size
+        if backup_entries_bytes <= 0 or backup_entries_bytes > 4 * 1024 * 1024:
+            raise VerifyError('GPT 备份分区表长度异常')
+        backup_entries_sectors = (backup_entries_bytes + 511) // 512
+        if b_entries_lba <= b_last_usable_lba or b_entries_lba >= alt_lba:
+            raise VerifyError('GPT 备份分区表位置超出镜像范围')
+        if b_entries_lba + backup_entries_sectors > alt_lba:
+            raise VerifyError('GPT 备份分区表与备份头重叠或越界')
+        backup_entries = read_exact(f, b_entries_lba * 512, backup_entries_bytes)
+        if zlib.crc32(backup_entries) & 0xFFFFFFFF != b_entries_crc:
+            raise VerifyError('GPT 备份分区表项 CRC32 不符（备份分区表损坏）')
+        if backup_entries != entries:
+            raise VerifyError('GPT 备份分区表项与主分区表不一致')
 
     return {
         'ok': True,

@@ -223,6 +223,8 @@ namespace ShuyuanUsbMaker
                     uint headerCrc = BitConverter.ToUInt32(hdr, 16);
                     ulong myLba = BitConverter.ToUInt64(hdr, 24);
                     ulong altLba = BitConverter.ToUInt64(hdr, 32);
+                    ulong firstUsableLba = BitConverter.ToUInt64(hdr, 40);
+                    ulong lastUsableLba = BitConverter.ToUInt64(hdr, 48);
                     ulong entriesLba = BitConverter.ToUInt64(hdr, 72);
                     uint numEntries = BitConverter.ToUInt32(hdr, 80);
                     uint entrySize = BitConverter.ToUInt32(hdr, 84);
@@ -265,6 +267,17 @@ namespace ShuyuanUsbMaker
                         error = "镜像 GPT 分区表长度异常";
                         return null;
                     }
+                    if ((ulong)((entriesBytesLong + 511L) / 512L) > firstUsableLba ||
+                        entriesLba > firstUsableLba - (ulong)((entriesBytesLong + 511L) / 512L))
+                    {
+                        error = "GPT 主分区表与可用区重叠或越界";
+                        return null;
+                    }
+                    if (firstUsableLba < 2 || lastUsableLba < firstUsableLba || lastUsableLba >= altLba)
+                    {
+                        error = "GPT 头可用 LBA 范围异常";
+                        return null;
+                    }
                     byte[] entries = new byte[entriesBytesLong];
                     fs.Seek((long)(entriesLba * 512UL), SeekOrigin.Begin);
                     ReadFull(fs, entries, entries.Length);
@@ -301,6 +314,13 @@ namespace ShuyuanUsbMaker
                     uint bHeaderSize = BitConverter.ToUInt32(backup, 12);
                     uint bHeaderCrc = BitConverter.ToUInt32(backup, 16);
                     ulong bMyLba = BitConverter.ToUInt64(backup, 24);
+                    ulong bAltLba = BitConverter.ToUInt64(backup, 32);
+                    ulong bFirstUsableLba = BitConverter.ToUInt64(backup, 40);
+                    ulong bLastUsableLba = BitConverter.ToUInt64(backup, 48);
+                    ulong bEntriesLba = BitConverter.ToUInt64(backup, 72);
+                    uint bNumEntries = BitConverter.ToUInt32(backup, 80);
+                    uint bEntrySize = BitConverter.ToUInt32(backup, 84);
+                    uint bEntriesCrc = BitConverter.ToUInt32(backup, 88);
                     if (bHeaderSize < 92 || bHeaderSize > 512 || bMyLba != altLba)
                     {
                         error = "GPT 备份头字段异常";
@@ -313,6 +333,59 @@ namespace ShuyuanUsbMaker
                     {
                         error = "GPT 备份头 CRC32 不符（备份头损坏）";
                         return null;
+                    }
+                    if (bAltLba != 1)
+                    {
+                        error = "GPT 备份头 alternateLBA 应为 1，实际 " + bAltLba;
+                        return null;
+                    }
+                    if (bFirstUsableLba != firstUsableLba || bLastUsableLba != lastUsableLba)
+                    {
+                        error = "GPT 备份头可用 LBA 范围与主头不一致";
+                        return null;
+                    }
+                    if (bNumEntries != numEntries || bEntrySize != entrySize)
+                    {
+                        error = "GPT 备份头分区项数量/大小与主头不一致";
+                        return null;
+                    }
+                    if (bEntriesCrc != entriesCrc)
+                    {
+                        error = "GPT 备份分区表项 CRC32 与主头不一致";
+                        return null;
+                    }
+                    long backupBytesLong = (long)bNumEntries * (long)bEntrySize;
+                    if (backupBytesLong <= 0 || backupBytesLong > 4L * 1024L * 1024L)
+                    {
+                        error = "GPT 备份分区表长度异常";
+                        return null;
+                    }
+                    if (bEntriesLba <= bLastUsableLba || bEntriesLba >= altLba)
+                    {
+                        error = "GPT 备份分区表位置超出镜像范围";
+                        return null;
+                    }
+                    ulong backupEntriesSectors = (ulong)((backupBytesLong + 511L) / 512L);
+                    if (backupEntriesSectors > altLba - bEntriesLba)
+                    {
+                        error = "GPT 备份分区表与备份头重叠或越界";
+                        return null;
+                    }
+                    byte[] backupEntries = new byte[backupBytesLong];
+                    fs.Seek((long)(bEntriesLba * 512UL), SeekOrigin.Begin);
+                    ReadFull(fs, backupEntries, backupEntries.Length);
+                    if (Crc32.Compute(backupEntries, 0, backupEntries.Length) != bEntriesCrc)
+                    {
+                        error = "GPT 备份分区表项 CRC32 不符（备份分区表损坏）";
+                        return null;
+                    }
+                    for (int i = 0; i < entries.Length; i++)
+                    {
+                        if (backupEntries[i] != entries[i])
+                        {
+                            error = "GPT 备份分区表项与主分区表不一致";
+                            return null;
+                        }
                     }
                 }
 
@@ -382,14 +455,15 @@ namespace ShuyuanUsbMaker
     {
         public static int GetSystemDiskIndex()
         {
+            string sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
+            if (string.IsNullOrEmpty(sysRoot))
+                throw new InvalidOperationException("无法确定系统盘：系统目录路径为空，已禁止枚举 USB 磁盘");
+            string drive = sysRoot.TrimEnd('\\');
+            string query = string.Format(
+                "ASSOCIATORS OF {{Win32_LogicalDisk.DeviceID='{0}'}} WHERE AssocClass=Win32_LogicalDiskToPartition",
+                drive);
             try
             {
-                string sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
-                if (string.IsNullOrEmpty(sysRoot)) return -1;
-                string drive = sysRoot.TrimEnd('\\');
-                string query = string.Format(
-                    "ASSOCIATORS OF {{Win32_LogicalDisk.DeviceID='{0}'}} WHERE AssocClass=Win32_LogicalDiskToPartition",
-                    drive);
                 using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(query))
                 {
                     foreach (ManagementObject mo in searcher.Get())
@@ -399,16 +473,27 @@ namespace ShuyuanUsbMaker
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                throw new InvalidOperationException("无法确定系统盘序号，已禁止枚举 USB 磁盘（避免误写系统盘）: " + ex.Message, ex);
             }
-            return -1;
+            throw new InvalidOperationException("无法从 WMI 获得系统盘 DiskIndex，已禁止枚举 USB 磁盘（避免误写系统盘）");
         }
 
-        public static List<DiskInfo> GetUsbDisks()
+        public static List<DiskInfo> GetUsbDisks(out string error)
         {
-            int systemDisk = GetSystemDiskIndex();
+            error = null;
             List<DiskInfo> list = new List<DiskInfo>();
+            int systemDisk;
+            try
+            {
+                systemDisk = GetSystemDiskIndex();
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return list;
+            }
             try
             {
                 using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
@@ -433,8 +518,11 @@ namespace ShuyuanUsbMaker
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                list.Clear();
+                error = "枚举 USB 磁盘失败（已禁止写入）: " + ex.Message;
+                return list;
             }
             list.Sort(delegate(DiskInfo a, DiskInfo b) { return a.Index.CompareTo(b.Index); });
             return list;
@@ -468,6 +556,9 @@ namespace ShuyuanUsbMaker
     internal static class UsbWriter
     {
         private const long MinDiskBytes = 4L * 1024L * 1024L * 1024L;
+        private const int ErrorNoMoreFiles = 18;
+        private const int ErrorNotReady = 21;
+        private const int ErrorNoMediaInDevice = 1112;
 
         private static string FormatEta(double seconds)
         {
@@ -481,13 +572,19 @@ namespace ShuyuanUsbMaker
         {
             // 枚举全系统卷（含无盘符的 ESP/恢复分区），用卷磁盘范围判断是否属于目标盘。
             // 只按盘符锁定会漏掉无盘符的 EFI 分区，Windows 会以“访问被拒绝”拦截对整盘的 raw 写入。
+            // 枚举/查询失败一律 fail-closed：漏掉目标盘上的任何卷都可能导致 Windows 缓存未卸载而写坏数据。
             List<string> volumes = new List<string>();
             StringBuilder name = new StringBuilder(1024);
             IntPtr find = NativeMethods.FindFirstVolumeW(name, (uint)name.Capacity);
-            if (find == NativeMethods.INVALID_HANDLE_VALUE) return volumes;
+            if (find == NativeMethods.INVALID_HANDLE_VALUE)
+            {
+                int findErr = NativeMethods.LastError();
+                if (findErr == ErrorNoMoreFiles) return volumes;
+                throw new IOException("无法枚举系统卷（错误 " + findErr + "），已停止写入以避免漏锁目标盘卷");
+            }
             try
             {
-                do
+                while (true)
                 {
                     string vol = name.ToString();
                     // FindFirstVolumeW 返回的路径带结尾反斜杠（如 \\?\Volume{GUID}\）；
@@ -496,28 +593,61 @@ namespace ShuyuanUsbMaker
                     IntPtr vh = NativeMethods.CreateFileW(vol, NativeMethods.GENERIC_READ,
                         NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE,
                         IntPtr.Zero, NativeMethods.OPEN_EXISTING, 0, IntPtr.Zero);
-                    if (vh != NativeMethods.INVALID_HANDLE_VALUE)
+                    if (vh == NativeMethods.INVALID_HANDLE_VALUE)
+                    {
+                        int openErr = NativeMethods.LastError();
+                        if (openErr == ErrorNotReady || openErr == ErrorNoMediaInDevice)
+                        {
+                            // 空读卡器/无介质卷不承载文件系统，不可能属于要写的 U 盘数据卷。
+                        }
+                        else
+                        {
+                            throw new IOException("无法读取卷 " + vol + "（错误 " + openErr + "），已停止写入以避免漏锁目标盘卷");
+                        }
+                    }
+                    else
                     {
                         IntPtr buf = Marshal.AllocHGlobal(1024);
                         try
                         {
                             uint ret;
-                            if (NativeMethods.DeviceIoControl(vh, NativeMethods.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                            if (!NativeMethods.DeviceIoControl(vh, NativeMethods.IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
                                 IntPtr.Zero, 0, buf, 1024, out ret, IntPtr.Zero))
                             {
-                                int count = Marshal.ReadInt32(buf, 0);
-                                for (int i = 0; i < count && i < 32; i++)
-                                {
-                                    // VOLUME_DISK_EXTENTS(64 位): 计数占 4 字节 + 4 字节对齐；每个 DISK_EXTENT 24 字节，DiskNumber 在首 4 字节
-                                    int diskNo = Marshal.ReadInt32(buf, 8 + i * 24);
-                                    if (diskNo == diskIndex) { volumes.Add(vol); break; }
-                                }
+                                int ioErr = NativeMethods.LastError();
+                                throw new IOException("无法查询卷 " + vol + " 所属磁盘（错误 " + ioErr + "），已停止写入以避免漏锁目标盘卷");
+                            }
+                            if (ret < 8)
+                            {
+                                throw new IOException("卷 " + vol + " 的磁盘范围信息不完整，已停止写入");
+                            }
+                            int count = Marshal.ReadInt32(buf, 0);
+                            int maxExtents = (int)((ret - 8) / 24);
+                            if (count < 0 || count > maxExtents)
+                            {
+                                throw new IOException("卷 " + vol + " 的磁盘范围数量异常，已停止写入");
+                            }
+                            for (int i = 0; i < count; i++)
+                            {
+                                // VOLUME_DISK_EXTENTS(64 位): 计数占 4 字节 + 4 字节对齐；每个 DISK_EXTENT 24 字节，DiskNumber 在首 4 字节
+                                int diskNo = Marshal.ReadInt32(buf, 8 + i * 24);
+                                if (diskNo == diskIndex) { volumes.Add(vol); break; }
                             }
                         }
-                        finally { Marshal.FreeHGlobal(buf); }
-                        NativeMethods.CloseHandle(vh);
+                        finally
+                        {
+                            Marshal.FreeHGlobal(buf);
+                            NativeMethods.CloseHandle(vh);
+                        }
                     }
-                } while (NativeMethods.FindNextVolumeW(find, name, (uint)name.Capacity));
+                    if (!NativeMethods.FindNextVolumeW(find, name, (uint)name.Capacity))
+                    {
+                        int nextErr = NativeMethods.LastError();
+                        if (nextErr != ErrorNoMoreFiles)
+                            throw new IOException("枚举系统卷时失败（错误 " + nextErr + "），已停止写入以避免漏锁目标盘卷");
+                        break;
+                    }
+                }
             }
             finally { NativeMethods.FindVolumeClose(find); }
             return volumes;
@@ -538,20 +668,32 @@ namespace ShuyuanUsbMaker
                         NativeMethods.GENERIC_READ | NativeMethods.GENERIC_WRITE,
                         NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE,
                         IntPtr.Zero, NativeMethods.OPEN_EXISTING, 0, IntPtr.Zero);
-                    if (vh == NativeMethods.INVALID_HANDLE_VALUE) continue;
+                    if (vh == NativeMethods.INVALID_HANDLE_VALUE)
+                    {
+                        int openErr = NativeMethods.LastError();
+                        throw new IOException("无法以读写方式打开目标盘卷 " + vol + "（错误 " + openErr + "）。请确认以管理员身份运行并关闭占用该 U 盘的程序。");
+                    }
+                    // 先登记句柄，后续锁定/卸载失败时 finally 也会关闭并释放卷。
+                    volumeLocks.Add(vh);
                     uint ret;
                     bool locked = false;
+                    int lockErr = 0;
                     for (int attempt = 0; attempt < 5; attempt++)
                     {
                         locked = NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_LOCK_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
                         if (locked) break;
+                        lockErr = NativeMethods.LastError();
                         Thread.Sleep(150);
                     }
-                    if (locked)
+                    if (!locked)
                     {
-                        NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_DISMOUNT_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+                        throw new IOException("无法锁定目标盘卷 " + vol + "（错误 " + lockErr + "）。请关闭资源管理器或其他占用该 U 盘的程序后重试。");
                     }
-                    volumeLocks.Add(vh);
+                    if (!NativeMethods.DeviceIoControl(vh, NativeMethods.FSCTL_DISMOUNT_VOLUME, IntPtr.Zero, 0, IntPtr.Zero, 0, out ret, IntPtr.Zero))
+                    {
+                        int dismountErr = NativeMethods.LastError();
+                        throw new IOException("无法卸载目标盘卷 " + vol + "（错误 " + dismountErr + "）。请关闭占用该 U 盘的程序后重试。");
+                    }
                 }
 
                 string devPath = @"\\.\PhysicalDrive" + job.DiskIndex;
@@ -566,28 +708,53 @@ namespace ShuyuanUsbMaker
                 using (FileStream dst = new FileStream(safe, FileAccess.ReadWrite, 1048576, false))
                 using (FileStream src = new FileStream(job.ImagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576, FileOptions.SequentialScan))
                 {
+                    if (src.Length != job.ImageSize)
+                    {
+                        throw new InvalidOperationException(string.Format(
+                            "镜像文件大小在写入前发生变化（校验时 {0} 字节，当前 {1} 字节）。请重新校验镜像后再写入。",
+                            job.ImageSize, src.Length));
+                    }
                     byte[] buf = new byte[1048576];
                     long done = 0;
                     int lastPct = -1;
                     Stopwatch sw = Stopwatch.StartNew();
-                    int n;
-                    while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                    using (SHA256 sourceSha = SHA256.Create())
                     {
-                        dst.Write(buf, 0, n);
-                        done += n;
-                        if (job.Worker != null)
+                        while (done < job.ImageSize)
                         {
-                            int pct = (int)(done * 100 / job.ImageSize);
-                            if (pct != lastPct)
+                            int want = (int)Math.Min((long)buf.Length, job.ImageSize - done);
+                            int n = src.Read(buf, 0, want);
+                            if (n <= 0) break;
+                            dst.Write(buf, 0, n);
+                            sourceSha.TransformBlock(buf, 0, n, null, 0);
+                            done += n;
+                            if (job.Worker != null)
                             {
-                                lastPct = pct;
-                                double sec = Math.Max(0.001, sw.Elapsed.TotalSeconds);
-                                double mibps = (done / 1048576.0) / sec;
-                                double remain = (job.ImageSize - done) / 1048576.0 / Math.Max(0.1, mibps);
-                                job.Worker.ReportProgress(Math.Min(100, pct),
-                                    string.Format("正在写入… {0:F1}/{1:F1} MiB  {2:F1} MiB/s  剩余约 {3}",
-                                        done / 1048576.0, job.ImageSize / 1048576.0, mibps, FormatEta(remain)));
+                                int pct = (int)(done * 100 / job.ImageSize);
+                                if (pct != lastPct)
+                                {
+                                    lastPct = pct;
+                                    double sec = Math.Max(0.001, sw.Elapsed.TotalSeconds);
+                                    double mibps = (done / 1048576.0) / sec;
+                                    double remain = (job.ImageSize - done) / 1048576.0 / Math.Max(0.1, mibps);
+                                    job.Worker.ReportProgress(Math.Min(100, pct),
+                                        string.Format("正在写入… {0:F1}/{1:F1} MiB  {2:F1} MiB/s  剩余约 {3}",
+                                            done / 1048576.0, job.ImageSize / 1048576.0, mibps, FormatEta(remain)));
+                                }
                             }
+                        }
+                        sourceSha.TransformFinalBlock(new byte[0], 0, 0);
+                        if (done != job.ImageSize)
+                        {
+                            throw new IOException(string.Format(
+                                "镜像写入不完整：期望 {0} 字节，实际仅写入 {1} 字节（源文件可能被截断或读取失败）。",
+                                job.ImageSize, done));
+                        }
+                        string sourceGot = ImageValidator.ToHex(sourceSha.Hash);
+                        if (!string.Equals(sourceGot, job.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidOperationException("镜像内容在写入过程中与校验值不一致（文件可能在校验后被修改）。\r\n期望: " +
+                                job.ExpectedSha256 + "\r\n实际: " + sourceGot);
                         }
                     }
                     dst.Flush(true);
@@ -691,6 +858,7 @@ namespace ShuyuanUsbMaker
         private BackgroundWorker writeWorker;
         private ImageInfo imageInfo;
         private List<DiskInfo> disks;
+        private string diskEnumError = "";
         private WriteJob activeJob;
         private bool busy;
         private bool validating;
@@ -1115,7 +1283,10 @@ namespace ShuyuanUsbMaker
         {
             DiskInfo previous = cmbDisk.SelectedItem as DiskInfo;
             int prevIdx = previous != null ? previous.Index : -1;
-            disks = DiskEnumerator.GetUsbDisks();
+            string enumErr;
+            disks = DiskEnumerator.GetUsbDisks(out enumErr);
+            diskEnumError = enumErr ?? "";
+            if (diskEnumError.Length > 0) Log("磁盘枚举失败: " + diskEnumError);
             cmbDisk.Items.Clear();
             foreach (DiskInfo d in disks) cmbDisk.Items.Add(d);
             if (cmbDisk.Items.Count > 0)
@@ -1130,7 +1301,8 @@ namespace ShuyuanUsbMaker
                 }
                 cmbDisk.SelectedIndex = sel;
             }
-            lblFooter.Text = string.Format("发现 {0} 个 USB 设备", disks.Count);
+            lblFooter.Text = diskEnumError.Length > 0 ? "USB 设备枚举失败，已禁止写入" :
+                string.Format("发现 {0} 个 USB 设备", disks.Count);
             UpdateDiskInfo();
             UpdateUi();
         }
@@ -1147,7 +1319,9 @@ namespace ShuyuanUsbMaker
             DiskInfo d = cmbDisk.SelectedItem as DiskInfo;
             if (d == null)
             {
-                if (disks == null || disks.Count == 0)
+                if (!string.IsNullOrEmpty(diskEnumError))
+                    lblDiskInfo.Text = "无法安全枚举 USB 磁盘：" + diskEnumError;
+                else if (disks == null || disks.Count == 0)
                     lblDiskInfo.Text = "未发现 USB 磁盘。请插入 U 盘后点击“刷新设备”。";
                 else
                     lblDiskInfo.Text = "请选择 USB 整盘。";

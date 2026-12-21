@@ -1,6 +1,6 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前版本 **v2.0.5**：启动警告弹窗与写入前提醒弹窗新增龙芯 3A6000 上机启动提示（关闭 Secure Boot 与 CSM，设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；v2.0.4 将启动警告与点击“开始”后的写入前提醒改为显式选项弹窗；启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码）；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前下载版本 **v2.0.5**：启动警告弹窗与写入前提醒弹窗新增龙芯 3A6000 上机启动提示（关闭 Secure Boot 与 CSM，设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；v2.0.4 将启动警告与点击“开始”后的写入前提醒改为显式选项弹窗；启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码）；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。另有 2026-12-21 源码加固（GPT 备份头/备份分区表项校验、磁盘枚举与整盘写入 fail-closed），**尚未重打包到下载 exe**，`downloads/usb-maker/shuyuan-usb-maker.exe` 仍为 v2.0.5。
 
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
@@ -54,10 +54,10 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 
 ## 安全设计
 
-- 只枚举 `Win32_DiskDrive.InterfaceType = USB` 的磁盘，并排除系统盘所在磁盘。
-- 写入前校验镜像与旁路 `.sha256`，并要求输入 `INSTALL`、二次确认磁盘信息。
-- 写入使用 `\\.\PhysicalDriveN` 整盘 raw 写入（DD 语义），先枚举并锁定/卸载目标盘上的全部卷（含无盘符的 EFI 系统分区/恢复分区，按 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 匹配磁盘号）；不操作分区号。
-- 写入后可选读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，按上文“SmartScreen 蓝色弹窗”处理，并以本目录 README 与 `.sha256` 核对。
+- 只枚举 `Win32_DiskDrive.InterfaceType = USB` 的磁盘，并排除系统盘所在磁盘；系统盘索引查询失败或 WMI 枚举异常时不再返回 `-1`/空列表蒙混过关，而是向界面报“USB 设备枚举失败，已禁止写入”并禁用写入按钮。
+- 写入前校验镜像与旁路 `.sha256`，镜像校验除主 GPT 头/主分区表项 CRC32/`p1 EF00`/`alternateLBA` 外，还校验备份头 `alternateLBA == 1`、备份可用区/分区项数量与大小/`entriesCrc` 与主头一致，以及备份分区表项数组自身 CRC32 和逐字节等于主表项；并要求输入 `INSTALL`、二次确认磁盘信息。
+- 写入使用 `\\.\PhysicalDriveN` 整盘 raw 写入（DD 语义），先枚举并锁定/卸载目标盘上的全部卷（含无盘符的 EFI 系统分区/恢复分区，按 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 匹配磁盘号）；不操作分区号。卷枚举/范围查询异常、目标卷打开失败、`FSCTL_LOCK_VOLUME` 重试 5 次仍失败或 `FSCTL_DISMOUNT_VOLUME` 失败均中止写入（仅空读卡器 `NOT_READY`/`NO_MEDIA` 跳过）。
+- 写入前要求源文件长度精确等于已校验的镜像大小，写入按剩余字节封顶，未写满报“镜像写入不完整”，边写边算源文件 SHA-256 并在 `Flush(true)` 前要求与校验值一致；写后另行读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，按上文“SmartScreen 蓝色弹窗”处理，并以本目录 README 与 `.sha256` 核对。
 - 若 U 盘容量大于镜像，GPT 备份头位于镜像末尾；多数 UEFI 固件按主 GPT 启动，工具不自动扩展 GPT。
 
 ## v2.0：借鉴 Rufus 4.15 的改动（2026-12-18）
@@ -85,6 +85,13 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - **版本与产物**：2.0.4 → 2.0.5；exe 68,096 B，SHA-256 `cfd8967d77e049f1cf7ea530204b88622b5110d9e941e3e3d03277b02ad5396a`。
 - **实测**：`build-exe.ps1` 编译通过；`--version --silent` → `shuyuan-usb-maker 2.0.5`（rc=0）；二进制包含新增弹窗文案（UTF-16 检索命中）；`--check-image --silent` 对真实镜像 rc=0。GUI 弹窗未重新截图验收。
 - **边界**：写入逻辑/图标/提权逻辑不变；未重新执行物理 U 盘写入。
+
+## 源码加固（2026-12-21，尚未重打包下载物）
+
+- **四端一致的 GPT 备份校验**：`ImageValidator` 与 Python/Perl/OpenHarmony 校验器同步补齐——主分区表位于主头可用区前；`2 <= firstUsableLBA <= lastUsableLBA < altLBA`；备份头 CRC 通过后要求 `b_alt_lba == 1`、备份可用区/分区项数量/大小/`entriesCrc` 与主头一致、备份分区表项位于备份可用区之后且不越过 `alt_lba`；再读备份分区表项校验 CRC32 等于 `b_entries_crc` 且字节等于主分区表项。
+- **磁盘枚举 fail-closed**：`DiskEnumerator.GetSystemDiskIndex` 不再返回 `-1`（旧实现会让系统盘保护失效）；查询失败抛异常，`GetUsbDisks(out error)` 返回错误并在界面显示“USB 设备枚举失败，已禁止写入”。`UsbWriter.GetVolumesOnDisk` 对卷枚举/卷打开/`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 失败抛 `IOException`（仅 `ERROR_NOT_READY(21)`/`ERROR_NO_MEDIA_IN_DEVICE(1112)` 空读卡器跳过），并校验返回长度与 `count`。
+- **写入完整性**：`UsbWriter.Write` 对目标卷打开失败、5 次 `FSCTL_LOCK_VOLUME` 失败、`FSCTL_DISMOUNT_VOLUME` 失败直接抛错；写前要求源长度等于 `ImageSize`，按剩余长度封顶写入，`done != ImageSize` 报错，边写边算源 SHA-256 并要求与 `ExpectedSha256` 一致后才 `Flush(true)`。
+- **实测**：GPT fixture 12 例（合法 + 11 负例）Python/Perl/C# harness 全 `12/12 PASS`；临时目录编译 exe 71,680 B（SHA-256 `e07a55810f830641b27535d6d50be7607e07fa380f0f1f3b54aa3bf6157b90a0`），`--check-image --silent` 合法 fixture/真实镜像 rc=0、坏备份头 `alternateLBA` 负例 rc=1，`--disks` 输出 `systemDisk=4 usbCount=1 error=<null>`；非管理员下卷打开返回错误 5 并 fail-closed（预期，正常 GUI 启动即 UAC 提权）。**边界**：下载物仍为 v2.0.5；管理员卷锁定/卸载与真实物理 U 盘写入未重跑；未在界面截图验收新错误提示。
 
 ## v2.0.4：警告弹窗化与写入前显式选项弹窗（2026-12-18）
 

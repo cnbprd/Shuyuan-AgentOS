@@ -116,6 +116,8 @@ my $header_size  = u32($hdr, 12);
 my $header_crc   = u32($hdr, 16);
 my $my_lba       = u64($hdr, 24);
 my $alt_lba      = u64($hdr, 32);
+my $first_usable_lba = u64($hdr, 40);
+my $last_usable_lba  = u64($hdr, 48);
 my $entries_lba  = u64($hdr, 72);
 my $num_entries  = u32($hdr, 80);
 my $entry_size   = u32($hdr, 84);
@@ -133,6 +135,10 @@ fail('GPT 主头 CRC32 不符（头损坏）') if crc32($hdr_zero) != $header_cr
 
 my $entries_bytes = $num_entries * $entry_size;
 fail('镜像 GPT 分区表长度异常') if $entries_bytes <= 0 || $entries_bytes > 4 * 1024 * 1024;
+fail('GPT 主分区表与可用区重叠或越界')
+    if $entries_lba + int(($entries_bytes + 511) / 512) > $first_usable_lba;
+fail('GPT 头可用 LBA 范围异常')
+    if $first_usable_lba < 2 || $last_usable_lba < $first_usable_lba || $last_usable_lba >= $alt_lba;
 my $entries = read_exact($fh, $entries_lba * 512, $entries_bytes);
 fail('GPT 分区表项 CRC32 不符（分区表损坏）') if crc32($entries) != $entries_crc;
 
@@ -147,10 +153,34 @@ fail('镜像末尾缺少 GPT 备份头（镜像可能被截断）') unless subst
 my $b_header_size = u32($backup, 12);
 my $b_header_crc  = u32($backup, 16);
 my $b_my_lba      = u64($backup, 24);
+my $b_alt_lba     = u64($backup, 32);
+my $b_first_usable_lba = u64($backup, 40);
+my $b_last_usable_lba  = u64($backup, 48);
+my $b_entries_lba = u64($backup, 72);
+my $b_num_entries = u32($backup, 80);
+my $b_entry_size  = u32($backup, 84);
+my $b_entries_crc = u32($backup, 88);
 fail('GPT 备份头字段异常') if $b_header_size < 92 || $b_header_size > 512 || $b_my_lba != $alt_lba;
 my $b_zero = substr($backup, 0, $b_header_size);
 substr($b_zero, 16, 4) = "\0\0\0\0";
 fail('GPT 备份头 CRC32 不符（备份头损坏）') if crc32($b_zero) != $b_header_crc;
+fail("GPT 备份头 alternateLBA 应为 1，实际 $b_alt_lba") if $b_alt_lba != 1;
+fail('GPT 备份头可用 LBA 范围与主头不一致')
+    if $b_first_usable_lba != $first_usable_lba || $b_last_usable_lba != $last_usable_lba;
+fail('GPT 备份头分区项数量/大小与主头不一致')
+    if $b_num_entries != $num_entries || $b_entry_size != $entry_size;
+fail('GPT 备份分区表项 CRC32 与主头不一致') if $b_entries_crc != $entries_crc;
+my $backup_entries_bytes = $b_num_entries * $b_entry_size;
+fail('GPT 备份分区表长度异常') if $backup_entries_bytes <= 0 || $backup_entries_bytes > 4 * 1024 * 1024;
+my $backup_entries_sectors = int(($backup_entries_bytes + 511) / 512);
+fail('GPT 备份分区表位置超出镜像范围')
+    if $b_entries_lba <= $b_last_usable_lba || $b_entries_lba >= $alt_lba;
+fail('GPT 备份分区表与备份头重叠或越界')
+    if $b_entries_lba + $backup_entries_sectors > $alt_lba;
+my $backup_entries = read_exact($fh, $b_entries_lba * 512, $backup_entries_bytes);
+fail('GPT 备份分区表项 CRC32 不符（备份分区表损坏）')
+    if crc32($backup_entries) != $b_entries_crc;
+fail('GPT 备份分区表项与主分区表不一致') if $backup_entries ne $entries;
 
 close($fh);
 print "[OK] 镜像校验通过\n";
