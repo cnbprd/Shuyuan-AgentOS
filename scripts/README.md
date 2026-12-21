@@ -31,7 +31,7 @@
 | 21 | `loongarch/check-image-selinux.sh [OHOS_ROOT] [OUT_DIR]` | 只读检查 system/vendor 的 `--file_context`、`mkextimage.py` 的 `-S` 路径，以及已构建镜像里 `init_exec`/`samain_exec`/`vendor_etc_file` xattr；vendor 的 fstab 先查 `fstab.qemu...`/`fstab.ls3a5000`，找不到再扫 `/etc/fstab*` | 已同步源码；镜像检查需 `debugfs` |
 | 22 | `loongarch/patch-3a6000-flash-tool.py [OHOS_ROOT] [--dry-run]` | 幂等修补 3A6000 `flash_tool/flash.sh`：写 GPT type 码、`-p` 跳过分区时仍推进 `part_num`、依赖检查补 `partprobe`/`blockdev`；改前备份 | 已同步 `vendor/loongson`；只改脚本，不碰磁盘 |
 | 23 | `loongarch/check-3a6000-flash-tool.sh [OHOS_ROOT]` | 只读检查刷机脚本是否已修两处缺陷、`part_num` 自增顺序、`partition_config.json` 类型码；PASS 后才允许上真机 | 已同步 `vendor/loongson` |
-| 24 | `loongarch/check-3a6000-p0-image.sh [IMAGES_DIR]` | 只读检查 3A6000 镜像是否有 `init`/`sa_main`/`shuyuan_status`、五层 service cfg、vendor fstab，并解析 `shuyuan_status` 的全部 `NEEDED` 库（含 `chipset-pub-sdk`）；不检查内核/UEFI/磁盘 | 已构建 `ls3a5000` 镜像；需 `debugfs`/`readelf` |
+| 24 | `loongarch/check-3a6000-p0-image.sh [IMAGES_DIR]` | 只读检查 3A6000 镜像载荷：`init`/`sa_main`/`shuyuan_status`、五层 service cfg + `/system/profile/*_service.json` + 五只 service 库、`shuyuan_boot.cfg` 五层与自证启动行、`shuyuan_token_init.cfg` 建目录、`shuyuan_verify.cfg` 精确 `shuyuan_client` 域、vendor fstab，并校验 `shuyuan_status` 为 ELF64 且全部 `NEEDED` 库可解析（含符号链接目标与 `chipset-pub-sdk`）；不检查内核/UEFI/磁盘 | 已构建 `ls3a5000` 镜像；需 `debugfs`/`readelf` |
 
 示例（WSL2 内）：
 
