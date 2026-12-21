@@ -82,7 +82,22 @@ if have efibootmgr; then
     cmd efibootmgr efibootmgr -v
 fi
 if have acpidump; then
-    ( cd "$OUT/acpi" && acpidump > acpidump.dat 2>&1 ) || true
+    ( cd "$OUT/acpi" && acpidump > acpidump.dat 2>&1 )
+    acpi_rc=$?
+    if [ "$acpi_rc" -eq 0 ] && [ -s "$OUT/acpi/acpidump.dat" ]; then
+        echo "acpidump collected: $OUT/acpi/acpidump.dat" | tee -a "$SUMMARY"
+    else
+        if [ -f "$OUT/acpi/acpidump.dat" ]; then
+            mv "$OUT/acpi/acpidump.dat" "$OUT/acpi/acpidump.failed.txt" 2>/dev/null || true
+            detail="见 acpi/acpidump.failed.txt"
+        else
+            detail="未生成输出文件"
+        fi
+        if [ "$acpi_rc" -eq 0 ]; then why="输出为空"; else why="rc=$acpi_rc"; fi
+        echo "acpidump failed ($why; $detail)" | tee -a "$SUMMARY"
+    fi
+else
+    echo "acpidump not installed: 未采集 ACPI 原始表（真机三证缺一项）" | tee -a "$SUMMARY"
 fi
 shcmd acpi-tables 'ls -l /sys/firmware/acpi/tables 2>/dev/null; for f in /sys/firmware/acpi/tables/*; do [ -f "$f" ] && echo "$f"; done'
 shcmd device-tree 'ls -l /proc/device-tree 2>/dev/null; cat /proc/device-tree/model 2>/dev/null'
@@ -147,8 +162,9 @@ section "10. 汇总"
     cat /sys/firmware/loongson/boardinfo 2>/dev/null
     echo
     echo "== cpu =="
-    grep -m1 'model name' /proc/cpuinfo 2>/dev/null
-    echo "processors: $(grep -c '^processor' /proc/cpuinfo 2>/dev/null)"
+    grep -m1 -Ei '^(Model Name|model name)[[:space:]]*:' /proc/cpuinfo 2>/dev/null || true
+    grep -m1 -Ei '^CPU Family[[:space:]]*:' /proc/cpuinfo 2>/dev/null || true
+    echo "processors: $(grep -c '^processor' /proc/cpuinfo 2>/dev/null || true)"
     echo
     echo "== storage =="
     lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,PARTLABEL,MOUNTPOINT 2>/dev/null
@@ -164,16 +180,22 @@ section "10. 汇总"
     echo
     echo "== audio =="
     cat /proc/asound/cards 2>/dev/null
-} > "$SUMMARY" 2>&1
+} >> "$SUMMARY" 2>&1
 
 TARBALL="${OUT}.tar.gz"
 if tar -czf "$TARBALL" "$OUT" 2>/dev/null; then
     echo
     echo "done: $TARBALL"
 else
-    tar -cf "${OUT}.tar" "$OUT" 2>/dev/null || true
-    echo
-    echo "done: ${OUT}.tar"
+    TAR_FALLBACK="${OUT}.tar"
+    if tar -cf "$TAR_FALLBACK" "$OUT" 2>/dev/null; then
+        echo
+        echo "done: $TAR_FALLBACK"
+    else
+        echo "[ERROR] 打包失败（gzip 与 tar 均失败）；请直接取目录：$OUT" >&2
+        echo "summary: $SUMMARY" >&2
+        exit 1
+    fi
 fi
 echo "summary: $SUMMARY"
 
