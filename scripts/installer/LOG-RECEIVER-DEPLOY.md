@@ -86,14 +86,14 @@ server {
 ```bash
 SY_LOG_BACKEND=http SY_LOG_ENDPOINT=https://logs.example.com/v1/install-logs \
 SY_LOG_TOKEN=<TOKEN> bash scripts/installer/upload-install-log.sh <report-dir>
-# 期望：SY_LOG_UPLOADED backend=http ... http=201（重复上传为 http=200 already-exists）
+# 期望：SY_LOG_UPLOADED backend=http ... http=201（内容完全相同的重复上传为 http=200 already-exists）
 ```
 
 4. 提交 `log-destination.conf`；等正式版 tag 打出后自动生效。
 
 ## 5. 存储、备份与保留
 
-- 落盘结构同 `install-logs/`：`<存储根>/<report-id>/{meta.txt,install.log,dmesg.txt,probe.txt,...}`；重复上传同 report-id 幂等（200，不覆盖）。
+- 落盘结构同 `install-logs/`：`<存储根>/<report-id>/{meta.txt,install.log,dmesg.txt,probe.txt,...}`；同 report-id 仅当解包后的目录树与已落盘内容逐字节相同才幂等返回 200（不覆盖），内容不同返回 409 `already exists with different content` 并保留第一份报告，上传端可用新的 report-id 重传第二份日志。
 - 服务只增不删：不做自动清理；容量监控/归档/清理策略由运维按“只增不改、长期保留”原则人工执行（可参考 `install-logs/README.md` 的规则）。
 - 报告含 `dmesg.txt`，可能带磁盘序列号/UUID/MAC：存储盘与备份按内部敏感数据管理，不对外公开。
 - 建议限制：单请求 body ≤ 32 MiB（接收器内置）、解包 ≤ 64 MiB、成员 ≤ 200；写入磁盘前做 sha256 校验（请求头 `X-Sy-Sha256` 不匹配返回 400）。

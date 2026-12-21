@@ -4,6 +4,8 @@
 
 2026-12-21 D662 再加固（仍未重打包）：`Write` 在触碰卷之前重新枚举 USB 磁盘，并要求目标盘的索引、容量、PNPDeviceID 与序列号全部与确认时保存的快照一致（任一不符/枚举失败/目标消失/不再是 USB/容量 <4 GiB 或小于镜像均拒绝写入），避免确认后拔插导致系统把同一 `PhysicalDriveN` 分配给另一块盘；`MainForm.PathsEqual` 将输入路径与校验返回路径都 `GetFullPath` 归一，修复 `--image` 相对路径校验通过后 UI 仍判“未校验”并锁死开始按钮；校验期间禁用浏览并忽略拖放；`collect-install-log.ps1` 冲突改名截断原名到 `128 - len("-N")` 再拼 `-N`，避免长报告 ID 生成 129/130 字符目录被上传/接收端拒收。验证见 `CHANGELOG.md` 与 `SECURITY_MODEL.md` INV-32；临时 csc 编译与 harness `22/22`、收集器旧/新 `8/8`，未在管理员真实 U 盘上拔插复测。
 
+2026-12-21 D664 收集器加固：`collect-install-log.ps1` 新增 `Test-SafeDirectory`，要求 `SY-LOGS` 根目录本身是真实目录且非 reparse point（`-FromPath` 指向 junction/符号链接直接报错，磁盘扫描跳过，处理前再次复检）；旧实现只 `Test-Path`，会跟随 junction 把宿主目录文件当报告收走。旧/新对比 `4/4 PASS`（见 `SECURITY_MODEL.md` INV-33）。
+
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物

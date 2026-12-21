@@ -76,16 +76,28 @@ function Get-PartitionDriveLetter {
     return ""
 }
 
-function Test-ReportRoot {
-    param([string]$Root)
-    if ([string]::IsNullOrWhiteSpace($Root)) { return $false }
-    if (-not (Test-Path -LiteralPath (Join-Path $Root "SY-LOGS"))) { return $false }
-    return $true
-}
-
 function Test-ReparsePoint {
     param([System.IO.FileSystemInfo]$Item)
     return (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+# SY-LOGS 本身必须是真实目录：旧实现只 Test-Path，NTFS junction/符号链接
+# 指向宿主目录时会被当成 U 盘报告根，把本地文件复制进 install-logs 并上传。
+function Test-SafeDirectory {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($null -eq $item) { return $false }
+    if (-not $item.PSIsContainer) { return $false }
+    return (-not (Test-ReparsePoint -Item $item))
+}
+
+function Test-ReportRoot {
+    param([string]$Root)
+    if ([string]::IsNullOrWhiteSpace($Root)) { return $false }
+    $logsDir = Join-Path $Root "SY-LOGS"
+    if (-not (Test-Path -LiteralPath $logsDir)) { return $false }
+    return (Test-SafeDirectory -Path $logsDir)
 }
 
 # 与 upload-install-log.sh / log-receiver.py 同一口径：只接受普通文件与目录，
@@ -158,7 +170,19 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($FromPath)) {
         $resolved = (Resolve-Path -LiteralPath $FromPath).Path
         if ((Split-Path $resolved -Leaf) -ieq "SY-LOGS") {
+            $markerPath = $resolved
             $resolved = Split-Path $resolved -Parent
+        } else {
+            $markerPath = Join-Path $resolved "SY-LOGS"
+        }
+        if (Test-Path -LiteralPath $markerPath) {
+            $markerItem = Get-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
+            if ($markerItem -and (Test-ReparsePoint -Item $markerItem)) {
+                throw "拒绝收集：$markerPath 是 junction/符号链接（reparse point），不跟随到宿主目录"
+            }
+            if ($markerItem -and -not $markerItem.PSIsContainer) {
+                throw "拒绝收集：$markerPath 不是目录"
+            }
         }
         $sources += [pscustomobject]@{ Root = $resolved; Disk = $null; Letter = "" }
     }
@@ -204,7 +228,7 @@ try {
     }
 
     if ($sources.Count -eq 0) {
-        throw "U 盘上没有找到 SY-LOGS 报告目录。确认这是本次安装失败的那支 U 盘，且安装器打印过 SY_LOG_SAVED。"
+        throw "未找到可用的 SY-LOGS 报告目录（不存在、不是目录或为 junction/符号链接均拒绝）。确认这是本次安装失败的那支 U 盘，且安装器打印过 SY_LOG_SAVED。"
     }
 
     foreach ($src in $sources) {
@@ -212,6 +236,9 @@ try {
         if (-not (Test-Path -LiteralPath $srcRoot)) {
             Write-Host "[warn] no SY-LOGS under $($src.Root), skipped" -ForegroundColor Yellow
             continue
+        }
+        if (-not (Test-SafeDirectory -Path $srcRoot)) {
+            throw "拒绝收集：$srcRoot 是 junction/符号链接或不是目录"
         }
         Write-Host "[log] source: $srcRoot"
         foreach ($dir in @(Get-ChildItem -LiteralPath $srcRoot -Directory -Force)) {

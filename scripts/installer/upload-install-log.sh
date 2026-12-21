@@ -17,7 +17,7 @@
 # 用法: bash scripts/installer/upload-install-log.sh <report-dir>
 #   repo 后端要求 <report-dir> 位于 <repo>/install-logs/ 下；
 #   http 后端接受任意路径下含四件套的报告目录。
-# 退出码: 0 成功；1 报告包无效（缺文件/超限）；2 参数或配置错误；3 正式版后 repo 入库已日落；4 上传失败。
+# 退出码: 0 成功；1 报告包无效（缺文件/超限/硬链接/改动已提交报告/文件被 .gitignore 忽略）；2 参数或配置错误；3 正式版后 repo 入库已日落；4 上传失败。
 set -euo pipefail
 
 REPORT_ARG=${1:-}
@@ -98,11 +98,12 @@ if ! [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
 fi
 REL=${ABS#"$REPO_REAL"/}
 
-# 报告包来自 U 盘/他人提交：拒绝符号链接与特殊文件，避免 git/tar 把宿主机
-# 其他文件打进日志库或 HTTP 上传包。
-UNSAFE=$(find "$ABS" -mindepth 1 \( -type l -o \( ! -type f ! -type d \) \) -print -quit)
+# 报告包来自 U 盘/他人提交：拒绝符号链接、硬链接与特殊文件，避免 git/tar 把宿主机
+# 其他文件打进日志库或 HTTP 上传包（GNU tar 对硬链接会生成 LNKTYPE 成员，
+# log-receiver.py 只接受普通文件/目录，会在解包阶段以 400 拒收）。
+UNSAFE=$(find "$ABS" -mindepth 1 \( -type l -o \( -type f -links +1 \) -o \( ! -type f ! -type d \) \) -print -quit)
 if [ -n "$UNSAFE" ]; then
-    echo "ERROR: refusing report $NAME: contains symlink or special file: $UNSAFE" >&2
+    echo "ERROR: refusing report $NAME: contains symlink, hardlink or special file: $UNSAFE" >&2
     exit 1
 fi
 
@@ -150,20 +151,47 @@ case "$BACKEND" in
             echo "WARN: 正式版 tag '$RELEASE_TAG' 已存在，SY_LOG_ALLOW_AFTER_RELEASE=1 过渡放行 repo 后端。"
         fi
 
-        git add -- "$REL"
-        # 防呆：四个必需文件必须真的进了暂存区（例如 *.log 规则曾把 install.log 吞掉）
-        for f in meta.txt install.log dmesg.txt probe.txt; do
-            if ! git ls-files --error-unmatch "$REL/$f" >/dev/null 2>&1; then
-                echo "ERROR: $REL/$f was not staged by git add (ignored by .gitignore?)" >&2
+        # 只增不改：已进入 HEAD 的报告必须与 HEAD 字节一致；任何工作区/暂存区改动
+        # （改日志、加/删文件）都拒绝，避免把已提交证据改写后再提交。
+        if git rev-parse --verify --quiet HEAD >/dev/null 2>&1 &&
+           [ -n "$(git ls-tree -d --name-only HEAD -- "$REL" 2>/dev/null)" ]; then
+            MODIFIED=$(git status --porcelain --untracked-files=all --ignored -- "$REL" 2>&1) || {
+                echo "ERROR: cannot check committed report status: $MODIFIED" >&2
+                exit 1
+            }
+            if [ -n "$MODIFIED" ]; then
+                echo "ERROR: report $REL is already committed; install-logs is append-only (只增不改), refusing to modify it. Create a new report id instead." >&2
+                printf '%s\n' "$MODIFIED" >&2
                 exit 1
             fi
-        done
-        if git diff --cached --quiet -- "$REL"; then
             echo "NOTE: $REL already committed; nothing to do"
         else
-            # --only 限定只提交本条日志路径，不能把用户已暂存的其他改动一起卷进日志提交。
-            git commit --only -m "install-logs: add $NAME (result=${RESULT:-unknown})" \
-                       -m "reason: ${REASON:-n/a}" -- "$REL"
+            # .gitignore 可能吞掉必需日志之外的附加证据文件（如 extra.log/boot.img）；
+            # 旧实现只检查四件套，git add 静默漏掉被忽略文件却仍报上传成功。
+            while IFS= read -r -d '' relfile; do
+                relfile=${relfile#./}
+                if git check-ignore -q -- "$REL/$relfile" 2>/dev/null; then
+                    echo "ERROR: report file is ignored by .gitignore and would be silently dropped: $REL/$relfile" >&2
+                    exit 1
+                fi
+            done < <(cd "$ABS" && find . -type f -print0)
+
+            git add -- "$REL"
+            # 防呆：报告内每个普通文件都必须真的进了暂存区（例如 *.log 规则曾把 install.log 吞掉）。
+            while IFS= read -r -d '' relfile; do
+                relfile=${relfile#./}
+                if ! git ls-files --error-unmatch -- "$REL/$relfile" >/dev/null 2>&1; then
+                    echo "ERROR: $REL/$relfile was not staged by git add (ignored by .gitignore?)" >&2
+                    exit 1
+                fi
+            done < <(cd "$ABS" && find . -type f -print0)
+            if git diff --cached --quiet -- "$REL"; then
+                echo "NOTE: $REL already committed; nothing to do"
+            else
+                # --only 限定只提交本条日志路径，不能把用户已暂存的其他改动一起卷进日志提交。
+                git commit --only -m "install-logs: add $NAME (result=${RESULT:-unknown})" \
+                           -m "reason: ${REASON:-n/a}" -- "$REL"
+            fi
         fi
 
         if [ "${SY_LOG_NO_PUSH:-0}" = "1" ]; then

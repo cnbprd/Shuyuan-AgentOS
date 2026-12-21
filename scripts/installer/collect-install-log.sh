@@ -112,8 +112,9 @@ COUNT=0
 SKIPPED=0
 for d in "$SRC"/*; do
     [ -d "$d" ] || continue
-    # 报告包来自不可信的 U 盘/外部目录：目录或内部任意条目是符号链接、
+    # 报告包来自不可信的 U 盘/外部目录：目录或内部任意条目是符号链接、硬链接，
     # 或者含设备/FIFO/套接字等特殊文件，都可能把宿主机文件拷进 install-logs 并随后被上传。
+    # 硬链接在 cp -a 后会保留，上传 tar 时变 LNKTYPE 成员，log-receiver.py 会以 400 拒收。
     if [ -L "$d" ]; then
         echo "ERROR: refusing symlink report entry: $d (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
@@ -126,9 +127,9 @@ for d in "$SRC"/*; do
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
-    UNSAFE=$(find "$d" -mindepth 1 \( -type l -o \( ! -type f ! -type d \) \) -print -quit)
+    UNSAFE=$(find "$d" -mindepth 1 \( -type l -o \( -type f -links +1 \) -o \( ! -type f ! -type d \) \) -print -quit)
     if [ -n "$UNSAFE" ]; then
-        echo "ERROR: refusing report $BASE: contains symlink or special file: $UNSAFE (skipped)" >&2
+        echo "ERROR: refusing report $BASE: contains symlink, hardlink or special file: $UNSAFE (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi

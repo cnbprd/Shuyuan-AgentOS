@@ -22,8 +22,8 @@
                  X-Sy-Sha256: <tar.gz 的 sha256>（可选，给了就校验）
                  Idempotency-Key: <同 sha256>（可选）
                  Authorization: Bearer <TOKEN>（服务端设了 token 时必需）
-         响应：201 新接收；200 已存在（幂等，不覆盖）；400 载荷非法；401 鉴权失败；
-               413 过大；500 落盘失败。
+         响应：201 新接收；200 已存在且内容完全相同（幂等，不覆盖）；400 载荷非法；401 鉴权失败；
+               409 同 report-id 已存在但内容不同（拒绝覆盖/丢弃）；413 过大；500 落盘失败。
 """
 import argparse
 import errno
@@ -35,6 +35,7 @@ import os
 import re
 import shutil
 import ssl
+import stat
 import sys
 import tarfile
 import tempfile
@@ -77,6 +78,65 @@ def _fsync_dir(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _tree_entries(root):
+    """列出目录树；根或成员不是真实目录/普通文件、或读取失败时返回 None。"""
+    try:
+        st = os.lstat(root)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        return None
+    entries = {}
+    stack = [("", root)]
+    while stack:
+        rel, path = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                for entry in it:
+                    erel = f"{rel}/{entry.name}" if rel else entry.name
+                    est = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(est.st_mode):
+                        entries[erel] = ("d", 0, None)
+                        stack.append((erel, entry.path))
+                    elif stat.S_ISREG(est.st_mode):
+                        entries[erel] = ("f", est.st_size, entry.path)
+                    else:
+                        entries[erel] = ("x", 0, None)
+        except OSError:
+            return None
+    return entries
+
+
+def _trees_equal(a, b):
+    """按路径、类型与文件字节比较两棵落盘报告树（用于同 report-id 幂等判定）。"""
+    ea = _tree_entries(a)
+    eb = _tree_entries(b)
+    if ea is None or eb is None or set(ea) != set(eb):
+        return False
+    for k, (ta, sa, pa) in ea.items():
+        tb, sb, pb = eb[k]
+        if ta != tb:
+            return False
+        if ta != "f":
+            if ta == "x":
+                return False
+            continue
+        if sa != sb:
+            return False
+        try:
+            with open(pa, "rb") as fa, open(pb, "rb") as fb:
+                while True:
+                    ca = fa.read(64 * 1024)
+                    cb = fb.read(64 * 1024)
+                    if ca != cb:
+                        return False
+                    if not ca:
+                        break
+        except OSError:
+            return False
+    return True
 
 
 def store_bundle(body, report_id, sha_header):
@@ -183,20 +243,8 @@ def store_bundle(body, report_id, sha_header):
             _fsync_dir(root)
 
         final = os.path.join(storage, report_id)
-        if os.path.exists(final):
-            return 200, {
-                "ok": True,
-                "status": "already-exists",
-                "report_id": report_id,
-                "bytes": len(body),
-                "sha256": actual_sha,
-            }
-        try:
-            # rename 目录到最终位置：并发同 report-id 时只有一个能成功，另一个
-            # 拿到 EEXIST/ENOTEMPTY，按幂等返回 200 而不是 500。
-            os.rename(report_dir, final)
-        except OSError as exc:
-            if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+        if os.path.lexists(final):
+            if _trees_equal(report_dir, final):
                 return 200, {
                     "ok": True,
                     "status": "already-exists",
@@ -204,6 +252,28 @@ def store_bundle(body, report_id, sha_header):
                     "bytes": len(body),
                     "sha256": actual_sha,
                 }
+            raise ApiError(
+                409,
+                "report id %r already exists with different content; use a new report id" % report_id,
+            )
+        try:
+            # rename 目录到最终位置：并发同 report-id 时只有一个能成功，另一个
+            # 拿到 EEXIST/ENOTEMPTY，幂等仅限内容完全相同的重传，不同内容必须 409。
+            os.rename(report_dir, final)
+        except OSError as exc:
+            if exc.errno in (errno.EEXIST, errno.ENOTEMPTY, errno.ENOTDIR):
+                if _trees_equal(report_dir, final):
+                    return 200, {
+                        "ok": True,
+                        "status": "already-exists",
+                        "report_id": report_id,
+                        "bytes": len(body),
+                        "sha256": actual_sha,
+                    }
+                raise ApiError(
+                    409,
+                    "report id %r already exists with different content; use a new report id" % report_id,
+                )
             raise
         _fsync_dir(storage)
         return 201, {

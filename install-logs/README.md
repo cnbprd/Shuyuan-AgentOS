@@ -28,7 +28,7 @@
 - 上传协议：`POST <ENDPOINT>`（默认路径 `/v1/install-logs`），`Content-Type: application/gzip`，body 为 `<report-id>/` 目录的 tar.gz（四件套 + `collected.json` 原样打包）。
   - 请求头：`X-Sy-Report-Id: <report-id>`、`X-Sy-Sha256: <tar.gz 的 SHA-256>`、`Idempotency-Key: <SHA-256>`；配置了 token 时带 `Authorization: Bearer <TOKEN>`。
   - HTTPS：默认跟随系统信任库；自签/私有 CA 时客户端设 `SY_LOG_CACERT=<ca.pem>`（或 `log-destination.conf` 的 `CACERT=`），证书不匹配会被 curl 拒绝（脚本重试 3 次后 exit 4）。
-  - 响应：`201` 新接收、`200` 已存在（幂等，同 report-id 不重复落盘；并发上传同 report-id 也只有一个 201，其余 200）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件、归档成员超 200、重复成员路径、成员声明长度不符/截断、成员路径含 NUL、单个路径组件 >255 字节、归一化路径 >4000 字节或触发 `ENAMETOOLONG`）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。接收器流式逐成员解包，成员数上限在每个成员进入时立即生效，不会先把整份归档成员表物化到内存；超长路径按客户端载荷非法返 400，不会误报 500 让上传端重试。
+  - 响应：`201` 新接收、`200` 已存在且落盘目录树逐字节相同（幂等，同 report-id 不重复落盘；并发上传同 report-id 且内容相同也只有一个 201，其余 200）、`409` 同 report-id 已存在但内容不同（保留原报告，不覆盖也不丢弃新包，请换 report-id 重传）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件、归档成员超 200、重复成员路径、成员声明长度不符/截断、成员路径含 NUL、单个路径组件 >255 字节、归一化路径 >4000 字节或触发 `ENAMETOOLONG`）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。接收器流式逐成员解包，成员数上限在每个成员进入时立即生效，不会先把整份归档成员表物化到内存；超长路径按客户端载荷非法返 400，不会误报 500 让上传端重试。
 - 换用其它归集端（对象存储、自建服务等）只要实现同一 POST 契约即可，不必改收集脚本。
 - 迁移：正式版发布前只需部署接收端并把 `ENDPOINT=` 填进配置；正式版 tag 一打，上传自动走 http。
 
@@ -65,7 +65,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-install-log.ps1 -Upload
 ```
 
-Windows 收集脚本把 U 盘报告目录当作不可信输入：目录名须匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空且为普通文件；拒绝 junction/符号链接、超过 20 MiB 或超过 198 个子项的目录，只收集有效报告（全部无效时非零退出）。临时分配的无盘符 ESP 盘符在成功或异常退出时都会在 `finally` 中移除。
+Windows 收集脚本把 U 盘报告目录当作不可信输入：目录名须匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空且为普通文件；`SY-LOGS` 根目录本身必须是真实目录（`-FromPath` 指向 junction/符号链接直接拒绝，磁盘扫描跳过），拒绝报告目录内 junction/符号链接、超过 20 MiB 或超过 198 个子项的目录，只收集有效报告（全部无效时非零退出）。临时分配的无盘符 ESP 盘符在成功或异常退出时都会在 `finally` 中移除。
 
 Linux / WSL：
 
@@ -75,15 +75,17 @@ bash scripts/installer/collect-install-log.sh --from-path /media/$USER/<USB>/SY-
 bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 ```
 
-Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空、为普通文件且文件名精确小写（按目录项实际大小写比对，兼容 FAT32 挂载大小写不敏感），`collected.json` 不能是目录，来源子项超过 198 个或超过 20 MiB 即拒收；单个坏报告跳过并继续处理同一 `SY-LOGS` 下后续合法报告（全部无效退出 2，没有任何报告退出 3）。收集时先复制到 `install-logs/.staging.*`，复验四件套、写入 `collected.json` 后按最终体积再检查 20 MiB 上限，最后原子改名为 `<report-id>`；失败不会留下半成品目录。安装器 `write_report()` 同样只有在五件套全部写完、非空且 `meta.txt` 前两行协议字段正确后才宣布保存成功，日志缓冲不可写时也会写一条最小失败 `install.log`。
+Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空、为普通文件且文件名精确小写（按目录项实际大小写比对，兼容 FAT32 挂载大小写不敏感），`collected.json` 不能是目录，拒绝符号链接、硬链接（`-links +1`）与特殊文件，来源子项超过 198 个或超过 20 MiB 即拒收；单个坏报告跳过并继续处理同一 `SY-LOGS` 下后续合法报告（全部无效退出 2，没有任何报告退出 3）。收集时先复制到 `install-logs/.staging.*`，复验四件套、写入 `collected.json` 后按最终体积再检查 20 MiB 上限，最后原子改名为 `<report-id>`；失败不会留下半成品目录。安装器 `write_report()` 同样只有在五件套全部写完、非空且 `meta.txt` 前两行协议字段正确后才宣布保存成功，日志缓冲不可写时也会写一条最小失败 `install.log`。
 
 `upload-install-log.sh` 在走 repo/http 后端之前先统计报告目录内条目数：因 `tar -czf -C parent -- NAME` 会额外打包顶层报告目录本身，目录内超过 199 个条目（总成员将超过接收器 `MAX_MEMBERS=200`）会直接 `ERROR` 退出 1，不再提交/上传后才被接收端以 400 拒绝。收集器生成的新报告会额外补写 `collected.json`，因此收集端对来源子项的上限仍是 198。
 
 **同名冲突改名（2026-12-21 D662）**：Linux/Windows 收集器遇到 `install-logs/<report-id>` 已存在时，不再直接拼 `<report-id>-2`，而是把原名截到 `128 - len("-N")` 再拼 `-N`（N 从 2 递增并循环避让），保证结果仍在 `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` 且不超过 128 字符；`collected.json` 的 `report_id` 与最终目录名一致。旧实现下 127/128 字符的报告 ID 冲突后会生成 129/130 字符目录，收集成功但上传/接收端必然拒收。
 
+**证据链加固（2026-12-21 D664）**：① Windows 收集器要求 `SY-LOGS` 根目录本身是真实目录：`-FromPath` 指向 junction/符号链接直接报错，磁盘扫描跳过，处理前再复检；旧实现只 `Test-Path`，会跟随 junction 把宿主目录文件当报告收走。② `upload-install-log.sh` 的 repo 后端对已在 `HEAD` 的报告强制只读：工作区或暂存区有任何修改/增删（含被 `.gitignore` 忽略的附加文件）直接 exit 1，不再二次提交改写证据；新报告在提交前逐文件 `git check-ignore` 与 `git ls-files --error-unmatch`，任何被 `.gitignore` 静默漏掉的附加文件都会报错而不是假成功。③ 上传器与 Linux 收集器拒绝硬链接普通文件（`-type f -links +1`）：GNU tar 会为硬链接生成 `LNKTYPE` 成员，接收器只接受普通文件/目录会以 400 拒收。④ `log-receiver.py` 同 report-id 只有落盘目录树与新包解包内容逐字节相同才 200 `already-exists`；不同内容（含并发竞争）返回 409 并保留原报告，不再把不同现场日志当幂等成功静默丢弃。测试为 Windows Temp/WSL 临时 git 仓库与本地 HTTP harness `4/4 + 10/10 + 11/11 = 25/25 PASS`。
+
 ## 规则
 
-1. **只增不改**：报告包内容不得编辑、裁剪或“美化”，否则证据失效。
+1. **只增不改**：报告包内容不得编辑、裁剪或“美化”，否则证据失效；`upload-install-log.sh` repo 后端会拒绝任何对已提交报告的修改/增删（D664）。
 2. **一故障一目录**：同一问题多次复现各自保留，修复结论写入该目录的 `collected.json` 的 `note` 字段之外的地方（如 issue/CHANGELOG），不改原始日志。
 3. **脱敏**：`dmesg.txt` 可能包含磁盘序列号、UUID、MAC 地址。本仓库为私有仓库，可原样提交；**任何对外发布前必须脱敏**。
 4. **体积**：单包上限 20 MiB（上传脚本强制）；超限说明日志异常，先在 issue 中说明。
