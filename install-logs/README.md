@@ -89,6 +89,8 @@ Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log`
 
 **上传器相对路径与计数口径（2026-12-21 D676）**：`upload-install-log.sh <report-dir>` 解析 `<report-dir>` 前先记录调用者 cwd；相对路径优先按调用者当前目录解析，调用者目录下不存在时再回退仓库根目录（保留从任意 cwd 传 `install-logs/<id>` 的旧用法）。旧版先 `cd "$REPO_ROOT"` 再解析，http 后端从报告父目录以相对路径调用会报 `report dir not found`（exit 2）；符号链接报告目录（相对/绝对）仍拒绝 exit 1。
 
+**收集来源元数据（2026-12-21 D677）**：`collect-install-log.sh` 写 `collected.json` 时，`--from-path` 模式的 `source` 改为 `cd -P` 解析后的 `SY-LOGS` 目录绝对路径（支持相对路径调用、带引号/空格路径经 JSON 转义）；`--device` 模式仍记录设备路径（如 `/dev/sdb1`）。旧版固定写 `$DEVICE`，`--from-path` 时该字段恒为空串，无法追溯报告来自哪块 U 盘/目录。
+
 ## 规则
 
 1. **只增不改**：报告包内容不得编辑、裁剪或“美化”，否则证据失效；`upload-install-log.sh` repo 后端会拒绝任何对已提交报告的修改/增删（D664）。

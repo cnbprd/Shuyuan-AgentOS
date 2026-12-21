@@ -329,10 +329,14 @@ write_image() {
 verify_image() {
   [[ "${VERIFY}" -eq 1 ]] || return 0
   [[ "${DRY_RUN}" -eq 0 ]] || return 0
-  info "读回校验（只校验镜像长度范围）..."
+  info "读回校验（只校验镜像长度范围，比对确认阶段快照）..."
   local src dst
-  src="$(sha256sum "${IMAGE}" | awk '{print $1}')"
-  dst="$(dd if="${DEVICE}" bs=4M iflag=count_bytes count="${IMAGE_SIZE}" status=none | sha256sum | awk '{print $1}')"
+  src="${IMAGE_SHA}"
+  [[ "${src}" =~ ^[0-9a-f]{64}$ ]] || die "读回校验缺少确认阶段镜像 SHA-256 快照"
+  if ! dst="$(dd if="${DEVICE}" bs=4M iflag=count_bytes count="${IMAGE_SIZE}" status=none | sha256sum | awk '{print $1}')"; then
+    die "读回校验读取设备失败: ${DEVICE}"
+  fi
+  [[ "${dst}" =~ ^[0-9a-f]{64}$ ]] || die "读回校验结果无效: dst=${dst}"
   [[ "${src}" == "${dst}" ]] || die "读回校验不一致: src=${src} dst=${dst}"
   info "读回校验通过"
 }

@@ -699,7 +699,7 @@ gui_main() {
     exit 1
   fi
 
-  local logf pid rc fifo fifo_dir zpid
+  local logf pid rc fifo fifo_dir zpid verify_flag progress_text done_note
   logf="${LOG_FILE}"
   mkdir -p "$(dirname "${logf}")" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-gui-$$.log"
   rm -f "${logf}" 2>/dev/null || true
@@ -708,6 +708,8 @@ gui_main() {
   chmod 600 "${logf}" 2>/dev/null || true
 
   warn "开始 GUI 写入：设备 ${DEVICE}，镜像 ${IMAGE}"
+  verify_flag="--verify"
+  [[ "${VERIFY}" -eq 1 ]] || verify_flag="--no-verify"
   if [[ "${EUID}" -ne 0 ]]; then
     local pkexec_bin
     pkexec_bin="$(command -v pkexec || true)"
@@ -716,11 +718,11 @@ gui_main() {
       exit 1
     fi
     gui_dialog --info --text='接下来系统可能弹出管理员授权窗口，请选择“是/认证”。' || true
-    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" --verify --yes --log "${logf}" \
+    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
       --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
     pid=$!
   else
-    "${SELF}" --device "${DEVICE}" --image "${IMAGE}" --verify --yes --log "${logf}" \
+    "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
       --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
     pid=$!
   fi
@@ -729,8 +731,10 @@ gui_main() {
   fifo_dir="$(mktemp -d /tmp/shuyuan-usb-progress.XXXXXX)"
   fifo="${fifo_dir}/progress"
   mkfifo "${fifo}"
+  progress_text='正在写入并读回校验，请勿拔出 U 盘……'
+  [[ "${VERIFY}" -eq 1 ]] || progress_text='正在写入镜像（已按 --no-verify 关闭读回校验），请勿拔出 U 盘……'
   "${ZENITY}" --progress --pulsate --auto-close --no-cancel --title='正在制作安装 U 盘' \
-    --text='正在写入并读回校验，请勿拔出 U 盘……' < "${fifo}" &
+    --text="${progress_text}" < "${fifo}" &
   zpid=$!
   exec 9>"${fifo}"
   set +e
@@ -742,7 +746,9 @@ gui_main() {
   rm -rf "${fifo_dir}"
 
   if [[ "${rc}" -eq 0 ]]; then
-    gui_dialog --info --text="制作完成 ✓\n\n${DEVICE}\n镜像：${IMAGE}\n\n可安全弹出 U 盘：3A6000 开机选带 UEFI: 前缀的 U 盘。" || true
+    done_note=""
+    [[ "${VERIFY}" -eq 1 ]] || done_note=$'\n注意：本次已按 --no-verify 关闭写后读回校验。'
+    gui_dialog --info --text="制作完成 ✓\n\n${DEVICE}\n镜像：${IMAGE}${done_note}\n\n可安全弹出 U 盘：3A6000 开机选带 UEFI: 前缀的 U 盘。" || true
     log "GUI 写入完成"
   else
     local tail_txt=""

@@ -151,6 +151,15 @@ else
     exit 2
 fi
 
+# collected.json 的 source 记录真实来源：--device 记录设备路径；--from-path 记录解析后的
+# SY-LOGS 目录路径（与 Windows 收集器 source=解析后的 SY-LOGS 路径口径一致），
+# 旧实现一律写 "$DEVICE"，--from-path 模式下 source 恒为空串。
+if [ -n "$DEVICE" ]; then
+    SOURCE_VALUE="$DEVICE"
+else
+    SOURCE_VALUE="$(CDPATH= cd -P -- "$SRC" 2>/dev/null && pwd -P)" || SOURCE_VALUE="$SRC"
+fi
+
 COUNT=0
 SKIPPED=0
 for d in "$SRC"/*; do
@@ -253,7 +262,7 @@ for d in "$SRC"/*; do
         printf '  "collected_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         printf '  "host": "%s",\n' "$(json_escape "$(uname -n 2>/dev/null || echo unknown)")"
         printf '  "collector": "collect-install-log.sh",\n'
-        printf '  "source": "%s",\n' "$(json_escape "$DEVICE")"
+        printf '  "source": "%s",\n' "$(json_escape "$SOURCE_VALUE")"
         printf '  "note": "%s"\n' "$(json_escape "$NOTE")"
         printf '}\n'
     } > "$STAGING/collected.json"; then

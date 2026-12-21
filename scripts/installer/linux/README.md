@@ -41,7 +41,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img        # 交互输�
 sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交互（脚本用，仍做安全检查）
 ```
 
-默认启用写后读回校验（`--verify`）；`--no-verify` 可关闭（不推荐）。
+默认启用写后读回校验（`--verify`）；`--no-verify` 可关闭（不推荐）。`--gui` 模式同样遵守 `--no-verify`（会传给提权子进程，进度与完成提示明确显示已关闭读回校验；D677 前 GUI 子进程曾写死 `--verify` 导致该选项被忽略）。
 
 ## 安全约束（与 Windows 版对齐并加强）
 

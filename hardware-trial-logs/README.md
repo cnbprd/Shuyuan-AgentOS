@@ -37,3 +37,4 @@ hardware-trial-logs/
 5. **体积**：单次整份日志上限 50 MiB（`REPO_LOG_MAX_BYTES`）；超限时上传失败并保留本地目录，可手工处理后另存。
 6. **与 install-logs 区分**：`install-logs/` 只收安装器失败四件套（`meta.txt`/`install.log`/`dmesg.txt`/`probe.txt`）；本目录收全流程串口抓取 6 件套，互不替代。
 7. **边界**：`mode=replay` 的目录时间轴是合成序号，不能当硬件耗时或硬件通过证据；真机证据看 `mode=live` 目录的 `serial.raw.log`。
+8. **报告写入失败**：最终写报告文件遇 ENOSPC/权限失败时，工具会回滚本次半成品报告文件（D677）；replay 清理运行目录并 exit 3，live 仅保留 `serial.raw.log`/`serial.log` 并 exit 3（不自动上传，因缺少 4 份报告也无法用 `--upload-existing` 补传），需恢复磁盘空间后重新运行抓取。

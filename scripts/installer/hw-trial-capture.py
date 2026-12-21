@@ -1082,16 +1082,27 @@ def finalize_and_write(run_dir: Path, meta: dict, analyzer: Analyzer, stop_reaso
     meta["ended_at"] = now_iso()
     meta["stop_reason"] = stop_reason
     meta["counts"] = summary["counts"]
-    (run_dir / "summary.json").write_text(
-        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    (run_dir / "timeline.json").write_text(
-        json.dumps(timeline, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    (run_dir / "capture-meta.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    (run_dir / "report.md").write_text(render_report(meta, summary, timeline), encoding="utf-8")
+    outputs = [
+        ("summary.json", json.dumps(summary, ensure_ascii=False, indent=2)),
+        ("timeline.json", json.dumps(timeline, ensure_ascii=False, indent=2)),
+        ("capture-meta.json", json.dumps(meta, ensure_ascii=False, indent=2)),
+        ("report.md", render_report(meta, summary, timeline)),
+    ]
+    written: List[Path] = []
+    for name, content in outputs:
+        path = run_dir / name
+        try:
+            path.write_text(content, encoding="utf-8")
+        except OSError:
+            # 磁盘满/权限变化等导致报告写到一半时，清理本次已写出的半成品文件，
+            # 避免留下貌似完整的 JSON/Markdown；串口原始日志由调用方决定保留或回滚。
+            for leftover in [path] + written:
+                try:
+                    leftover.unlink()
+                except OSError:
+                    pass
+            raise
+        written.append(path)
     return summary
 
 
@@ -1149,7 +1160,12 @@ def run_replay(args: argparse.Namespace) -> int:
         # 输入在任何分析前就已确认存在；中途读失败不留空壳运行目录，避免与真实抓取混淆。
         shutil.rmtree(run_dir, ignore_errors=True)
         return 3
-    summary = finalize_and_write(run_dir, meta, analyzer, "replay_eof")
+    try:
+        summary = finalize_and_write(run_dir, meta, analyzer, "replay_eof")
+    except OSError as exc:
+        print(f"[error] 写入 replay 运行目录失败：{run_dir}: {exc}", file=sys.stderr)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        return 3
     print(f"\n[replay] verdict={summary['verdict']}  exit={summary['exit_code']}  report={run_dir / 'report.md'}")
     print(f"[replay] problems: {len(summary['problems'])}")
     for p in summary["problems"][:8]:
@@ -1275,7 +1291,15 @@ def run_live(args: argparse.Namespace) -> int:
         writer.close(handle_line)
     if serial_error:
         meta["serial_error"] = serial_error[:500]
-    summary = finalize_and_write(run_dir, meta, analyzer, stop_reason)
+    try:
+        summary = finalize_and_write(run_dir, meta, analyzer, stop_reason)
+    except OSError as exc:
+        print(
+            f"[error] 写入 live 报告失败：{run_dir}: {exc}"
+            "（已保留串口原始日志 serial.raw.log / serial.log，未上传）",
+            file=sys.stderr,
+        )
+        return 3
     print(f"[capture] verdict={summary['verdict']}  exit={summary['exit_code']}")
     print(f"[capture] report={run_dir / 'report.md'}")
     for p in summary["problems"][:10]:
