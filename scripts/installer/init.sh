@@ -357,10 +357,17 @@ payload_image_verified() {
 
 verify_payload_manifest() {
     MANIFEST="$PAYLOAD/SHA256SUMS"
-    [ -f "$MANIFEST" ] || fail "payload manifest missing: SHA256SUMS"
+    if [ -L "$MANIFEST" ] || [ ! -f "$MANIFEST" ]; then
+        fail "payload manifest missing or symlink: SHA256SUMS"
+    fi
+    if [ -L "$PAYLOAD/images" ] || [ ! -d "$PAYLOAD/images" ]; then
+        fail "payload images directory missing or symlink: $PAYLOAD/images"
+    fi
     VERIFIED_IMAGES=""
     MANIFEST_ENTRIES=0
-    while read -r sum file extra; do
+    # 末行没有换行时 read 会返回非零但已经赋值，必须处理该行；否则清单最后一项被静默跳过，
+    # verify 阶段放行，直到分区写完才在 write_part 因未验证失败。
+    while read -r sum file extra || [ -n "${sum:-}" ]; do
         [ -n "$sum" ] || continue
         if [ -z "${file:-}" ]; then
             fail "payload SHA256SUMS line missing path"
@@ -379,10 +386,18 @@ verify_payload_manifest() {
         case "/$file/" in
             *"/../"*|*"/./"*|*"//"*) fail "payload SHA256SUMS unsafe path: $file" ;;
         esac
+        # 只允许 images/<单级文件名>：拒绝子目录路径，避免经由可替换的中间目录/符号链接逃出载荷分区。
+        case "${file#images/}" in
+            ''|*/*) fail "payload SHA256SUMS path must be a direct file under images/: $file" ;;
+        esac
         case "$VERIFIED_IMAGES" in
             *"|$file|"*) fail "payload SHA256SUMS duplicate entry: $file" ;;
         esac
-        [ -f "$PAYLOAD/$file" ] || fail "payload file missing: $file"
+        # 不可信 U 盘可能用符号链接把 images/system.img 指向 /dev/zero（读取挂死）
+        # 或 initramfs 内其他文件；必须要求真实、非空的普通文件。
+        if [ -L "$PAYLOAD/$file" ] || [ ! -f "$PAYLOAD/$file" ] || [ ! -s "$PAYLOAD/$file" ]; then
+            fail "payload file missing, empty or symlink: $file"
+        fi
         got=$(sha256sum "$PAYLOAD/$file" | cut -d' ' -f1)
         [ "$got" = "$sum" ] || fail "payload sha256 mismatch: $file"
         VERIFIED_IMAGES="${VERIFIED_IMAGES}|$file|"
@@ -516,7 +531,20 @@ write_part() {
     set -- $(wc -c < "$PAYLOAD/images/$W_IMG")
     W_SIZE=$1
     [ -n "$W_SIZE" ] || fail "cannot get size of $W_IMG"
-    log "p$W_PN: writing $W_IMG ($W_SIZE bytes) -> $W_DEV"
+    # 写前必须确认镜像不超过目标分区大小：旧实现直接 dd，镜像过大时会先覆盖后续分区，
+    # 直到读回校验失败才中止，目标盘已被写坏。分区大小取自同一内核导出的 sysfs。
+    W_PART_SECTORS=$(cat "/sys/class/block/${TARGET}p${W_PN}/size" 2>/dev/null || echo 0)
+    case "$W_PART_SECTORS" in
+        ''|*[!0-9]*) W_PART_SECTORS=0 ;;
+    esac
+    if [ "$W_PART_SECTORS" -le 0 ]; then
+        fail "cannot read partition size for /dev/${TARGET}p${W_PN}"
+    fi
+    W_PART_BYTES=$((W_PART_SECTORS * 512))
+    if [ "$W_SIZE" -gt "$W_PART_BYTES" ]; then
+        fail "image $W_IMG is larger than partition p$W_PN: $W_SIZE bytes > $W_PART_BYTES bytes"
+    fi
+    log "p$W_PN: writing $W_IMG ($W_SIZE bytes) -> $W_DEV (partition $W_PART_BYTES bytes)"
     if ! dd if="$PAYLOAD/images/$W_IMG" of="$W_DEV" bs=4194304 2>"$RUNDIR/sy-dd.err"; then
         cat "$RUNDIR/sy-dd.err" >> "$LOG_BUF" 2>/dev/null
         fail "dd $W_IMG failed: $(cat "$RUNDIR/sy-dd.err" 2>/dev/null)"

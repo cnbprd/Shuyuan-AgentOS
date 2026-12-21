@@ -792,11 +792,12 @@ def unique_run_dir(out_root: Path, run_id: str) -> Path:
     run_id = validate_run_id(run_id)
     out_root = Path(out_root).resolve()
     base = out_root / run_id
-    if not base.exists():
+    # 悬空符号链接的 exists() 为 False，但随后 mkdir 会 FileExistsError；用 lexists 覆盖所有占位项。
+    if not os.path.lexists(base):
         return base
     for i in range(2, 1000):
         cand = out_root / f"{run_id}-{i}"
-        if not cand.exists():
+        if not os.path.lexists(cand):
             return cand
     raise RuntimeError("无法生成唯一运行目录")
 
@@ -906,10 +907,12 @@ def upload_run_to_repo(
         logs_root = repo_root / sub
         logs_root.mkdir(parents=True, exist_ok=True)
         dest = logs_root / run_dir.name
-        if dest.exists():
+        # 悬空符号链接 exists() 为 False，旧实现会选中同名 dest 后 os.mkdir 失败；
+        # lexists 把有效/悬空链接都视为占位并顺延到 -2。
+        if os.path.lexists(dest):
             for i in range(2, 1000):
                 cand = logs_root / f"{run_dir.name}-{i}"
-                if not cand.exists():
+                if not os.path.lexists(cand):
                     dest = cand
                     break
             else:
