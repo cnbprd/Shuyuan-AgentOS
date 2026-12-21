@@ -31,7 +31,13 @@ warn() { printf '  [WARN] %s\n' "$*"; WARN=$((WARN + 1)); }
 
 need_file() {
     local f="$1"
-    if [[ -f "$f" ]]; then ok "存在 $(basename "$f")"; else bad "缺少 $f"; fi
+    if [[ -s "$f" ]]; then
+        ok "存在 $(basename "$f")（$(stat -c%s "$f") B）"
+    elif [[ -f "$f" ]]; then
+        bad "文件为空：$f"
+    else
+        bad "缺少 $f"
+    fi
 }
 
 need_mdir() {
@@ -61,8 +67,10 @@ else
     warn "未提供 userdata.img；使用 flash.sh -r 且不加 -u，p7 会保持空 ext4，首启由 init 建目录"
 fi
 for f in sys_prod.img chip_prod.img; do
-    if [[ -f "${REL}/${f}" ]]; then
-        ok "存在 ${f}"
+    if [[ -s "${REL}/${f}" ]]; then
+        ok "存在 ${f}（$(stat -c%s "${REL}/${f}") B）"
+    elif [[ -f "${REL}/${f}" ]]; then
+        bad "${f} 存在但为空文件；若提供必须是有效镜像"
     else
         warn "缺少 ${f}；p4/p5 会被格式化成空 ext4，首启需观察 init 是否报错"
     fi
@@ -136,16 +144,20 @@ if [[ -f "$EFI" ]] && mcopy -i "$EFI" ::/boot/grub/grub.cfg "$TMP/grub.cfg" >/de
     echo "  --- grub.cfg 关键行 ---"
     grep -nE 'linux |initrd |required_mount|hardware=|console=' "$GRUB" | sed 's/^/  /'
     echo "  ----------------------"
-    grep -q 'linux /vmlinux.efi' "$GRUB" \
+    grep -Eq '^[[:space:]]*linux[[:space:]]+/vmlinux\.efi([[:space:]]|$)' "$GRUB" \
         && ok "使用 linux /vmlinux.efi" \
-        || bad "未找到 linux /vmlinux.efi"
-    grep -q 'initrd[[:space:]]*/ramdisk.img' "$GRUB" \
+        || bad "未找到有效的 linux /vmlinux.efi 启动行（注释不算）"
+    grep -Eq '^[[:space:]]*initrd[[:space:]]+/ramdisk\.img([[:space:]]|$)' "$GRUB" \
         && ok "加载 /ramdisk.img" \
-        || bad "未找到 initrd /ramdisk.img"
-    for p in nvme0n1p2 nvme0n1p3 nvme0n1p7; do
-        grep -q "$p" "$GRUB" \
-            && ok "挂载参数包含 $p" \
-            || bad "挂载参数缺少 $p"
+        || bad "未找到有效的 initrd /ramdisk.img 启动行（注释不算）"
+    for item in "system:nvme0n1p2" "vendor:nvme0n1p3" "userdata:nvme0n1p7"; do
+        part="${item%%:*}"
+        dev="${item#*:}"
+        if grep -Eq "ohos\\.required_mount\\.${part}=/dev/block/${dev}@" "$GRUB"; then
+            ok "required_mount.${part} 使用 /dev/block/${dev}"
+        else
+            bad "required_mount.${part} 未指向 /dev/block/${dev}（设备名只出现在注释/其他位置不算）"
+        fi
     done
     grep -q 'sda2\|sda3\|sda7' "$GRUB" \
         && bad "仍含 sda2/3/7，和 Ti600 的 nvme0n1 不匹配" \
@@ -205,6 +217,16 @@ if [[ -f "$EFI" ]] && mcopy -i "$EFI" ::/boot/grub/grub.cfg "$TMP/grub.cfg" >/de
         fi
     else
         warn "无法从 EFI 提取 vmlinux.efi 做比对"
+    fi
+    if mcopy -i "$EFI" ::/ramdisk.img "$TMP/efi-ramdisk.img" >/dev/null 2>&1 \
+        && [[ -s "$RAMDISK" ]]; then
+        if cmp -s "$TMP/efi-ramdisk.img" "$RAMDISK"; then
+            ok "EFI 内嵌 ramdisk.img 与包根一致"
+        else
+            bad "EFI 内嵌 ramdisk.img 与包根不一致（只换包根 ramdisk/initrd 不会生效，必须重打 efi.img）"
+        fi
+    else
+        bad "无法从 EFI 提取 ramdisk.img 或包根 ramdisk 为空，无法确认 initrd 一致性"
     fi
     if [[ -f "${REL}/grub.cfg" ]]; then
         if cmp -s "$GRUB" "${REL}/grub.cfg"; then
