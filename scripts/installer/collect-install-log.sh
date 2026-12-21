@@ -57,8 +57,14 @@ if [ -n "$DEVICE" ]; then
     FROM_PATH="$TMP_MNT"
 fi
 
-if [ -d "$FROM_PATH/SY-LOGS" ]; then
+if [ -L "$FROM_PATH/SY-LOGS" ]; then
+    echo "ERROR: $FROM_PATH/SY-LOGS is a symlink, refusing to collect" >&2
+    exit 2
+elif [ -d "$FROM_PATH/SY-LOGS" ]; then
     SRC="$FROM_PATH/SY-LOGS"
+elif [ -L "$FROM_PATH" ]; then
+    echo "ERROR: $FROM_PATH is a symlink, refusing to collect" >&2
+    exit 2
 elif [ "$(basename "$FROM_PATH")" = "SY-LOGS" ]; then
     SRC="$FROM_PATH"
 else
@@ -69,7 +75,23 @@ fi
 COUNT=0
 for d in "$SRC"/*; do
     [ -d "$d" ] || continue
+    # 报告包来自不可信的 U 盘/外部目录：目录或内部任意条目是符号链接、
+    # 或者含设备/FIFO/套接字等特殊文件，都可能把宿主机文件拷进 install-logs 并随后被上传。
+    if [ -L "$d" ]; then
+        echo "ERROR: refusing symlink report entry: $d" >&2
+        exit 2
+    fi
     BASE=$(basename "$d")
+    # 与 upload-install-log.sh / log-receiver.py 的 REPORT_ID_RE 保持同一口径。
+    if ! [[ "$BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+        echo "ERROR: invalid report directory name: $BASE" >&2
+        exit 2
+    fi
+    UNSAFE=$(find "$d" -mindepth 1 \( -type l -o \( ! -type f ! -type d \) \) -print -quit)
+    if [ -n "$UNSAFE" ]; then
+        echo "ERROR: refusing report $BASE: contains symlink or special file: $UNSAFE" >&2
+        exit 2
+    fi
     DEST="$DEST_ROOT/$BASE"
     n=1
     while [ -e "$DEST" ]; do

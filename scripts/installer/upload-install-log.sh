@@ -27,6 +27,7 @@ if [ -z "$REPORT_ARG" ]; then
 fi
 
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+REPO_REAL=$(cd "$REPO_ROOT" && pwd -P)
 cd "$REPO_ROOT"
 
 # ---- 读取可选配置 scripts/installer/log-destination.conf ----
@@ -83,6 +84,11 @@ case "$REPORT_ARG" in
 esac
 [ -d "$ABS" ] || { echo "ERROR: report dir not found: $REPORT_ARG" >&2; exit 2; }
 ABS=$(cd "$ABS" && pwd)
+if [ -L "$ABS" ]; then
+    echo "ERROR: refusing symlink report directory: $ABS" >&2
+    exit 1
+fi
+ABS=$(cd "$ABS" && pwd -P)
 NAME=$(basename "$ABS")
 # 与 log-receiver.py 的 REPORT_ID_RE 保持同一口径：报告目录名会进入 tar 参数、
 # HTTP 头和接收端落盘路径；拒绝 '-' 开头、空白/换行（防选项注入与 HTTP 头注入）以及超长名。
@@ -90,10 +96,19 @@ if ! [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
     echo "ERROR: invalid report directory name '$NAME' (want [A-Za-z0-9][A-Za-z0-9._-]{0,127})" >&2
     exit 2
 fi
-REL=${ABS#"$REPO_ROOT"/}
+REL=${ABS#"$REPO_REAL"/}
+
+# 报告包来自 U 盘/他人提交：拒绝符号链接与特殊文件，避免 git/tar 把宿主机
+# 其他文件打进日志库或 HTTP 上传包。
+UNSAFE=$(find "$ABS" -mindepth 1 \( -type l -o \( ! -type f ! -type d \) \) -print -quit)
+if [ -n "$UNSAFE" ]; then
+    echo "ERROR: refusing report $NAME: contains symlink or special file: $UNSAFE" >&2
+    exit 1
+fi
 
 for f in meta.txt install.log dmesg.txt probe.txt; do
-    [ -s "$ABS/$f" ] || { echo "ERROR: missing or empty $f in $NAME" >&2; exit 1; }
+    [ ! -L "$ABS/$f" ] && [ -f "$ABS/$f" ] && [ -s "$ABS/$f" ] ||
+        { echo "ERROR: missing or empty $f in $NAME" >&2; exit 1; }
 done
 
 SIZE_KB=$(du -sk "$ABS" | cut -f1)
@@ -102,8 +117,11 @@ if [ "$SIZE_KB" -gt 20480 ]; then
     exit 1
 fi
 
-RESULT=$(sed -n 's/^result=//p' "$ABS/meta.txt" | head -1)
-REASON=$(sed -n 's/^reason=//p' "$ABS/meta.txt" | head -1 | cut -c1-120)
+# 不用 `sed | head -1`：pipefail 下 head 提前关管道会让 sed 收到 SIGPIPE(141)，
+# set -e 直接把整个上传脚本中止。单进程 awk 读到首条匹配就退出，不产生管道。
+RESULT=$(awk 'index($0, "result=") == 1 { print substr($0, 8); exit }' "$ABS/meta.txt")
+REASON=$(awk 'index($0, "reason=") == 1 { print substr($0, 8); exit }' "$ABS/meta.txt" |
+    cut -c1-120)
 
 case "$BACKEND" in
     repo)
@@ -112,8 +130,8 @@ case "$BACKEND" in
             exit 3
         fi
         case "$ABS" in
-            "$REPO_ROOT/install-logs/"*) ;;
-            *) echo "ERROR: report must be inside $REPO_ROOT/install-logs" >&2; exit 2 ;;
+            "$REPO_REAL/install-logs/"*) ;;
+            *) echo "ERROR: report must be inside $REPO_REAL/install-logs" >&2; exit 2 ;;
         esac
         [ "$NAME" != "install-logs" ] || { echo "ERROR: refusing to commit install-logs/ root" >&2; exit 2; }
 

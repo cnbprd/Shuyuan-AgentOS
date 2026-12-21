@@ -33,6 +33,7 @@ typedef long s64;
 #define O_RDWR 2
 #define SEEK_END 2
 #define BLKRRPART 0x125f
+#define SY_EINTR (-4)
 
 static long sys6(long n, long a, long b, long c, long d, long e, long f)
 {
@@ -53,6 +54,21 @@ static long sys6(long n, long a, long b, long c, long d, long e, long f)
 static long sys_close(long fd) { return sys6(SYS_CLOSE, fd, 0, 0, 0, 0, 0); }
 static long sys_fsync(long fd) { return sys6(SYS_FSYNC, fd, 0, 0, 0, 0, 0); }
 static long sys_lseek_end(long fd) { return sys6(SYS_LSEEK, fd, 0, SEEK_END, 0, 0, 0); }
+
+/* 原始 pwrite64 可能短写或被信号打断；逐段推进直到全部写完。 */
+static int pwrite_all(long fd, const void *buf, u64 len, u64 off)
+{
+    const u8 *p = (const u8 *)buf;
+    u64 done = 0;
+    while (done < len) {
+        long n = sys6(SYS_PWRITE64, fd, (long)(p + done), (long)(len - done),
+            (long)(off + done), 0, 0);
+        if (n == SY_EINTR) continue;
+        if (n <= 0 || (u64)n > len - done) return -1;
+        done += (u64)n;
+    }
+    return 0;
+}
 
 void *memset(void *d, int c, u64 n)
 {
@@ -168,14 +184,22 @@ static int hexval(char c)
     return -1;
 }
 
-static u64 parse_dec(const char *s)
+static int parse_dec(const char *s, u64 *out)
 {
     u64 v = 0;
-    while (*s >= '0' && *s <= '9') {
-        v = v * 10 + (u64)(*s - '0');
+    int digits = 0;
+    while (*s) {
+        u64 d;
+        if (*s < '0' || *s > '9') return -1;
+        d = (u64)(*s - '0');
+        if (v > (0xffffffffffffffffUL - d) / 10) return -1;
+        v = v * 10 + d;
+        digits++;
         s++;
     }
-    return v;
+    if (digits == 0) return -1;
+    *out = v;
+    return 0;
 }
 
 static int token(const char *buf, u64 len, u64 *pos, char *out, int max)
@@ -196,15 +220,34 @@ static int token(const char *buf, u64 len, u64 *pos, char *out, int max)
 static int parse_layout(const char *path)
 {
     static char buf[4096];
-    long fd = sys6(SYS_OPENAT, AT_FDCWD, (long)path, 0, 0, 0, 0);
-    long n;
+    long fd;
+    long n = 0;
+    long r;
     u64 pos = 0;
     int i;
+    fd = sys6(SYS_OPENAT, AT_FDCWD, (long)path, 0, 0, 0, 0);
     if (fd < 0) {
         wstr("sy-gpt: open layout failed\n");
         return -1;
     }
-    n = sys6(SYS_READ, fd, (long)buf, (long)sizeof(buf) - 1, 0, 0, 0);
+    /* 单次 read 可能被信号打断或短读；循环读到 EOF，写满缓冲区仍未 EOF 视为布局过大。 */
+    for (;;) {
+        if (n >= (long)sizeof(buf) - 1) {
+            sys_close(fd);
+            wstr("sy-gpt: layout too large\n");
+            return -1;
+        }
+        r = sys6(SYS_READ, fd, (long)(buf + n), (long)(sizeof(buf) - 1 - (u64)n),
+            0, 0, 0);
+        if (r == SY_EINTR) continue;
+        if (r < 0) {
+            sys_close(fd);
+            wstr("sy-gpt: read layout failed\n");
+            return -1;
+        }
+        if (r == 0) break;
+        n += r;
+    }
     sys_close(fd);
     if (n <= 0) {
         wstr("sy-gpt: read layout failed\n");
@@ -212,7 +255,7 @@ static int parse_layout(const char *path)
     }
     buf[n] = 0;
     nparts = 0;
-    while (pos < (u64)n && nparts < 8) {
+    while (pos < (u64)n) {
         char t1[32], t2[32], t3[32];
         /* skip blank / comment lines */
         while (pos < (u64)n && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r' || buf[pos] == '\n')) pos++;
@@ -230,11 +273,21 @@ static int parse_layout(const char *path)
             wstr("sy-gpt: bad layout line (size)\n");
             return -1;
         }
+        if (nparts >= 8) {
+            wstr("sy-gpt: too many partitions\n");
+            return -1;
+        }
         for (i = 0; i < 15 && t1[i]; i++) parts[nparts].name[i] = t1[i];
         parts[nparts].name[i] = 0;
         for (i = 0; i < 7 && t2[i]; i++) parts[nparts].type[i] = t2[i];
         parts[nparts].type[i] = 0;
-        parts[nparts].size_mib = parse_dec(t3);
+        /* 旧实现把 "100abc"/"-1"/空 解析为 0（=剩余全部）：坏布局会悄悄吃掉整块盘。 */
+        if (parse_dec(t3, &parts[nparts].size_mib) != 0) {
+            wstr("sy-gpt: bad partition size: ");
+            wstr(t3);
+            wstr("\n");
+            return -1;
+        }
         if (!seq(parts[nparts].type, "EF00") && !seq(parts[nparts].type, "8300") && !seq(parts[nparts].type, "8305")) {
             wstr("sy-gpt: unsupported type code: ");
             wstr(parts[nparts].type);
@@ -411,27 +464,30 @@ static int main(int argc, char **argv)
     fill_header(hdr, 1, total_sec - 1, first_usable, last_usable, primary_entries_lba, entries_crc);
     fill_header(bhdr, total_sec - 1, 1, first_usable, last_usable, backup_entries_lba, entries_crc);
 
-    if (sys6(SYS_PWRITE64, fd, (long)mbr, 512, 0, 0, 0) != 512) {
+    if (pwrite_all(fd, mbr, 512, 0) != 0) {
         wstr("sy-gpt: write MBR failed\n");
         rc = 1;
     }
-    if (!rc && sys6(SYS_PWRITE64, fd, (long)entries, sizeof(entries), (long)(primary_entries_lba * 512UL), 0, 0) != (long)sizeof(entries)) {
+    if (!rc && pwrite_all(fd, entries, sizeof(entries), primary_entries_lba * 512UL) != 0) {
         wstr("sy-gpt: write primary entries failed\n");
         rc = 1;
     }
-    if (!rc && sys6(SYS_PWRITE64, fd, (long)entries, sizeof(entries), (long)(backup_entries_lba * 512UL), 0, 0) != (long)sizeof(entries)) {
+    if (!rc && pwrite_all(fd, entries, sizeof(entries), backup_entries_lba * 512UL) != 0) {
         wstr("sy-gpt: write backup entries failed\n");
         rc = 1;
     }
-    if (!rc && sys6(SYS_PWRITE64, fd, (long)hdr, 512, 512, 0, 0) != 512) {
+    if (!rc && pwrite_all(fd, hdr, 512, 512) != 0) {
         wstr("sy-gpt: write primary header failed\n");
         rc = 1;
     }
-    if (!rc && sys6(SYS_PWRITE64, fd, (long)bhdr, 512, (long)((total_sec - 1) * 512UL), 0, 0) != 512) {
+    if (!rc && pwrite_all(fd, bhdr, 512, (total_sec - 1) * 512UL) != 0) {
         wstr("sy-gpt: write backup header failed\n");
         rc = 1;
     }
-    if (!rc) sys_fsync(fd);
+    if (!rc && sys_fsync(fd) != 0) {
+        wstr("sy-gpt: fsync after write failed\n");
+        rc = 1;
+    }
     if (rc) {
         sys_close(fd);
         return 1;
@@ -473,8 +529,13 @@ static int main(int argc, char **argv)
         }
     }
     if (!rc) {
+        if (sys_fsync(fd) != 0) {
+            wstr("sy-gpt: verify fsync failed\n");
+            rc = 1;
+        }
+    }
+    if (!rc) {
         long rr;
-        sys_fsync(fd);
         rr = sys6(SYS_IOCTL, fd, BLKRRPART, 0, 0, 0, 0);
         wstr("sy-gpt: verify=ok rereadpt=");
         if (rr == 0) wstr("ok"); else { wstr("err:"); wu64((u64)(-rr)); }

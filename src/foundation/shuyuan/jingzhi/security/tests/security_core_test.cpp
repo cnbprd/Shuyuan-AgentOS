@@ -1116,6 +1116,90 @@ void TestRootAuditLane()
     std::remove((rotatePath + ".root").c_str());
 }
 
+void TestAuditLogFinalLineWithoutNewline()
+{
+    const std::string path = "/tmp/shuyuan_audit_final_no_nl_" +
+        std::to_string(static_cast<long long>(::getpid())) + ".log";
+    std::remove(path.c_str());
+    AuditRecord first;
+    first.seq = 0;
+    first.prevHash = "GENESIS";
+    first.timestamp = "1000";
+    first.principal = "tester";
+    first.action = "audit.record";
+    first.resource = "line-one";
+    first.argsDigest = "sha256:" + Sha256Hex("line-one");
+    first.provenance = "test";
+    first.dataLabels = "public";
+    first.decision = "recorded";
+    first.policyId = "test.policy";
+    first.hash = "hash-one";
+    AuditRecord second = first;
+    second.seq = 1;
+    second.prevHash = "hash-one";
+    second.resource = "line-two";
+    second.hash = "hash-two";
+    const std::string firstLine = SerializeAuditRecord(first);
+    const std::string secondLine = SerializeAuditRecord(second);
+
+    auto writeRaw = [&path](const std::string& content) {
+        std::FILE* fp = std::fopen(path.c_str(), "wb");
+        if (fp != nullptr) {
+            std::fwrite(content.data(), 1, content.size(), fp);
+            std::fclose(fp);
+        }
+    };
+    writeRaw(firstLine + "\n" + secondLine);
+    AuditLog log;
+    std::string reason;
+    std::vector<AuditRecord> loaded;
+    Expect(log.Open(path, reason) && log.Load(loaded, reason),
+        "audit_log_final_line_without_newline_loaded", reason);
+    Expect(loaded.size() == 2 && loaded.back().resource == "line-two",
+        "audit_log_final_line_without_newline_count");
+    log.Close();
+
+    writeRaw(firstLine + "\n" + secondLine.substr(0, secondLine.size() - 7));
+    AuditLog partial;
+    std::vector<AuditRecord> partialLoaded;
+    Expect(partial.Open(path, reason) && !partial.Load(partialLoaded, reason),
+        "audit_log_partial_final_line_rejected");
+    partial.Close();
+    std::remove(path.c_str());
+}
+
+void TestStructuredInputBounds()
+{
+    LegacyPreAuthorizeBridge bridge;
+    bridge.SetTaskOwnerLookup([](const std::string&, int32_t& ownerUid) {
+        ownerUid = 1000;
+        return true;
+    });
+    const std::string args = "sha256:" + Sha256Hex("args");
+    auto call = [&bridge, &args](const std::string& subject, const std::string& taskId,
+        const std::string& action, const std::string& resource, Verdict& verdict,
+        std::string& reason) {
+        std::string issued;
+        std::string digest;
+        return bridge.AuthorizeToolCall(subject, taskId, action, resource, args, 0, 1000, "",
+            verdict, issued, digest, reason);
+    };
+    Verdict verdict = Verdict::ALLOW;
+    std::string reason;
+    Expect(!call(std::string(129, 's'), "T-bounds", "file.read",
+        "/data/shuyuan/baigong/public.txt", verdict, reason) && verdict == Verdict::DENY,
+        "structured_oversized_subject_rejected");
+    Expect(!call("baigong", std::string(129, 't'), "file.read",
+        "/data/shuyuan/baigong/public.txt", verdict, reason) && verdict == Verdict::DENY,
+        "structured_oversized_task_rejected");
+    Expect(!call("baigong", "T-bounds", std::string(129, 'a'),
+        "/data/shuyuan/baigong/public.txt", verdict, reason) && verdict == Verdict::DENY,
+        "structured_oversized_action_rejected");
+    Expect(!call("baigong", "T-bounds", "file.read", std::string(513, 'r'),
+        verdict, reason) && verdict == Verdict::DENY,
+        "structured_oversized_resource_rejected");
+}
+
 } // namespace
 
 int main()
@@ -1136,6 +1220,8 @@ int main()
     TestAuditThrottle();
     TestAuditLanes();
     TestRootAuditLane();
+    TestAuditLogFinalLineWithoutNewline();
+    TestStructuredInputBounds();
 
     std::printf("[security-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

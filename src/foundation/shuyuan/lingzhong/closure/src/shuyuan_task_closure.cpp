@@ -212,6 +212,11 @@ bool ParsePayload(const std::string& payload, TaskRecord& record)
         state > static_cast<int64_t>(TaskState::UNKNOWN) || version == 0) {
         return false;
     }
+    // hasResult 只接受规范布尔编码 "0"/"1"；旧实现只判 == "1"，
+    // 空串、yes、2 等损坏值会被静默当作 false，违反“损坏记录让 OpenWal 返回 IO”。
+    if (fields[9] != "0" && fields[9] != "1") {
+        return false;
+    }
     record.state = static_cast<TaskState>(state);
     record.version = version;
     record.updatedAtEpoch = updatedAt;
@@ -219,13 +224,17 @@ bool ParsePayload(const std::string& payload, TaskRecord& record)
     record.evidence.hasResult = fields[9] == "1";
     record.evidence.auditSeq = auditSeq;
     record.evidence.reconcileDeadlineEpoch = reconcileDeadline;
-    return HexDecode(fields[1], record.taskId) &&
-        HexDecode(fields[2], record.owner) &&
-        HexDecode(fields[7], record.evidence.resultDigest) &&
-        HexDecode(fields[8], record.evidence.resultSummary) &&
-        HexDecode(fields[10], record.evidence.errorCode) &&
-        HexDecode(fields[11], record.evidence.resourceReceipt) &&
-        HexDecode(fields[14], record.reason);
+    if (!HexDecode(fields[1], record.taskId) ||
+        !HexDecode(fields[2], record.owner) ||
+        !HexDecode(fields[7], record.evidence.resultDigest) ||
+        !HexDecode(fields[8], record.evidence.resultSummary) ||
+        !HexDecode(fields[10], record.evidence.errorCode) ||
+        !HexDecode(fields[11], record.evidence.resourceReceipt) ||
+        !HexDecode(fields[14], record.reason)) {
+        return false;
+    }
+    // Create/Attach 都拒绝空 taskId；空键只可能来自损坏或伪造记录。
+    return !record.taskId.empty();
 }
 
 int32_t ReadFdContents(int fd, std::string& content)
@@ -280,7 +289,21 @@ int32_t ParseWalContent(const std::string& content, std::unordered_map<std::stri
         if (!ParsePayload(payload, record)) {
             return SHUYUAN_ERR_IO;
         }
-        loaded[record.taskId] = record;
+        // 同一任务的 WAL 行必须单调衔接：正常写入的每条记录版本恰好 +1，
+        // 状态要么不变（SetDeadline），要么是状态机允许的转移。
+        // 旧实现直接覆盖 loaded[taskId]，重放顺序被打乱或伪造的旧版本/跳态记录会被静默接受。
+        const auto existing = loaded.find(record.taskId);
+        if (existing != loaded.end()) {
+            const TaskRecord& previous = existing->second;
+            if (record.version != previous.version + 1) {
+                return SHUYUAN_ERR_IO;
+            }
+            if (record.state != previous.state &&
+                !IsTransitionAllowed(previous.state, record.state)) {
+                return SHUYUAN_ERR_IO;
+            }
+        }
+        loaded[record.taskId] = std::move(record);
     }
     return SHUYUAN_OK;
 }

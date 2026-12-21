@@ -617,7 +617,18 @@ bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
     issuedApprovalId.clear();
     effectDigest.clear();
     verdict = Verdict::DENY;
+    // 结构化请求字段会原样进审计记录并落盘（十六进制翻倍）；无上界时一次特权调用
+    // 就能写出超过段上限的单条记录，轮转后 LoadBoundary 的 64 KiB 窗口也读不回边界，
+    // 下次启动会把审计链判为损坏而全量 fail-closed。这里与灵台任务/代理上界对齐。
+    constexpr size_t kMaxStructuredSubjectBytes = 128;
+    constexpr size_t kMaxStructuredTaskIdBytes = 128;
+    constexpr size_t kMaxStructuredActionBytes = 128;
+    constexpr size_t kMaxStructuredResourceBytes = 512;
     if (subject.empty() || taskId.empty() || action.empty() || resource.empty() ||
+        subject.size() > kMaxStructuredSubjectBytes ||
+        taskId.size() > kMaxStructuredTaskIdBytes ||
+        action.size() > kMaxStructuredActionBytes ||
+        resource.size() > kMaxStructuredResourceBytes ||
         !IsSha256Digest(argsDigest) || dataLabel < 0 || dataLabel > 3) {
         reason = "invalid structured tool call";
         return false;

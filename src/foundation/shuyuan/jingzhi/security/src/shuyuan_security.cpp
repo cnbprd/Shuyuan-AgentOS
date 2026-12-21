@@ -1117,9 +1117,18 @@ bool AuditLog::Load(std::vector<AuditRecord>& records, std::string& reason) cons
     while (begin < content.size()) {
         const size_t end = content.find('\n', begin);
         if (end == std::string::npos) {
-            // 只允许“最后一行没有换行”这一种情况（掉电可能截断尾巴），其余视为损坏。
-            reason = "audit log truncated at line " + std::to_string(lineNo);
-            return false;
+            // 掉电可能只截掉末尾换行而记录内容完整（fdatasync 前最后一条已写出）。
+            // 容忍“最后一行无换行”：仍严格解析字段并交给上层校验哈希链；
+            // 半条记录会因字段/十六进制解析失败而被拒绝，不会放行损坏链。
+            const std::string tailLine = content.substr(begin);
+            AuditRecord record;
+            if (!ParseAuditRecord(tailLine, record)) {
+                reason = "audit log parse failed at line " + std::to_string(lineNo);
+                records.clear();
+                return false;
+            }
+            records.push_back(std::move(record));
+            break;
         }
         const std::string line = content.substr(begin, end - begin);
         begin = end + 1;

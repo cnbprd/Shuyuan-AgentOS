@@ -660,6 +660,111 @@ void TestTaskWalCompact()
     unlink(path.c_str());
 }
 
+void TestTaskWalRejectsMalformedRecords()
+{
+    const std::string path = "/tmp/shuyuan_closure_malformed_" + std::to_string(getpid()) + ".wal";
+    unlink(path.c_str());
+    TaskLedger seed(path);
+    TaskRecord created;
+    Expect(seed.Create("T-GOOD", "uid:1000", created) == SHUYUAN_OK, "wal_malformed_seed_create");
+    seed.CloseWal();
+    char lineBuf[2048] = {0};
+    std::FILE* fp = std::fopen(path.c_str(), "rb");
+    Expect(fp != nullptr && std::fgets(lineBuf, sizeof(lineBuf), fp) != nullptr,
+        "wal_malformed_seed_line");
+    if (fp != nullptr) {
+        std::fclose(fp);
+    }
+    std::string line(lineBuf);
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+        line.pop_back();
+    }
+    std::vector<std::string> fields;
+    size_t start = 0;
+    while (true) {
+        const size_t tab = line.find('\t', start);
+        if (tab == std::string::npos) {
+            fields.push_back(line.substr(start));
+            break;
+        }
+        fields.push_back(line.substr(start, tab - start));
+        start = tab + 1;
+    }
+    Expect(fields.size() == 16, "wal_malformed_seed_fields", std::to_string(fields.size()));
+    if (fields.size() != 16) {
+        unlink(path.c_str());
+        return;
+    }
+    fields.resize(15);
+    auto seal = [](std::vector<std::string> payload) -> std::string {
+        std::string joined;
+        for (size_t i = 0; i < payload.size(); ++i) {
+            if (i != 0) {
+                joined += '\t';
+            }
+            joined += payload[i];
+        }
+        uint64_t hash = 1469598103934665603ULL;
+        for (unsigned char c : joined) {
+            hash ^= static_cast<uint64_t>(c);
+            hash *= 1099511628211ULL;
+        }
+        char checksum[32] = {0};
+        std::snprintf(checksum, sizeof(checksum), "%016llx",
+            static_cast<unsigned long long>(hash));
+        return joined + "\t" + checksum + "\n";
+    };
+    auto writeRaw = [&path](const std::string& content) {
+        std::FILE* out = std::fopen(path.c_str(), "wb");
+        if (out != nullptr) {
+            std::fwrite(content.data(), 1, content.size(), out);
+            std::fclose(out);
+        }
+    };
+    auto expectRejected = [&path](const std::string& content, const std::string& name) {
+        std::FILE* out = std::fopen(path.c_str(), "wb");
+        if (out != nullptr) {
+            std::fwrite(content.data(), 1, content.size(), out);
+            std::fclose(out);
+        }
+        TaskLedger bad(path);
+        Expect(!bad.IsWalOpen(), name);
+    };
+
+    std::vector<std::string> badBool = fields;
+    badBool[9] = "yes";
+    expectRejected(seal(badBool), "wal_malformed_has_result_rejected");
+
+    std::vector<std::string> emptyBool = fields;
+    emptyBool[9] = "";
+    expectRejected(seal(emptyBool), "wal_malformed_empty_has_result_rejected");
+
+    std::vector<std::string> emptyTask = fields;
+    emptyTask[1] = "";
+    expectRejected(seal(emptyTask), "wal_malformed_empty_task_id_rejected");
+
+    const std::string validLine = seal(fields);
+    expectRejected(validLine + validLine, "wal_malformed_duplicate_version_rejected");
+
+    std::vector<std::string> illegalJump = fields;
+    illegalJump[3] = "4";
+    illegalJump[4] = "2";
+    expectRejected(validLine + seal(illegalJump), "wal_malformed_illegal_transition_rejected");
+
+    std::vector<std::string> admitted = fields;
+    admitted[3] = "1";
+    admitted[4] = "2";
+    writeRaw(validLine + seal(admitted));
+    {
+        TaskLedger good(path);
+        TaskRecord loaded;
+        Expect(good.IsWalOpen() && good.Get("T-GOOD", loaded) == SHUYUAN_OK &&
+            loaded.state == TaskState::ADMITTED && loaded.version == 2,
+            "wal_malformed_valid_chain_replayed");
+    }
+    unlink(path.c_str());
+}
+
 } // namespace
 
 int main()
@@ -679,6 +784,7 @@ int main()
     TestResourceWal();
     TestResourceWalCompact();
     TestTaskWalCompact();
+    TestTaskWalRejectsMalformedRecords();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);
