@@ -65,6 +65,16 @@ inline const char *ToString(StatusWrite decision)
     }
 }
 
+/**
+ * 派发预占只能从“仍停留在 BeginDispatch 写入的 dispatched 态”回滚。
+ * 已进入 pending_approval / running / 终态的任务不得由 AbortDispatch 直接回写状态：
+ * 那会绕过 UpdateTaskStatus 的门禁，解锁审批锁或复活终态任务。
+ */
+inline bool IsAbortableDispatchStatus(const std::string& status)
+{
+    return status == "dispatched";
+}
+
 /** 审批链专属状态：只有 root 或 system 的审批面能写，属主不能自批。 */
 inline bool IsApprovalStatus(const std::string& status)
 {

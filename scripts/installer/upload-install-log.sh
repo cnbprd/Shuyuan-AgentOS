@@ -84,6 +84,12 @@ esac
 [ -d "$ABS" ] || { echo "ERROR: report dir not found: $REPORT_ARG" >&2; exit 2; }
 ABS=$(cd "$ABS" && pwd)
 NAME=$(basename "$ABS")
+# 与 log-receiver.py 的 REPORT_ID_RE 保持同一口径：报告目录名会进入 tar 参数、
+# HTTP 头和接收端落盘路径；拒绝 '-' 开头、空白/换行（防选项注入与 HTTP 头注入）以及超长名。
+if ! [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+    echo "ERROR: invalid report directory name '$NAME' (want [A-Za-z0-9][A-Za-z0-9._-]{0,127})" >&2
+    exit 2
+fi
 REL=${ABS#"$REPO_ROOT"/}
 
 for f in meta.txt install.log dmesg.txt probe.txt; do
@@ -157,7 +163,7 @@ case "$BACKEND" in
         TMP=$(mktemp -d "${TMPDIR:-/tmp}/sy-log-upload.XXXXXX")
         trap 'rm -rf "$TMP"' EXIT
         BUNDLE="$TMP/$NAME.tar.gz"
-        tar -czf "$BUNDLE" -C "$(dirname "$ABS")" "$NAME"
+        tar -czf "$BUNDLE" -C "$(dirname "$ABS")" -- "$NAME"
         BUNDLE_SHA=$(sha256sum "$BUNDLE" | cut -d' ' -f1)
         BUNDLE_BYTES=$(wc -c < "$BUNDLE" | tr -d '[:space:]')
         RESP="$TMP/response.txt"

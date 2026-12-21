@@ -91,7 +91,12 @@ write_report() {
     mkdir -p "$WR_DIR" 2>/dev/null || return 1
     cp "$LOG_BUF" "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
     # ESP 只剩十几 MiB：dmesg 只保留尾部 2000 行，避免写满引导分区。
-    dmesg 2>/dev/null | tail -n 2000 > "$WR_DIR/dmesg.txt" 2>/dev/null
+    # 捕获 stderr 并兜底占位：内核收紧了 dmesg 权限时输出为空，若不兜底，
+    # 日志接收器/上传脚本会以“dmesg.txt 为空”拒收整份失败报告，违背“任何报错都上传日志”。
+    dmesg 2>&1 | tail -n 2000 > "$WR_DIR/dmesg.txt" 2>/dev/null
+    if [ ! -s "$WR_DIR/dmesg.txt" ]; then
+        echo "(dmesg produced no output; kernel ring buffer unavailable or empty; see probe.txt)" > "$WR_DIR/dmesg.txt"
+    fi
     report_probe "$WR_DIR/probe.txt"
     {
         echo "report_id=$REPORT_ID"

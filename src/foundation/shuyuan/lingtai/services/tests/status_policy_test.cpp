@@ -11,6 +11,7 @@
 #include <string>
 
 using OHOS::Shuyuan::LingtaiStatus::EvaluateTaskStatusWrite;
+using OHOS::Shuyuan::LingtaiStatus::IsAbortableDispatchStatus;
 using OHOS::Shuyuan::LingtaiStatus::IsKnownTaskStatus;
 using OHOS::Shuyuan::LingtaiStatus::IsLegalStatusTransition;
 using OHOS::Shuyuan::LingtaiStatus::IsTerminalTaskStatus;
@@ -158,7 +159,19 @@ int main()
     Check("running_can_enter_approval",
         IsLegalStatusTransition("running", "pending_approval"), 30);
 
-    // 8. 枚举名完备，便于日志与设备断言对齐。
+    // 8. AbortDispatch 只允许回滚仍处于预占态 dispatched 的任务：
+    //    终态不得复活，pending_approval 不得被顺手解锁，running/approved 也不得回退。
+    Check("abort_dispatch_only_dispatched",
+        IsAbortableDispatchStatus("dispatched") &&
+        !IsAbortableDispatchStatus("pending_approval") &&
+        !IsAbortableDispatchStatus("approved") &&
+        !IsAbortableDispatchStatus("running") &&
+        !IsAbortableDispatchStatus("done") &&
+        !IsAbortableDispatchStatus("failed") &&
+        !IsAbortableDispatchStatus("cancelled") &&
+        !IsAbortableDispatchStatus("expired"), 31);
+
+    // 9. 枚举名完备，便于日志与设备断言对齐。
     Check("decision_names",
         std::string(ToString(StatusWrite::ALLOW)) == "allow" &&
         std::string(ToString(StatusWrite::DENY_UNKNOWN_STATUS)) == "deny_unknown_status" &&

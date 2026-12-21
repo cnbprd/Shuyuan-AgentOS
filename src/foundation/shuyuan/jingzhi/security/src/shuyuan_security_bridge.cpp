@@ -879,6 +879,11 @@ void LegacyPreAuthorizeBridge::Reset()
     rootChain_.Clear();
     pendingApprovals_.clear();
     expiredApprovals_.clear();
+    auditLog_.Close();
+    trustedLog_.Close();
+    rootLog_.Close();
+    auditLimiter_.Reset();
+    auditFaulty_ = false;
     requestSeq_ = 0;
 }
 

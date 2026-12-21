@@ -645,6 +645,8 @@ void TestAuditPersistence()
             denyReason == "audit log unavailable", "audit_tamper_denies_authorization",
             denyReason);
     }
+    tampered.Reset();
+    Expect(!tampered.AuditFaulty(), "audit_reset_clears_faulty");
 
     // 5) 写失败同样 fail-closed：指向不可写路径，授权必须 DENY。
     LegacyPreAuthorizeBridge unwritable;
@@ -755,6 +757,18 @@ void TestAuditRotation()
         std::string mismatchReason;
         Expect(!mismatched.RestoreFromBoundary(boundary, shifted, mismatchReason),
             "audit_rotate_segment_mismatch_denied", mismatchReason);
+    }
+
+    // 4b) 当前段首条记录被改载荷但保留旧 hash：只验衔接与后续记录会漏掉，必须按自身哈希拒绝。
+    {
+        std::vector<AuditRecord> tamperedTail = tail;
+        if (!tamperedTail.empty()) {
+            tamperedTail.front().resource += " tampered";
+        }
+        AuditChain tamperedChain;
+        std::string tamperedReason;
+        Expect(!tamperedChain.RestoreFromBoundary(boundary, tamperedTail, tamperedReason),
+            "audit_rotate_first_record_tamper_denied", tamperedReason);
     }
 
     // 5) 桥接层：轮转后重启必须恢复成功，而不是判成篡改。

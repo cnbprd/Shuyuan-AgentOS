@@ -378,6 +378,12 @@ int32_t LingtaiService::AbortDispatch(const std::string& taskId, const std::stri
             taskId.c_str(), rec.dispatchCollab.c_str(), collabId.c_str());
         return SHUYUAN_ERR_STATE_INVALID;
     }
+    if (!LingtaiStatus::IsAbortableDispatchStatus(rec.status)) {
+        HiLog::Error(LABEL,
+            "AbortDispatch denied: task=%{public}s status=%{public}s collab=%{public}s (not a live reservation).",
+            taskId.c_str(), rec.status.c_str(), collabId.c_str());
+        return SHUYUAN_ERR_STATE_INVALID;
+    }
     rec.status = rec.statusBeforeDispatch.empty() ? "pending" : rec.statusBeforeDispatch;
     rec.dispatchCollab.clear();
     rec.statusBeforeDispatch.clear();

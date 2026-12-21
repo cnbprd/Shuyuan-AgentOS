@@ -675,6 +675,12 @@ bool AuditChain::RestoreFromBoundary(const AuditRecord& boundary,
             reason = "rotated segment prev hash mismatch";
             return false;
         }
+        // 当前段第一条也必须先自证哈希：只验 seq/prevHash 和后续记录，
+        // 会放过对当前段首条载荷的篡改（后续记录仍指向它未被改动的旧 hash）。
+        if (tail.front().hash != Sha256Hex(CanonicalAuditRecord(tail.front()))) {
+            reason = "rotated segment first record hash mismatch";
+            return false;
+        }
         std::vector<AuditRecord> rest(tail.begin() + 1, tail.end());
         std::string restReason;
         // 余下记录的起点是 tail 的第二条，不是边界之后的第一条（那条已经单独验过衔接）。

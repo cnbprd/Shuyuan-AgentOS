@@ -16,11 +16,22 @@ FROM_PATH=""
 DEVICE=""
 NOTE=""
 
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\t/\\t/g' -e 's/\r/\\r/g' \
+        | awk 'BEGIN { ORS = "" } NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
-        --from-path) FROM_PATH=${2:-}; shift 2 ;;
-        --device) DEVICE=${2:-}; shift 2 ;;
-        --note) NOTE=${2:-}; shift 2 ;;
+        --from-path)
+            [ $# -ge 2 ] || { echo "ERROR: --from-path requires a value" >&2; exit 2; }
+            FROM_PATH=$2; shift 2 ;;
+        --device)
+            [ $# -ge 2 ] || { echo "ERROR: --device requires a value" >&2; exit 2; }
+            DEVICE=$2; shift 2 ;;
+        --note)
+            [ $# -ge 2 ] || { echo "ERROR: --note requires a value" >&2; exit 2; }
+            NOTE=$2; shift 2 ;;
         -h|--help) sed -n '4,10p' "$0"; exit 0 ;;
         *) echo "ERROR: unknown argument $1" >&2; exit 2 ;;
     esac
@@ -40,7 +51,9 @@ trap cleanup EXIT
 
 if [ -n "$DEVICE" ]; then
     TMP_MNT=$(mktemp -d /tmp/sy-log-mnt.XXXXXX)
-    mount -t vfat -o ro "$DEVICE" "$TMP_MNT"
+    # 该内核只内建 cp437、默认 cp936；脚本可能运行在同样精简的宿主/PE 环境，
+    # 显式指定 iocharset/codepage，避免 mount 因 “codepage cp936 not found” 失败。
+    mount -t vfat -o ro,iocharset=utf8,codepage=437 "$DEVICE" "$TMP_MNT"
     FROM_PATH="$TMP_MNT"
 fi
 
@@ -65,14 +78,16 @@ for d in "$SRC"/*; do
     done
     mkdir -p "$DEST"
     cp -a "$d"/. "$DEST"/
+    # 先把源包里可能存在的 collected.json 符号链接移除，避免重定向覆盖到宿主机任意文件。
+    rm -f "$DEST/collected.json"
     {
         printf '{\n'
-        printf '  "report_id": "%s",\n' "$(basename "$DEST")"
+        printf '  "report_id": "%s",\n' "$(json_escape "$(basename "$DEST")")"
         printf '  "collected_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        printf '  "host": "%s",\n' "$(uname -n 2>/dev/null || echo unknown)"
+        printf '  "host": "%s",\n' "$(json_escape "$(uname -n 2>/dev/null || echo unknown)")"
         printf '  "collector": "collect-install-log.sh",\n'
-        printf '  "source": "%s",\n' "$(echo "$DEVICE" | sed 's/"/\\"/g')"
-        printf '  "note": "%s"\n' "$(echo "$NOTE" | sed 's/"/\\"/g')"
+        printf '  "source": "%s",\n' "$(json_escape "$DEVICE")"
+        printf '  "note": "%s"\n' "$(json_escape "$NOTE")"
         printf '}\n'
     } > "$DEST/collected.json"
     echo "collected: ${DEST#$REPO_ROOT/}"
