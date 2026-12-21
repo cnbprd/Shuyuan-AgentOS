@@ -13,7 +13,8 @@
   python3 patch-3a6000-flash-tool.py [/root/oh] [--dry-run]
 
 默认路径：/root/oh/vendor/loongson/ls3a5000/tools/flash_tool/flash.sh
-脚本先备份为 flash.sh.bak.shuyuan.<时间戳>；已打过的文件不会重复改。
+脚本先备份为 flash.sh.bak.shuyuan.<时间戳>；已完整打过的文件不会重复改。
+若文件含补丁标记但补丁不完整，脚本拒绝静默 SKIP，要求先从备份恢复。
 """
 from __future__ import annotations
 
@@ -68,11 +69,32 @@ OLD_WRITE_TAIL = '''        ((part_num++))
 NEW_WRITE_TAIL = '''    done < <(jq -c '.partitions[]' "$config_file")'''
 
 
+PATCHES = (
+    (OLD_TOOLS, NEW_TOOLS, "REQUIRED_TOOLS 增加 partprobe"),
+    (OLD_TYPE_CHECK, NEW_TYPE_CHECK, "validate_partition_config 增加类型码校验"),
+    (OLD_CREATE, NEW_CREATE, "partition_device 写入 GPT 类型码"),
+    (OLD_WRITE_HEAD, NEW_WRITE_HEAD, "write_images 分区号随循环推进"),
+    (OLD_WRITE_TAIL, NEW_WRITE_TAIL, "write_images 移除末尾重复自增"),
+)
+
+
 def replace_once(text: str, old: str, new: str, label: str) -> str:
     count = text.count(old)
     if count != 1:
         raise SystemExit(f"[FAIL] {label}: 期望命中 1 次，实际 {count} 次；脚本版本可能已变，拒绝盲改")
     return text.replace(old, new, 1)
+
+
+def missing_patches(text: str) -> list[str]:
+    """逐项验证补丁最终形态；仅凭 SENTINEL 字符串不能证明补丁完整。"""
+    checks = (
+        (NEW_TOOLS in text and OLD_TOOLS not in text, "REQUIRED_TOOLS 增加 partprobe"),
+        (NEW_TYPE_CHECK in text, "validate_partition_config 增加类型码校验"),
+        (NEW_CREATE in text and OLD_CREATE not in text, "partition_device 写入 GPT 类型码"),
+        (NEW_WRITE_HEAD in text and OLD_WRITE_HEAD not in text, "write_images 分区号随循环推进"),
+        (NEW_WRITE_TAIL in text and OLD_WRITE_TAIL not in text, "write_images 移除末尾重复自增"),
+    )
+    return [label for ok, label in checks if not ok]
 
 
 def main() -> int:
@@ -87,18 +109,20 @@ def main() -> int:
         return 1
 
     original = target.read_text(encoding="utf-8")
-    if SENTINEL in original:
+    missing = missing_patches(original)
+    if not missing:
         print(f"[SKIP] 已打过补丁：{target}")
         return 0
+    if SENTINEL in original:
+        print(
+            f"[FAIL] 文件含补丁标记但补丁不完整，缺少：{', '.join(missing)}；"
+            "拒绝静默 SKIP 或盲改，请从备份恢复后再运行",
+            file=sys.stderr,
+        )
+        return 1
 
     patched = original
-    for old, new, label in (
-        (OLD_TOOLS, NEW_TOOLS, "REQUIRED_TOOLS 增加 partprobe"),
-        (OLD_TYPE_CHECK, NEW_TYPE_CHECK, "validate_partition_config 增加类型码校验"),
-        (OLD_CREATE, NEW_CREATE, "partition_device 写入 GPT 类型码"),
-        (OLD_WRITE_HEAD, NEW_WRITE_HEAD, "write_images 分区号随循环推进"),
-        (OLD_WRITE_TAIL, NEW_WRITE_TAIL, "write_images 移除末尾重复自增"),
-    ):
+    for old, new, label in PATCHES:
         patched = replace_once(patched, old, new, label)
 
     if args.dry_run:
