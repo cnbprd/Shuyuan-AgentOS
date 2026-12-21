@@ -96,12 +96,24 @@ function bytesToHex(data: Uint8Array): string {
 }
 
 function readExact(fd: number, offset: number, length: number): Uint8Array {
-  const ab = new ArrayBuffer(length);
-  const n = fs.readSync(fd, ab, { offset: offset, length: length });
-  if (n !== length) {
-    throw new Error(`读取镜像失败：偏移 ${offset} 期望 ${length} 字节，实际 ${n} 字节`);
+  const out = new Uint8Array(length);
+  let got = 0;
+  // fileIo.readSync 返回实际读到的字节数，允许短读（短读不等于 EOF）。
+  // 旧实现只调用一次并要求 n === length，遇到短读会把合法镜像判成损坏。
+  while (got < length) {
+    const remain = length - got;
+    const ab = new ArrayBuffer(remain);
+    const n = fs.readSync(fd, ab, { offset: offset + got, length: remain });
+    if (n <= 0) {
+      throw new Error(`读取镜像失败：偏移 ${offset + got} 期望 ${remain} 字节，实际 ${n} 字节（提前 EOF）`);
+    }
+    if (n > remain) {
+      throw new Error(`读取镜像失败：偏移 ${offset + got} 返回字节数 ${n} 超过请求 ${remain}`);
+    }
+    out.set(new Uint8Array(ab, 0, n), got);
+    got += n;
   }
-  return new Uint8Array(ab);
+  return out;
 }
 
 function validateGptStructure(fd: number, size: number): number {

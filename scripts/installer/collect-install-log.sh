@@ -21,6 +21,16 @@ json_escape() {
         | awk 'BEGIN { ORS = "" } NR > 1 { printf "%s", "\\n" } { printf "%s", $0 }'
 }
 
+# 冲突时生成合法且不超过 128 字符的报告目录名（对齐 REPORT_ID_RE）。
+# 旧写法直接拼 "$BASE-$n"：BASE 长 127/128 时得到 129/130 字符，收集能落盘，
+# 但 upload-install-log.sh / log-receiver.py 会以 invalid report directory name 拒收。
+report_dest_name() {
+    local base="$1" n="$2" suffix keep
+    suffix="-$n"
+    keep=$((128 - ${#suffix}))
+    printf '%s%s\n' "${base:0:keep}" "${suffix}"
+}
+
 # 四件套必须存在、非空、是普通文件，且目录项大小写精确为小写：
 # FAT32 挂载大小写不敏感，仅用 [ -f "$dir/META.TXT" ] 可能误接受大写文件名，
 # 上传后解包到 ext4 接收端会因缺小写文件被拒收。
@@ -153,7 +163,7 @@ for d in "$SRC"/*; do
     n=1
     while [ -e "$DEST" ]; do
         n=$((n + 1))
-        DEST="$DEST_ROOT/$BASE-$n"
+        DEST="$DEST_ROOT/$(report_dest_name "$BASE" "$n")"
     done
     # 先复制到同目录 staging，复验并补写 collected.json 后再原子改名：
     # 拷贝/写元数据失败或加入 collected.json 后超限，都不会留下半成品 DEST。

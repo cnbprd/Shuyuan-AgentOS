@@ -244,11 +244,11 @@ struct Index {
       promptAction.showToast({ message: '请先选择安装镜像 (.img)' });
       return;
     }
-    if (this.expectedSha.trim().length > 0) {
-      const trimmed = this.expectedSha.trim().toLowerCase();
-      let valid = trimmed.length === 64;
-      for (let i = 0; valid && i < trimmed.length; i++) {
-        const c = trimmed.charAt(i);
+    const expectedAtStart = this.expectedSha.trim().toLowerCase();
+    if (expectedAtStart.length > 0) {
+      let valid = expectedAtStart.length === 64;
+      for (let i = 0; valid && i < expectedAtStart.length; i++) {
+        const c = expectedAtStart.charAt(i);
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
           valid = false;
         }
@@ -260,16 +260,28 @@ struct Index {
         return;
       }
     }
+    const uriAtStart = this.imageUri;
     this.verifyingImage = true;
     this.imageOk = false;
     this.verifyPercent = 0;
     this.imageStatus = '正在校验镜像…';
     try {
-      const info: ImageInfo = await verifyImage(this.imageUri, this.expectedSha.trim().toLowerCase(),
+      const info: ImageInfo = await verifyImage(uriAtStart, expectedAtStart,
         (percent: number, stageText: string) => {
           this.verifyPercent = percent;
           this.imageStatus = `${stageText} ${percent}%`;
         });
+      // 校验是异步的：期间用户若改了期望 SHA-256 或镜像路径，旧校验结果必须作废。
+      // 旧实现在完成回调里直接置 imageOk=true，会把“用旧期望值算出的通过”显示成
+      // 对新期望值也已通过，开始按钮被错误放行。
+      if (this.imageUri !== uriAtStart || this.expectedSha.trim().toLowerCase() !== expectedAtStart) {
+        this.imageOk = false;
+        this.imageSha = '';
+        this.imageSize = 0;
+        this.imageStatus = '镜像或期望 SHA-256 在校验期间已修改，请重新校验';
+        this.addLog('镜像或期望 SHA-256 在校验期间发生变化，丢弃本次校验结果');
+        return;
+      }
       this.imageSize = info.size;
       this.imageSha = info.sha256;
       this.imageOk = true;
@@ -608,6 +620,7 @@ struct Index {
               .borderRadius(10)
               .border({ width: 1, color: this.line })
               .margin({ bottom: 8 })
+              .enabled(!this.busy && !this.verifyingImage)
               .onChange((value: string) => {
                 this.expectedSha = value;
                 if (this.imageOk) {

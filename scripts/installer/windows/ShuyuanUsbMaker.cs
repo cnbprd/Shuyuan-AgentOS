@@ -46,6 +46,8 @@ namespace ShuyuanUsbMaker
         public long Size;
         public string InterfaceType;
         public string Letters;
+        public string SerialNumber;
+        public string PnpDeviceId;
 
         public override string ToString()
         {
@@ -61,6 +63,9 @@ namespace ShuyuanUsbMaker
         public long ImageSize;
         public string ExpectedSha256;
         public int DiskIndex;
+        public long ExpectedDiskSize;
+        public string ExpectedSerialNumber;
+        public string ExpectedPnpDeviceId;
         public bool VerifyAfter;
         public bool UpdateProperties;
         public BackgroundWorker Worker;
@@ -497,7 +502,7 @@ namespace ShuyuanUsbMaker
             try
             {
                 using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
-                    "SELECT Index, Model, Size, InterfaceType FROM Win32_DiskDrive"))
+                    "SELECT Index, Model, Size, InterfaceType, SerialNumber, PNPDeviceID FROM Win32_DiskDrive"))
                 {
                     foreach (ManagementObject mo in searcher.Get())
                     {
@@ -513,6 +518,8 @@ namespace ShuyuanUsbMaker
                         d.Model = Convert.ToString(mo["Model"]).Trim();
                         d.Size = size;
                         d.InterfaceType = iface;
+                        d.SerialNumber = Convert.ToString(mo["SerialNumber"]).Trim();
+                        d.PnpDeviceId = Convert.ToString(mo["PNPDeviceID"]).Trim();
                         d.Letters = string.Join(",", GetDriveLettersForDisk(idx).ToArray());
                         list.Add(d);
                     }
@@ -653,10 +660,75 @@ namespace ShuyuanUsbMaker
             return volumes;
         }
 
+        /// <summary>
+        /// 写入前把确认时保存的目标盘身份（序号/容量/序列号/PNPDeviceID）与“此刻”重新枚举的
+        /// USB 磁盘列表逐一比对。确认弹窗到点击写入之间用户可能拔插 U 盘，Windows 会把同一个
+        /// PhysicalDriveN 序号分配给另一块盘（甚至是内置数据盘）；只信旧序号会静默清空错盘。
+        /// 任何枚举失败、目标消失、不再是 USB、容量或身份不符都抛异常，保持写入不会发生。
+        /// </summary>
+        internal static DiskInfo ValidateTargetSnapshot(WriteJob job, List<DiskInfo> currentDisks, string enumError)
+        {
+            if (!string.IsNullOrEmpty(enumError))
+                throw new IOException("写入前重新枚举 USB 磁盘失败，已拒绝写入: " + enumError);
+            if (currentDisks == null)
+                throw new IOException("写入前无法获得 USB 磁盘列表，已拒绝写入");
+            if (job.ImageSize <= 0 || job.ExpectedDiskSize < MinDiskBytes)
+                throw new InvalidOperationException("目标磁盘容量快照无效，请刷新设备后重新选择 U 盘");
+            if (job.ImageSize > job.ExpectedDiskSize)
+                throw new InvalidOperationException("镜像大于确认时的目标磁盘容量，已拒绝写入");
+
+            DiskInfo found = null;
+            for (int i = 0; i < currentDisks.Count; i++)
+            {
+                if (currentDisks[i] != null && currentDisks[i].Index == job.DiskIndex)
+                {
+                    found = currentDisks[i];
+                    break;
+                }
+            }
+            if (found == null)
+                throw new IOException(string.Format(
+                    "目标磁盘 PhysicalDrive{0} 已不在当前 USB 磁盘列表中（可能已拔出或盘符序号已变化），请刷新设备后重新选择并确认。",
+                    job.DiskIndex));
+            if (!string.Equals(found.InterfaceType, "USB", StringComparison.OrdinalIgnoreCase))
+                throw new IOException(string.Format(
+                    "PhysicalDrive{0} 当前不再是 USB 磁盘（接口类型 {1}），拒绝写入。",
+                    job.DiskIndex, found.InterfaceType ?? "unknown"));
+
+            string expectedPnp = (job.ExpectedPnpDeviceId ?? "").Trim();
+            string actualPnp = (found.PnpDeviceId ?? "").Trim();
+            string expectedSerial = (job.ExpectedSerialNumber ?? "").Trim();
+            string actualSerial = (found.SerialNumber ?? "").Trim();
+            if (expectedPnp.Length == 0)
+                throw new IOException("确认时的目标磁盘缺少 PNPDeviceID 身份标识，无法在写入前复核目标盘，请刷新设备后重选。");
+            if (!string.Equals(expectedPnp, actualPnp, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(expectedSerial, actualSerial, StringComparison.OrdinalIgnoreCase))
+                throw new IOException(string.Format(
+                    "目标磁盘 PhysicalDrive{0} 的身份与确认时不一致（可能拔插后序号被系统分配给了另一块盘）：\r\n" +
+                    "确认时 PNP={1} 序列号={2}\r\n当前 PNP={3} 序列号={4}\r\n已拒绝写入，请刷新设备后重新选择。",
+                    job.DiskIndex, expectedPnp, expectedSerial.Length == 0 ? "（空）" : expectedSerial,
+                    actualPnp.Length == 0 ? "（空）" : actualPnp, actualSerial.Length == 0 ? "（空）" : actualSerial));
+            if (found.Size != job.ExpectedDiskSize)
+                throw new IOException(string.Format(
+                    "目标磁盘 PhysicalDrive{0} 容量与确认时不一致（确认 {1}，当前 {2}），拒绝写入。",
+                    job.DiskIndex, job.ExpectedDiskSize, found.Size));
+            if (found.Size < MinDiskBytes)
+                throw new IOException(string.Format("目标磁盘 PhysicalDrive{0} 容量不足 4 GiB，拒绝写入。", job.DiskIndex));
+            if (job.ImageSize > found.Size)
+                throw new IOException(string.Format(
+                    "镜像（{0} 字节）大于目标磁盘当前容量（{1} 字节），拒绝写入。", job.ImageSize, found.Size));
+            return found;
+        }
+
         public static void Write(WriteJob job)
         {
+            if (job == null) throw new InvalidOperationException("写入任务为空");
             if (job.ImageSize <= 0) throw new InvalidOperationException("镜像大小无效");
             if (job.ImageSize > MinDiskBytes * 1024L) throw new InvalidOperationException("镜像大小超出支持范围");
+
+            string enumErr;
+            List<DiskInfo> currentDisks = DiskEnumerator.GetUsbDisks(out enumErr);
+            ValidateTargetSnapshot(job, currentDisks, enumErr);
 
             List<IntPtr> volumeLocks = new List<IntPtr>();
             try
@@ -1095,7 +1167,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormDragDrop(object sender, DragEventArgs e)
         {
-            if (busy) return;
+            if (busy || validating) return;
             string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (files == null || files.Length == 0) return;
             if (!File.Exists(files[0])) return;
@@ -1172,8 +1244,33 @@ namespace ShuyuanUsbMaker
             UpdateUi();
         }
 
+        // 用户可能输入相对路径（--image 参数/手工输入），而 ImageValidator 返回的是
+        // Path.GetFullPath。比较“当前输入是否仍是已校验镜像”前必须两边都归一为绝对路径，
+        // 否则校验明明通过，但 UI 永远停在“请选择并校验镜像”，开始按钮被锁死。
+        internal static bool PathsEqual(string a, string b)
+        {
+            string na = NormalizeImagePath(a);
+            string nb = NormalizeImagePath(b);
+            if (na.Length == 0 || nb.Length == 0) return false;
+            return string.Equals(na, nb, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string NormalizeImagePath(string p)
+        {
+            if (string.IsNullOrWhiteSpace(p)) return "";
+            try
+            {
+                return Path.GetFullPath(p.Trim());
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
         private void OnBrowseClick(object sender, EventArgs e)
         {
+            if (busy || validating) return;
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
                 dlg.Title = "选择枢元 OS 安装 U 盘镜像";
@@ -1249,8 +1346,8 @@ namespace ShuyuanUsbMaker
                 lblImageInfo.Text = "校验失败: " + err;
                 Log("校验失败: " + err.Replace("\r\n", " | "));
             }
-            else if (!string.Equals(path, txtImage.Text.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                     !string.Equals(info.Path, txtImage.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+            else if (!PathsEqual(path, txtImage.Text) &&
+                     !PathsEqual(info.Path, txtImage.Text))
             {
                 imageInfo = null;
                 lblImageInfo.ForeColor = Color.Firebrick;
@@ -1355,12 +1452,11 @@ namespace ShuyuanUsbMaker
         {
             bool hasDisk = disks != null && disks.Count > 0;
             DiskInfo d = cmbDisk.SelectedItem as DiskInfo;
-            bool imgOk = imageInfo != null &&
-                         string.Equals(txtImage.Text.Trim(), imageInfo.Path, StringComparison.OrdinalIgnoreCase);
+            bool imgOk = imageInfo != null && PathsEqual(txtImage.Text, imageInfo.Path);
             bool diskOk = false;
             if (imgOk && d != null && d.Size >= imageInfo.Size && d.Size >= 4L * 1024L * 1024L * 1024L) diskOk = true;
 
-            btnBrowse.Enabled = !busy;
+            btnBrowse.Enabled = !busy && !validating;
             btnValidate.Enabled = !busy && !validating && !validateWorker.IsBusy;
             btnRefresh.Enabled = !busy && !validating;
             cmbDisk.Enabled = !busy && !validating;
@@ -1520,6 +1616,9 @@ namespace ShuyuanUsbMaker
             job.ImageSize = imageInfo.Size;
             job.ExpectedSha256 = imageInfo.Sha256;
             job.DiskIndex = d.Index;
+            job.ExpectedDiskSize = d.Size;
+            job.ExpectedSerialNumber = d.SerialNumber ?? "";
+            job.ExpectedPnpDeviceId = d.PnpDeviceId ?? "";
             job.VerifyAfter = chkVerify.Checked;
             job.UpdateProperties = chkUpdate.Checked;
             job.Worker = writeWorker;

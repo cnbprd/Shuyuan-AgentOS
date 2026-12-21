@@ -49,6 +49,7 @@ Set-Location -LiteralPath 'F:\ShuyuanAgent OS\scripts\installer\openharmony'
   - `openharmony-second-warning.png`：未选镜像点“开始”时的拦截提示“未选择镜像”。
 - 模拟器解锁备注：模拟器启动后黑屏需先 `hdc shell power-shell wakeup`，再 `uitest uiInput swipe 640 2400 640 500 400` 解锁；否则 `aa start` 会报 `10106102`（锁屏无法自动解锁）。
 - 2026-12-21 写入器加固：DevEco 26.0.1 `hvigorw assembleHap` 重新构建 `BUILD SUCCESSFUL`（`entry-default-unsigned.hap`）；将新旧 `UsbBotWriter.ets` 用 TypeScript 转译后配 mock USB/fs/crypto 做 host 旧/新对比 `11/11 PASS`（CSW `residue` 非零、100 B 非对齐、超过容量、非法 SHA、写入中篡改源文件且 `verify=false` 五项旧成功→新拒绝；正常写入与读回不一致/CSW status/tag/sig 回归保持）。仍是编译与 host 逻辑测试，**未接真实 USB BOT 设备**。
+- 2026-12-21 D662 校验器/界面加固：`ImageVerifier.ets::readExact` 改为循环读满，支持 `fileIo.readSync` 短读（`n<=0` 早退报错、`n>remain` 报错），修复旧版一次读取遇短读把合法镜像判坏；`Index.ets::validateImage` 快照开始时的期望 SHA-256 与镜像 URI，异步校验返回后若用户已改动则作废旧结果并要求重新校验，校验/写入期间禁用期望 SHA 输入框，防止旧期望值的“通过”覆盖新期望值。DevEco 26.0.1 `hvigorw assembleHap` `BUILD SUCCESSFUL`；TypeScript 转译 + mock fs 限长 256/3000/4096 B 旧/新对比 `9/9 PASS`（256 B 旧在偏移 0 报“期望 512 实际 256”，4096 B 旧在主分区表项报“期望 16384 实际 4096”，新版全部通过；错误期望 SHA、截断/提前 EOF、GPT 坏字节、非 512 对齐仍拒绝）。`Index.ets` 时序修复仅 HAP 编译与源码审查，未在模拟器/真机触发；下载物未重打包。
 
 ## 未验证 / 边界
 

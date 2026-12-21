@@ -2,6 +2,8 @@
 
 `shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前下载版本 **v2.0.5**：启动警告弹窗与写入前提醒弹窗新增龙芯 3A6000 上机启动提示（关闭 Secure Boot 与 CSM，设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；v2.0.4 将启动警告与点击“开始”后的写入前提醒改为显式选项弹窗；启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码）；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。另有 2026-12-21 源码加固（GPT 备份头/备份分区表项校验、磁盘枚举与整盘写入 fail-closed），**尚未重打包到下载 exe**，`downloads/usb-maker/shuyuan-usb-maker.exe` 仍为 v2.0.5。
 
+2026-12-21 D662 再加固（仍未重打包）：`Write` 在触碰卷之前重新枚举 USB 磁盘，并要求目标盘的索引、容量、PNPDeviceID 与序列号全部与确认时保存的快照一致（任一不符/枚举失败/目标消失/不再是 USB/容量 <4 GiB 或小于镜像均拒绝写入），避免确认后拔插导致系统把同一 `PhysicalDriveN` 分配给另一块盘；`MainForm.PathsEqual` 将输入路径与校验返回路径都 `GetFullPath` 归一，修复 `--image` 相对路径校验通过后 UI 仍判“未校验”并锁死开始按钮；校验期间禁用浏览并忽略拖放；`collect-install-log.ps1` 冲突改名截断原名到 `128 - len("-N")` 再拼 `-N`，避免长报告 ID 生成 129/130 字符目录被上传/接收端拒收。验证见 `CHANGELOG.md` 与 `SECURITY_MODEL.md` INV-32；临时 csc 编译与 harness `22/22`、收集器旧/新 `8/8`，未在管理员真实 U 盘上拔插复测。
+
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物

@@ -90,6 +90,16 @@ function Test-ReparsePoint {
 
 # 与 upload-install-log.sh / log-receiver.py 同一口径：只接受普通文件与目录，
 # 拒绝 junction/符号链接、超 20 MiB 或超过 200 个成员的不可信报告目录。
+# 冲突时生成仍符合 ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ 且 ≤128 字符的名字；
+# 旧写法直接 "$id-$n" 在 id 长 127/128 时变 129/130 字符，后续上传必被拒收。
+function Get-BoundedReportLeaf {
+    param([string]$Base, [int]$Attempt)
+    $suffix = "-{0}" -f $Attempt
+    $maxBase = 128 - $suffix.Length
+    if ($Base.Length -gt $maxBase) { $Base = $Base.Substring(0, $maxBase) }
+    return ($Base + $suffix)
+}
+
 function Get-ReportPlan {
     param([string]$Root)
     $files = New-Object System.Collections.ArrayList
@@ -230,7 +240,7 @@ try {
             $n = 1
             while (Test-Path -LiteralPath $dest) {
                 $n++
-                $dest = Join-Path $Destination ("{0}-{1}" -f $id, $n)
+                $dest = Join-Path $Destination (Get-BoundedReportLeaf -Base $id -Attempt $n)
             }
             $leaf = Split-Path $dest -Leaf
             $staging = Join-Path $Destination (".staging-" + [Guid]::NewGuid().ToString("N"))
