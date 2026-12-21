@@ -83,131 +83,229 @@ function Test-ReportRoot {
     return $true
 }
 
-$sources = @()
-$tempLetters = @()
+function Test-ReparsePoint {
+    param([System.IO.FileSystemInfo]$Item)
+    return (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
 
-if (-not [string]::IsNullOrWhiteSpace($FromPath)) {
-    $resolved = (Resolve-Path -LiteralPath $FromPath).Path
-    if ((Split-Path $resolved -Leaf) -ieq "SY-LOGS") {
-        $resolved = Split-Path $resolved -Parent
-    }
-    $sources += [pscustomobject]@{ Root = $resolved; Disk = $null; Letter = "" }
-}
-elseif (-not [string]::IsNullOrWhiteSpace($ImagePath)) {
-    Write-Host "[log] image mode: use WSL/mtools to extract, e.g." -ForegroundColor Yellow
-    Write-Host "      mcopy -i '<image>@@<p1-offset>' '::/SY-LOGS/*' /tmp/logs/" -ForegroundColor Yellow
-    throw "ImagePath mode is not supported on Windows; run scripts/installer/collect-install-log.sh in WSL instead."
-}
-else {
-    $disks = Get-UsbDiskList
-    if ($DiskNumber -ge 0) { $disks = @($disks | Where-Object { $_.Number -eq $DiskNumber }) }
-    if ($disks.Count -eq 0) {
-        throw "未发现 USB 磁盘。请插好出错的安装 U 盘，或用 -FromPath 指定已挂载的 SY-LOGS 目录。"
-    }
-    foreach ($disk in $disks) {
-        Write-Host ("[log] usb disk {0}: {1}" -f $disk.Number, $disk.FriendlyName)
-        $parts = Get-PartitionList -Number $disk.Number
-        foreach ($p in $parts) {
-            $letter = Get-PartitionDriveLetter -Partition $p
-            if (-not $letter -and $IsAdmin) {
-                try {
-                    Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction Stop
-                    Start-Sleep -Milliseconds 300
-                    $letter = Get-PartitionDriveLetter -Partition $p
-                    if ($letter) { $tempLetters += ("{0}:" -f $letter) }
-                } catch {
-                    Write-Host ("[log] partition {0}: cannot assign drive letter ({1})" -f $p.PartitionNumber, $_.Exception.Message) -ForegroundColor Yellow
-                }
+# 与 upload-install-log.sh / log-receiver.py 同一口径：只接受普通文件与目录，
+# 拒绝 junction/符号链接、超 20 MiB 或超过 200 个成员的不可信报告目录。
+function Get-ReportPlan {
+    param([string]$Root)
+    $files = New-Object System.Collections.ArrayList
+    $dirs = New-Object System.Collections.ArrayList
+    $stack = New-Object System.Collections.Stack
+    $stack.Push((New-Object System.IO.DirectoryInfo -ArgumentList $Root))
+    $totalBytes = [int64]0
+    $members = 0
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        foreach ($entry in $dir.GetFileSystemInfos()) {
+            $members++
+            # log-receiver.py 上限 200 个 tar 成员：含顶层报告目录与 collected.json，故子项最多 198。
+            if ($members -gt 198) { throw "too many entries (> 198, receiver limit 200 includes top dir + collected.json)" }
+            if (Test-ReparsePoint -Item $entry) {
+                throw "contains reparse point/junction/symlink: $($entry.Name)"
             }
-            if (-not $letter) { continue }
-            $root = ("{0}:\" -f $letter)
-            if (Test-ReportRoot -Root $root) {
-                $sources += [pscustomobject]@{ Root = $root; Disk = $disk; Letter = $letter }
+            if ($entry -is [System.IO.DirectoryInfo]) {
+                [void]$dirs.Add($entry)
+                $stack.Push($entry)
+            } elseif ($entry -is [System.IO.FileInfo]) {
+                $totalBytes += $entry.Length
+                if ($totalBytes -gt (20 * 1024 * 1024)) { throw "size exceeds 20 MiB limit" }
+                [void]$files.Add($entry)
+            } else {
+                throw "contains special file: $($entry.Name)"
             }
         }
     }
+    return [pscustomobject]@{ Dirs = $dirs; Files = $files; TotalBytes = $totalBytes }
 }
 
-if ($sources.Count -eq 0) {
-    throw "U 盘上没有找到 SY-LOGS 报告目录。确认这是本次安装失败的那支 U 盘，且安装器打印过 SY_LOG_SAVED。"
+function Test-ReportComplete {
+    param([string]$Root)
+    $children = @(Get-ChildItem -LiteralPath $Root -File -Force -ErrorAction SilentlyContinue)
+    $missing = @()
+    foreach ($f in @("meta.txt", "install.log", "dmesg.txt", "probe.txt")) {
+        $ok = $false
+        foreach ($child in $children) {
+            if ($child.Name -ceq $f -and -not (Test-ReparsePoint -Item $child) -and $child.Length -gt 0) {
+                $ok = $true
+                break
+            }
+        }
+        if (-not $ok) { $missing += $f }
+    }
+    return $missing
 }
+
+$sources = @()
+$tempAccess = @()
 
 $collected = 0
 $collectedNames = @()
-foreach ($src in $sources) {
-    $srcRoot = Join-Path $src.Root "SY-LOGS"
-    if (-not (Test-Path -LiteralPath $srcRoot)) {
-        Write-Host "[warn] no SY-LOGS under $($src.Root), skipped" -ForegroundColor Yellow
-        continue
+try {
+    if (-not [string]::IsNullOrWhiteSpace($FromPath)) {
+        $resolved = (Resolve-Path -LiteralPath $FromPath).Path
+        if ((Split-Path $resolved -Leaf) -ieq "SY-LOGS") {
+            $resolved = Split-Path $resolved -Parent
+        }
+        $sources += [pscustomobject]@{ Root = $resolved; Disk = $null; Letter = "" }
     }
-    Write-Host "[log] source: $srcRoot"
-    foreach ($dir in Get-ChildItem -LiteralPath $srcRoot -Directory) {
-        $id = $dir.Name
-        $dest = Join-Path $Destination $id
-        $n = 1
-        while (Test-Path -LiteralPath $dest) {
-            $n++
-            $dest = Join-Path $Destination ("{0}-{1}" -f $id, $n)
+    elseif (-not [string]::IsNullOrWhiteSpace($ImagePath)) {
+        Write-Host "[log] image mode: use WSL/mtools to extract, e.g." -ForegroundColor Yellow
+        Write-Host "      mcopy -i '<image>@@<p1-offset>' '::/SY-LOGS/*' /tmp/logs/" -ForegroundColor Yellow
+        throw "ImagePath mode is not supported on Windows; run scripts/installer/collect-install-log.sh in WSL instead."
+    }
+    else {
+        $disks = Get-UsbDiskList
+        if ($DiskNumber -ge 0) { $disks = @($disks | Where-Object { $_.Number -eq $DiskNumber }) }
+        if ($disks.Count -eq 0) {
+            throw "未发现 USB 磁盘。请插好出错的安装 U 盘，或用 -FromPath 指定已挂载的 SY-LOGS 目录。"
         }
-        New-Item -ItemType Directory -Force -Path $dest | Out-Null
-        Copy-Item -Path (Join-Path $dir.FullName "*") -Destination $dest -Recurse -Force
+        foreach ($disk in $disks) {
+            Write-Host ("[log] usb disk {0}: {1}" -f $disk.Number, $disk.FriendlyName)
+            $parts = Get-PartitionList -Number $disk.Number
+            foreach ($p in $parts) {
+                $letter = Get-PartitionDriveLetter -Partition $p
+                if (-not $letter -and $IsAdmin) {
+                    try {
+                        Add-PartitionAccessPath -DiskNumber $p.DiskNumber -PartitionNumber $p.PartitionNumber -AssignDriveLetter -ErrorAction Stop
+                        Start-Sleep -Milliseconds 300
+                        $letter = Get-PartitionDriveLetter -Partition $p
+                        if ($letter) {
+                            $tempAccess += [pscustomobject]@{
+                                DiskNumber      = [int]$p.DiskNumber
+                                PartitionNumber = [int]$p.PartitionNumber
+                                AccessPath      = ("{0}:" -f $letter)
+                            }
+                        }
+                    } catch {
+                        Write-Host ("[log] partition {0}: cannot assign drive letter ({1})" -f $p.PartitionNumber, $_.Exception.Message) -ForegroundColor Yellow
+                    }
+                }
+                if (-not $letter) { continue }
+                $root = ("{0}:\" -f $letter)
+                if (Test-ReportRoot -Root $root) {
+                    $sources += [pscustomobject]@{ Root = $root; Disk = $disk; Letter = $letter }
+                }
+            }
+        }
+    }
 
-        $missing = @()
-        foreach ($f in @("meta.txt", "install.log", "dmesg.txt", "probe.txt")) {
-            $p = Join-Path $dest $f
-            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) { $missing += $f }
-        }
-        if ($missing.Count -gt 0) {
-            Write-Host ("[warn] report {0} missing/empty: {1}" -f $id, ($missing -join ", ")) -ForegroundColor Yellow
-        }
+    if ($sources.Count -eq 0) {
+        throw "U 盘上没有找到 SY-LOGS 报告目录。确认这是本次安装失败的那支 U 盘，且安装器打印过 SY_LOG_SAVED。"
+    }
 
-        $info = [ordered]@{
-            report_id    = (Split-Path $dest -Leaf)
-            collected_at = (Get-Date).ToString("o")
-            host         = $env:COMPUTERNAME
-            collector    = "collect-install-log.ps1"
-            disk_model   = if ($src.Disk) { $src.Disk.FriendlyName } else { "" }
-            disk_serial  = if ($src.Disk) { $src.Disk.SerialNumber } else { "" }
-            source       = $srcRoot
-            note         = $Note
+    foreach ($src in $sources) {
+        $srcRoot = Join-Path $src.Root "SY-LOGS"
+        if (-not (Test-Path -LiteralPath $srcRoot)) {
+            Write-Host "[warn] no SY-LOGS under $($src.Root), skipped" -ForegroundColor Yellow
+            continue
         }
-        ($info | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $dest "collected.json") -Encoding UTF8
-        Write-Host ("[ok] collected: install-logs\{0}" -f (Split-Path $dest -Leaf)) -ForegroundColor Green
-        $collectedNames += (Split-Path $dest -Leaf)
-        $collected++
+        Write-Host "[log] source: $srcRoot"
+        foreach ($dir in @(Get-ChildItem -LiteralPath $srcRoot -Directory -Force)) {
+            $id = $dir.Name
+            if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
+                Write-Host ("[warn] report directory name rejected (want [A-Za-z0-9][A-Za-z0-9._-]{{0,127}}): {0}" -f $id) -ForegroundColor Yellow
+                continue
+            }
+            if (Test-ReparsePoint -Item $dir) {
+                Write-Host ("[warn] report {0} skipped: directory is a reparse point/junction/symlink" -f $id) -ForegroundColor Yellow
+                continue
+            }
+            $missing = @(Test-ReportComplete -Root $dir.FullName)
+            if ($missing.Count -gt 0) {
+                Write-Host ("[warn] report {0} skipped, missing/empty: {1}" -f $id, ($missing -join ", ")) -ForegroundColor Yellow
+                continue
+            }
+            try {
+                $plan = Get-ReportPlan -Root $dir.FullName
+            } catch {
+                Write-Host ("[warn] report {0} skipped: {1}" -f $id, $_.Exception.Message) -ForegroundColor Yellow
+                continue
+            }
+
+            $dest = Join-Path $Destination $id
+            $n = 1
+            while (Test-Path -LiteralPath $dest) {
+                $n++
+                $dest = Join-Path $Destination ("{0}-{1}" -f $id, $n)
+            }
+            $leaf = Split-Path $dest -Leaf
+            $staging = Join-Path $Destination (".staging-" + [Guid]::NewGuid().ToString("N"))
+            try {
+                [void][System.IO.Directory]::CreateDirectory($staging)
+                $rootFull = $dir.FullName.TrimEnd('\')
+                foreach ($d in $plan.Dirs) {
+                    $rel = $d.FullName.Substring($rootFull.Length).TrimStart('\')
+                    [void][System.IO.Directory]::CreateDirectory((Join-Path $staging $rel))
+                }
+                foreach ($f in $plan.Files) {
+                    $rel = $f.FullName.Substring($rootFull.Length).TrimStart('\')
+                    $outFile = Join-Path $staging $rel
+                    $outDir = Split-Path $outFile -Parent
+                    [void][System.IO.Directory]::CreateDirectory($outDir)
+                    [System.IO.File]::Copy($f.FullName, $outFile, $true)
+                }
+                $stageMissing = @(Test-ReportComplete -Root $staging)
+                if ($stageMissing.Count -gt 0) {
+                    throw ("missing/empty after copy: {0}" -f ($stageMissing -join ", "))
+                }
+
+                $info = [ordered]@{
+                    report_id    = $leaf
+                    collected_at = (Get-Date).ToString("o")
+                    host         = $env:COMPUTERNAME
+                    collector    = "collect-install-log.ps1"
+                    disk_model   = if ($src.Disk) { $src.Disk.FriendlyName } else { "" }
+                    disk_serial  = if ($src.Disk) { $src.Disk.SerialNumber } else { "" }
+                    source       = $srcRoot
+                    note         = $Note
+                }
+                ($info | ConvertTo-Json) | Set-Content -LiteralPath (Join-Path $staging "collected.json") -Encoding UTF8
+                [System.IO.Directory]::Move($staging, $dest)
+            } catch {
+                if (Test-Path -LiteralPath $staging) {
+                    Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                Write-Host ("[warn] report {0} skipped during copy: {1}" -f $id, $_.Exception.Message) -ForegroundColor Yellow
+                continue
+            }
+            Write-Host ("[ok] collected: install-logs\{0}" -f $leaf) -ForegroundColor Green
+            $collectedNames += $leaf
+            $collected++
+        }
+    }
+
+    if ($collected -eq 0) { throw "没有收集到任何有效报告包（四件套缺失、名称非法、链接或超限均已跳过）。" }
+    Write-Host ("[done] {0} 份报告已放入 {1}" -f $collected, $Destination) -ForegroundColor Green
+
+    if ($Upload) {
+        $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+        if (-not $wsl) {
+            throw "未找到 wsl.exe，无法调用仓库脚本。请在 WSL/Linux 执行: bash scripts/installer/upload-install-log.sh install-logs/<report-id>"
+        }
+        $wslRepo = "/mnt/" + $RepoRoot.Substring(0, 1).ToLower() + ($RepoRoot.Substring(2) -replace "\\", "/")
+        foreach ($name in $collectedNames) {
+            $rel = "install-logs/" + $name
+            Write-Host "[log] upload: $rel"
+            & wsl.exe bash "$wslRepo/scripts/installer/upload-install-log.sh" $rel
+            if ($LASTEXITCODE -ne 0) { throw "上传失败（$rel, exit $LASTEXITCODE）" }
+        }
+    }
+    else {
+        Write-Host ""
+        Write-Host "下一步：核对 install-logs\<report-id>\ 内容后提交上传：" -ForegroundColor Cyan
+        Write-Host ("  powershell -ExecutionPolicy Bypass -File `"{0}`" -Upload" -f $PSCommandPath) -ForegroundColor Cyan
     }
 }
-
-foreach ($path in $tempLetters) {
-    try {
-        $letter = $path.Substring(0, 1)
-        $part = Get-Partition | Where-Object { $_.DriveLetter -eq $letter }
-        if ($part) {
-            Remove-PartitionAccessPath -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber -AccessPath $path -ErrorAction Stop
+finally {
+    foreach ($item in $tempAccess) {
+        try {
+            Remove-PartitionAccessPath -DiskNumber $item.DiskNumber -PartitionNumber $item.PartitionNumber -AccessPath $item.AccessPath -ErrorAction Stop
+        } catch {
+            Write-Host ("[warn] 未能移除临时盘符 {0}: {1}" -f $item.AccessPath, $_.Exception.Message) -ForegroundColor Yellow
         }
-    } catch {
-        Write-Host ("[warn] 未能移除临时盘符 {0}: {1}" -f $path, $_.Exception.Message) -ForegroundColor Yellow
     }
-}
-
-if ($collected -eq 0) { throw "没有收集到任何报告包。" }
-Write-Host ("[done] {0} 份报告已放入 {1}" -f $collected, $Destination) -ForegroundColor Green
-
-if ($Upload) {
-    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    if (-not $wsl) {
-        throw "未找到 wsl.exe，无法调用仓库脚本。请在 WSL/Linux 执行: bash scripts/installer/upload-install-log.sh install-logs/<report-id>"
-    }
-    $wslRepo = "/mnt/" + $RepoRoot.Substring(0, 1).ToLower() + ($RepoRoot.Substring(2) -replace "\\", "/")
-    foreach ($name in $collectedNames) {
-        $rel = "install-logs/" + $name
-        Write-Host "[log] upload: $rel"
-        & wsl.exe bash "$wslRepo/scripts/installer/upload-install-log.sh" $rel
-        if ($LASTEXITCODE -ne 0) { throw "上传失败（$rel, exit $LASTEXITCODE）" }
-    }
-}
-else {
-    Write-Host ""
-    Write-Host "下一步：核对 install-logs\<report-id>\ 内容后提交上传：" -ForegroundColor Cyan
-    Write-Host ("  powershell -ExecutionPolicy Bypass -File `"{0}`" -Upload" -f $PSCommandPath) -ForegroundColor Cyan
 }

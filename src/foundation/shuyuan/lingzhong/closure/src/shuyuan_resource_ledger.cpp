@@ -246,7 +246,16 @@ ResourceLedger::~ResourceLedger()
 
 int32_t ResourceLedger::OpenWal(const std::string& walPath)
 {
-    CloseWal();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (walFd_ >= 0) {
+            close(walFd_);
+            walFd_ = -1;
+        }
+        // 重开/降级到纯内存前先清空旧租约，避免打开失败或空路径时残留上一个 WAL 的状态。
+        walPath_.clear();
+        leases_.clear();
+    }
     if (walPath.empty()) {
         return SHUYUAN_OK;
     }

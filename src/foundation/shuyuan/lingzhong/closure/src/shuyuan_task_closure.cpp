@@ -513,7 +513,16 @@ TaskLedger::~TaskLedger()
 
 int32_t TaskLedger::OpenWal(const std::string& walPath)
 {
-    CloseWal();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (walFd_ >= 0) {
+            close(walFd_);
+            walFd_ = -1;
+        }
+        // 重开/降级到纯内存前先清空旧账本，避免打开失败或空路径时残留上一个 WAL 的状态。
+        walPath_.clear();
+        records_.clear();
+    }
     if (walPath.empty()) {
         return SHUYUAN_OK;
     }
@@ -729,6 +738,16 @@ int32_t TaskLedger::LoadLocked()
     const int32_t readRet = ReadFdContents(walFd_, content);
     if (readRet != SHUYUAN_OK) {
         return readRet;
+    }
+    if (!content.empty() && content.back() != '\n') {
+        // 崩溃可能留下没有换行的半行；先截掉，保证后续追加从记录边界开始。
+        // 旧实现只在解析时忽略尾行，下一次 Append 却直接接在半行后面，导致整段 WAL 不可重放。
+        const size_t lastNewline = content.find_last_of('\n');
+        const size_t validBytes = (lastNewline == std::string::npos) ? 0 : lastNewline + 1;
+        if (ftruncate(walFd_, static_cast<off_t>(validBytes)) != 0 || fsync(walFd_) != 0) {
+            return SHUYUAN_ERR_IO;
+        }
+        content.resize(validBytes);
     }
     std::unordered_map<std::string, TaskRecord> loaded;
     const int32_t parseRet = ParseWalContent(content, loaded);

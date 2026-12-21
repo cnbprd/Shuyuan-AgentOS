@@ -765,6 +765,69 @@ void TestTaskWalRejectsMalformedRecords()
     unlink(path.c_str());
 }
 
+void TestTaskWalPartialTailAndReopenState()
+{
+    const std::string path = "/tmp/shuyuan_task_tail_" + std::to_string(getpid()) + ".wal";
+    unlink(path.c_str());
+    {
+        TaskLedger seed(path);
+        TaskRecord out;
+        Expect(seed.Create("T-TAIL-0", "uid:1000", out) == SHUYUAN_OK,
+            "task_wal_tail_seed");
+    }
+    std::FILE* tail = std::fopen(path.c_str(), "a");
+    if (tail != nullptr) {
+        std::fputs("SHUY1\tA\t54542d5441494c", tail);
+        std::fclose(tail);
+    }
+    {
+        TaskLedger ledger(path);
+        TaskRecord out;
+        Expect(ledger.IsWalOpen() && ledger.Size() == 1 &&
+            ledger.Get("T-TAIL-0", out) == SHUYUAN_OK,
+            "task_wal_partial_tail_reopen");
+        TaskRecord appended;
+        Expect(ledger.Create("T-TAIL-1", "uid:1000", appended) == SHUYUAN_OK,
+            "task_wal_partial_tail_append");
+    }
+    {
+        TaskLedger ledger(path);
+        TaskRecord out;
+        Expect(ledger.IsWalOpen() && ledger.Size() == 2 &&
+            ledger.Get("T-TAIL-0", out) == SHUYUAN_OK &&
+            ledger.Get("T-TAIL-1", out) == SHUYUAN_OK,
+            "task_wal_partial_tail_recovered");
+        Expect(ledger.OpenWal("") == SHUYUAN_OK && !ledger.IsWalOpen() &&
+            ledger.Size() == 0 && ledger.WalPath().empty(),
+            "task_wal_open_empty_clears_previous");
+    }
+    {
+        TaskLedger memoryOnly;
+        TaskRecord mem;
+        Expect(memoryOnly.Create("T-MEM", "uid:1000", mem) == SHUYUAN_OK &&
+            memoryOnly.Size() == 1,
+            "task_wal_memory_mode_create");
+        Expect(memoryOnly.OpenWal("/dev/null/not-a-dir/shuyuan.wal") == SHUYUAN_ERR_IO &&
+            !memoryOnly.IsWalOpen() && memoryOnly.Size() == 0 && memoryOnly.WalPath().empty(),
+            "task_wal_failed_open_clears_previous");
+    }
+    unlink(path.c_str());
+
+    ResourceLedger resources;
+    ResourceLease lease;
+    Expect(resources.Acquire("T-R", "gpu-mem", 2, lease, 100) == SHUYUAN_OK,
+        "resource_open_empty_seed");
+    Expect(resources.OpenWal("") == SHUYUAN_OK && !resources.IsWalOpen() &&
+        resources.Size() == 0 && resources.WalPath().empty(),
+        "resource_open_empty_clears_previous");
+    Expect(resources.Acquire("T-R2", "gpu-mem", 1, lease, 100) == SHUYUAN_OK &&
+        resources.Size() == 1,
+        "resource_open_empty_reuse_memory");
+    Expect(resources.OpenWal("/dev/null/not-a-dir/resource.wal") == SHUYUAN_ERR_IO &&
+        !resources.IsWalOpen() && resources.Size() == 0 && resources.WalPath().empty(),
+        "resource_failed_open_clears_previous");
+}
+
 } // namespace
 
 int main()
@@ -785,6 +848,7 @@ int main()
     TestResourceWalCompact();
     TestTaskWalCompact();
     TestTaskWalRejectsMalformedRecords();
+    TestTaskWalPartialTailAndReopenState();
 
     std::printf("[closure-test] result=%s total=%d failed=%d\n",
         g_failed == 0 ? "PASS" : "FAIL", g_total, g_failed);

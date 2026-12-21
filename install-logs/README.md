@@ -65,6 +65,8 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-install-log.ps1 -Upload
 ```
 
+Windows 收集脚本把 U 盘报告目录当作不可信输入：目录名须匹配 `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`，四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空且为普通文件；拒绝 junction/符号链接、超过 20 MiB 或超过 198 个子项的目录，只收集有效报告（全部无效时非零退出）。临时分配的无盘符 ESP 盘符在成功或异常退出时都会在 `finally` 中移除。
+
 Linux / WSL：
 
 ```bash
