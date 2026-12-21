@@ -30,6 +30,14 @@ say_ok() {
     echo "[PASS] $*"
 }
 
+# ea_list 输出里要求同时出现 security.selinux 和精确的 u:object_r:<type>:s0 边界，
+# 避免 init_exec_extra 之类子串被 grep -q init_exec 误判通过。
+xattr_has_selinux_label() {
+    local out="$1" expect="$2"
+    printf '%s\n' "$out" | grep -Fq 'security.selinux' &&
+        printf '%s\n' "$out" | grep -Eq 'u:object_r:'"$expect"':s0([^A-Za-z0-9_]|$)'
+}
+
 [ -d "$CONF_DIR" ] || say_fail "找不到镜像配置目录：$CONF_DIR"
 
 for name in system vendor; do
@@ -46,13 +54,13 @@ for name in system vendor; do
 done
 
 if [ -f "$MK" ]; then
-    if grep -q -- '-S' "$MK"; then
-        say_ok "mkextimage.py 存在 -S 拼接路径"
+    if grep -Eq '^[[:space:]]*e2fsdroid_opts[[:space:]]*[+]=[[:space:]]*" -S "[[:space:]]*[+][[:space:]]*args\.file_context([[:space:]]*#.*)?[[:space:]]*$' "$MK"; then
+        say_ok "mkextimage.py 存在有效 -S 拼接路径"
     else
-        say_fail "mkextimage.py 未找到 -S 拼接；版本可能已变，需重新核对"
+        say_fail "mkextimage.py 未找到有效的 e2fsdroid_opts += \" -S \" + args.file_context 拼接（注释/无关 -S 不算）；版本可能已变，需重新核对"
     fi
 else
-    say_warn "未找到 $MK，跳过 mkextimage.py 检查"
+    say_fail "未找到 $MK，无法核对 mkextimage.py 的 -S 拼接路径；请先完成源码同步"
 fi
 
 if [ -z "$OUT" ]; then
@@ -77,14 +85,18 @@ else
     done
 
     if ! command -v debugfs >/dev/null 2>&1; then
-        say_warn "未安装 debugfs，跳过镜像 xattr 实测"
+        if [ -n "$system_img" ] || [ -n "$vendor_img" ]; then
+            say_fail "未安装 debugfs，无法验证已构建镜像的 security.selinux xattr；请安装 e2fsprogs 后复验"
+        else
+            say_warn "未安装 debugfs，且未找到 system.img/vendor.img，跳过镜像 xattr 实测"
+        fi
     else
         check_xattr() {
             img="$1"
             path="$2"
             expect="$3"
             out=$(debugfs -R "ea_list $path" "$img" 2>/dev/null || true)
-            if echo "$out" | grep -q 'security.selinux' && echo "$out" | grep -q "$expect"; then
+            if xattr_has_selinux_label "$out" "$expect"; then
                 say_ok "$(basename "$img") $path -> $expect"
             else
                 say_fail "$(basename "$img") $path 未读到 security.selinux=$expect；实际：${out:-<空>}"
@@ -108,7 +120,7 @@ else
                     *"File not found"*|"") return 0 ;;
                 esac
                 fstab_checked=$((fstab_checked + 1))
-                if echo "$out" | grep -q 'security.selinux' && echo "$out" | grep -q 'vendor_etc_file'; then
+                if xattr_has_selinux_label "$out" vendor_etc_file; then
                     say_ok "vendor.img $path -> vendor_etc_file"
                 else
                     say_fail "vendor.img $path 未读到 security.selinux=vendor_etc_file；实际：${out:-<空>}"
