@@ -318,6 +318,11 @@ elevated_write() {
   if [ "${IMAGE_SIZE}" -gt "${bytes}" ]; then
     die "镜像（${IMAGE_SIZE} bytes）大于目标设备（${bytes} bytes），拒绝写入"
   fi
+  # GUI 阶段检查过镜像不在目标盘，但提权阶段可能是独立入口或期间挂载发生变化（TOCTOU）；
+  # 写盘前必须复检，否则 dd 会覆盖正在读取的源镜像。
+  if ! check_image_not_on_target; then
+    die "${VERIFY_ERR}"
+  fi
 
   local raw
   raw="/dev/r${DEVICE#/dev/}"
@@ -326,7 +331,10 @@ elevated_write() {
   fi
 
   log_info "卸载目标磁盘所有卷: ${DEVICE}"
-  /usr/sbin/diskutil unmountDisk force "${DEVICE}" >/dev/null 2>&1 || true
+  local unmount_out=""
+  if ! unmount_out="$(/usr/sbin/diskutil unmountDisk force "${DEVICE}" 2>&1)"; then
+    die "卸载目标磁盘 ${DEVICE} 失败，拒绝继续写入（避免损坏已挂载卷）: ${unmount_out}"
+  fi
   sleep 1
 
   log_info "开始写入（DD 模式，bs=1MiB）：${IMAGE} -> ${raw}"

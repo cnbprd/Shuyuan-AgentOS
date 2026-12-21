@@ -106,6 +106,15 @@ if [ -n "$UNSAFE" ]; then
     exit 1
 fi
 
+# 与接收端 MAX_MEMBERS=200 对齐：http 后端执行 `tar -czf -C parent -- NAME` 时
+# 会把顶层报告目录本身也打成一个成员，因此报告目录内条目最多 199。旧版不限制，
+# 200+ 条目的报告会先被打包上传，再被接收端以 400 too many members 拒绝。
+MEMBER_COUNT=$(find "$ABS" -mindepth 1 -printf '.' | wc -c | tr -d '[:space:]')
+if [ "${MEMBER_COUNT:-0}" -gt 199 ]; then
+    echo "ERROR: report $NAME has ${MEMBER_COUNT:-0} entries; tar would exceed receiver member limit 200 (top-level dir + entries)" >&2
+    exit 1
+fi
+
 for f in meta.txt install.log dmesg.txt probe.txt; do
     [ ! -L "$ABS/$f" ] && [ -f "$ABS/$f" ] && [ -s "$ABS/$f" ] ||
         { echo "ERROR: missing or empty $f in $NAME" >&2; exit 1; }

@@ -92,7 +92,8 @@ public:
     /**
      * 结构化工具调用授权：把 taskId / action / resource / argsDigest / dataLabel
      * 一起绑定到审批效果摘要。空 approvalId 时评估策略并按需签发凭证；
-     * 非空时消费已确认凭证。策略本身 DENY 的动作不能被凭证升级。
+     * 非空时消费已确认凭证。策略本身 DENY 的动作不能被凭证升级；策略直接 ALLOW
+     * 的动作若携带非空 approvalId 也按 DENY 拒绝（未消费凭证不得被当作已审批）。
      */
     bool AuthorizeToolCall(const std::string& subject, const std::string& taskId,
         const std::string& action, const std::string& resource, const std::string& argsDigest,

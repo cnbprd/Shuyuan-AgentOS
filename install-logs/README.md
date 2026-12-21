@@ -28,7 +28,7 @@
 - 上传协议：`POST <ENDPOINT>`（默认路径 `/v1/install-logs`），`Content-Type: application/gzip`，body 为 `<report-id>/` 目录的 tar.gz（四件套 + `collected.json` 原样打包）。
   - 请求头：`X-Sy-Report-Id: <report-id>`、`X-Sy-Sha256: <tar.gz 的 SHA-256>`、`Idempotency-Key: <SHA-256>`；配置了 token 时带 `Authorization: Bearer <TOKEN>`。
   - HTTPS：默认跟随系统信任库；自签/私有 CA 时客户端设 `SY_LOG_CACERT=<ca.pem>`（或 `log-destination.conf` 的 `CACERT=`），证书不匹配会被 curl 拒绝（脚本重试 3 次后 exit 4）。
-  - 响应：`201` 新接收、`200` 已存在（幂等，同 report-id 不重复落盘；并发上传同 report-id 也只有一个 201，其余 200）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件、归档成员超 200、重复成员路径、成员声明长度不符/截断）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。接收器流式逐成员解包，成员数上限在每个成员进入时立即生效，不会先把整份归档成员表物化到内存。
+  - 响应：`201` 新接收、`200` 已存在（幂等，同 report-id 不重复落盘；并发上传同 report-id 也只有一个 201，其余 200）、`400` 载荷非法（sha 不符、路径穿越、缺必需文件、归档成员超 200、重复成员路径、成员声明长度不符/截断、成员路径含 NUL、单个路径组件 >255 字节、归一化路径 >4000 字节或触发 `ENAMETOOLONG`）、`401` 鉴权失败、`413` 过大；`5xx` 或网络错误由上传脚本重试 3 次（2s、4s 退避），成功后打印 `SY_LOG_UPLOADED backend=http ...`。接收器流式逐成员解包，成员数上限在每个成员进入时立即生效，不会先把整份归档成员表物化到内存；超长路径按客户端载荷非法返 400，不会误报 500 让上传端重试。
 - 换用其它归集端（对象存储、自建服务等）只要实现同一 POST 契约即可，不必改收集脚本。
 - 迁移：正式版发布前只需部署接收端并把 `ENDPOINT=` 填进配置；正式版 tag 一打，上传自动走 http。
 
@@ -76,6 +76,8 @@ bash scripts/installer/upload-install-log.sh install-logs/<report-id>
 ```
 
 Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log` / `dmesg.txt` / `probe.txt`）必须存在、非空、为普通文件且文件名精确小写（按目录项实际大小写比对，兼容 FAT32 挂载大小写不敏感），`collected.json` 不能是目录，来源子项超过 198 个或超过 20 MiB 即拒收；单个坏报告跳过并继续处理同一 `SY-LOGS` 下后续合法报告（全部无效退出 2，没有任何报告退出 3）。收集时先复制到 `install-logs/.staging.*`，复验四件套、写入 `collected.json` 后按最终体积再检查 20 MiB 上限，最后原子改名为 `<report-id>`；失败不会留下半成品目录。安装器 `write_report()` 同样只有在五件套全部写完、非空且 `meta.txt` 前两行协议字段正确后才宣布保存成功，日志缓冲不可写时也会写一条最小失败 `install.log`。
+
+`upload-install-log.sh` 在走 repo/http 后端之前先统计报告目录内条目数：因 `tar -czf -C parent -- NAME` 会额外打包顶层报告目录本身，目录内超过 199 个条目（总成员将超过接收器 `MAX_MEMBERS=200`）会直接 `ERROR` 退出 1，不再提交/上传后才被接收端以 400 拒绝。收集器生成的新报告会额外补写 `collected.json`，因此收集端对来源子项的上限仍是 198。
 
 ## 规则
 

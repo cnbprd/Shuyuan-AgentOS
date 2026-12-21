@@ -53,7 +53,7 @@ cd src/foundation/shuyuan/jingzhi/security
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**44/44 PASS**，编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：**215/215 PASS**（2026-12-21 主机基线），编译参数 `-std=c++17 -Wall -Wextra -Werror`。
 
 测试覆盖：
 
@@ -62,6 +62,7 @@ bash tests/run_host_tests.sh
 - 公开读 / 私有读 / 写 / 删 / shell；
 - 网络白名单与“读私有 + 发网络”组合；
 - 审批一次性、防重放、精确效果不匹配；
+- 结构化 `AuthorizeToolCall` 的审批绑定、PENDING 锁与凭证消费：策略自动 ALLOW 的公开读携带非空 `approvalId` 按 `policy.approval.not_applicable` 拒绝，防止服务层误回写灵台 `approved` 清掉 PENDING 锁；
 - 审计链正常校验、篡改定位、断链检测；
 - 旧 `PreAuthorize` 动作映射与过渡桥审计。
 

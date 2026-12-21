@@ -308,6 +308,19 @@ void TestStructuredAuthorization()
         reason) && verdict == Verdict::ALLOW && issued.empty(),
         "structured_public_read_allow", reason);
 
+    // 自动放行的公开读若携带非空 approvalId（伪造/遗留），不得返回 ALLOW：否则
+    // JingzhiService 会按“持凭证消费后的 ALLOW”把任务写成 approved，清掉 PENDING 锁。
+    Verdict spuriousVerdict = Verdict::ALLOW;
+    std::string spuriousIssued = "sentinel";
+    std::string spuriousDigest = "sentinel";
+    std::string spuriousReason;
+    Expect(bridge.AuthorizeToolCall("baigong", "T-structured-1", "file.read",
+        "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "apr_forged",
+        spuriousVerdict, spuriousIssued, spuriousDigest, spuriousReason) &&
+        spuriousVerdict == Verdict::DENY &&
+        spuriousReason == "approval id supplied but action does not require approval",
+        "structured_public_read_spurious_approval_denied", spuriousReason);
+
     // 任务不存在：即使动作本身是公开读，也必须 fail-closed。
     Expect(bridge.AuthorizeToolCall("baigong", "T-structured-missing", "file.read",
         "/data/shuyuan/baigong/public.txt", publicArgs, 0, 1000, "", verdict, issued, digest,

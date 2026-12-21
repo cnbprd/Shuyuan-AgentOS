@@ -725,6 +725,20 @@ bool LegacyPreAuthorizeBridge::AuthorizeToolCall(const std::string& subject,
         return true;
     }
     if (decision.verdict == Verdict::ALLOW) {
+        // 自动放行的动作不会消费审批凭证：调用方若仍携带非空 approvalId（伪造、过期
+        // 或上一次请求遗留），不能把它当成“持凭证消费后的 ALLOW”。旧行为直接忽略
+        // approvalId 返回 ALLOW，服务层据此把任务从 pending_approval 改成 approved，
+        // 清掉 PENDING 锁后可绕过审批直接 BeginDispatch。这里 fail-closed 拒绝。
+        if (!approvalId.empty()) {
+            PolicyDecision notApplicable;
+            notApplicable.verdict = Verdict::DENY;
+            notApplicable.policyId = "policy.approval.not_applicable";
+            notApplicable.reason = "approval id supplied but action does not require approval";
+            AppendAudit(request, notApplicable);
+            verdict = Verdict::DENY;
+            reason = notApplicable.reason;
+            return true;
+        }
         AppendAudit(request, decision);
         verdict = Verdict::ALLOW;
         reason = decision.reason;

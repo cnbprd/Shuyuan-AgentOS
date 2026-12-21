@@ -85,33 +85,60 @@ check_device() {
   [[ -b "${DEVICE}" ]] || die "${DEVICE} 解析后不是块设备"
 
   local type
-  type="$(lsblk -ndo TYPE "${DEVICE}" 2>/dev/null || true)"
+  type="$(lsblk -ndo TYPE "${DEVICE}")" || die "lsblk 无法读取设备类型: ${DEVICE}"
   [[ "${type}" == "disk" ]] || die "${DEVICE} 不是整盘设备（TYPE=${type:-unknown}），不要指定分区"
 
-  # 已挂载的盘或分区一律拒绝。
-  if lsblk -nr -o MOUNTPOINT "${DEVICE}" 2>/dev/null | grep -q '[^[:space:]]'; then
+  # 已挂载的盘或分区一律拒绝。先完整捕获 lsblk 输出再匹配：
+  # 旧写法 `lsblk | grep -q` 在输出较大时会让 grep 提前退出、lsblk 收到 SIGPIPE(141)，
+  # 在 pipefail 下 if 条件变假，反而把“已挂载”当成“未挂载”放行。
+  local mountpoints
+  mountpoints="$(lsblk -nr -o MOUNTPOINT "${DEVICE}")" \
+    || die "lsblk 无法读取挂载状态: ${DEVICE}"
+  if grep -q '[^[:space:]]' <<<"${mountpoints}"; then
     die "${DEVICE} 或其分区已挂载，请先 umount"
   fi
 
-  # 拒绝 swap / LVM / LUKS / RAID 成员盘。
+  # 拒绝 swap / LVM / LUKS / RAID 成员盘；无法读取时 fail-closed。
   local fstypes
-  fstypes="$(lsblk -nr -o FSTYPE "${DEVICE}" 2>/dev/null || true)"
+  fstypes="$(lsblk -nr -o FSTYPE "${DEVICE}")" \
+    || die "lsblk 无法读取文件系统类型: ${DEVICE}"
   if grep -qE '^(swap|LVM2_member|crypto_LUKS|linux_raid_member)$' <<<"${fstypes}"; then
     die "${DEVICE} 或其分区是 swap/LVM/LUKS/RAID 成员，拒绝写入"
   fi
 
-  # 排除系统根盘：检查 DEVICE 是否包含 / 所在父设备。
-  local root_src root_parent
-  root_src="$(findmnt -n -o SOURCE / 2>/dev/null || true)"
-  if [[ -n "${root_src}" && -b "${root_src}" ]]; then
-    root_src="$(readlink -f "${root_src}" 2>/dev/null || echo "${root_src}")"
-    if [[ "${root_src}" == "${DEVICE}" ]]; then
+  # 排除系统根盘：从 / 的挂载源沿设备栈回溯到整盘，兼容分区、LVM、dm、
+  # btrfs 子卷（findmnt 会给出 /dev/sda[/@]）等形态。读取失败一律拒绝写入。
+  local root_src root_real root_chain line name kind cand root_backing
+  root_src="$(findmnt -n -o SOURCE /)" || die "无法读取系统根挂载源，拒绝继续"
+  root_src="${root_src%%$'\n'*}"
+  [[ -n "${root_src}" ]] || die "无法确定系统根挂载源，拒绝继续"
+  root_src="${root_src%%\[*}"
+  root_real="$(readlink -f "${root_src}" 2>/dev/null || true)"
+  if [[ -n "${root_real}" && -b "${root_real}" ]]; then
+    root_chain="$(lsblk -s -nr -o NAME,TYPE -- "${root_real}")" \
+      || die "lsblk 无法解析系统根设备链: ${root_real}"
+    root_backing=""
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] || continue
+      read -r name kind <<<"${line}" || true
+      if [[ "${kind}" == "disk" ]]; then
+        case "${name}" in
+          /dev/*) cand="${name}" ;;
+          *) cand="/dev/${name}" ;;
+        esac
+        cand="$(readlink -f "${cand}" 2>/dev/null || echo "${cand}")"
+        root_backing="${cand}"
+        break
+      fi
+    done <<<"${root_chain}"
+    if [[ -n "${root_backing}" && "${root_backing}" == "${DEVICE}" ]]; then
       die "拒绝写入系统根盘 ${DEVICE}"
     fi
-    root_parent="$(lsblk -no PKNAME "${root_src}" 2>/dev/null | head -n1 || true)"
-    if [[ -n "${root_parent}" && "/dev/${root_parent}" == "${DEVICE}" ]]; then
-      die "拒绝写入系统根盘 ${DEVICE}"
+    if [[ -z "${root_backing}" ]]; then
+      warn "无法把系统根设备 ${root_real} 回溯到整盘（可能为 loop/虚拟设备），依赖挂载检查兜底"
     fi
+  else
+    warn "系统根挂载源 ${root_src} 不是块设备（可能是 overlay/NFS），依赖挂载检查兜底"
   fi
 
   # 传输类型提示（不强制，防止特殊测试环境误拦）。

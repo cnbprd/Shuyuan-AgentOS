@@ -104,7 +104,7 @@ SY_LOG_TOKEN=<TOKEN> bash scripts/installer/upload-install-log.sh <report-dir>
 |---|---|
 | `curl: (60) SSL certificate problem` | 证书链不完整或私有 CA：补全链，或客户端配 `SY_LOG_CACERT` / `CACERT=` |
 | 401 `unauthorized` | 服务端 `SY_LOG_TOKEN` 与客户端不一致，或代理剥掉了 `Authorization` 头 |
-| 400 `sha256 mismatch` / `unsafe member path` / `missing or empty required file` | 报告包被改动或非安装器产出，重新从 U 盘收集，勿编辑原始日志 |
+| 400 `sha256 mismatch` / `unsafe member path` / `member path (component) too long` / `too many members` / `missing or empty required file` | 报告包被改动、条目/路径超限或非安装器产出，重新从 U 盘收集，勿编辑原始日志；上传脚本已提前拦截 >199 条目与 >20 MiB |
 | 413 `body exceeds` | 报告异常过大（目录 > 20 MiB 上传脚本已先拒绝）；检查日志是否暴涨 |
 | 502/504 | 反代连不上 `127.0.0.1:8080`：`systemctl status sy-log-receiver`、`journalctl -u sy-log-receiver` |
 | 脚本 exit 4 且重试 3 次 | 网络不通/服务未起/TLS 失败；看 `curl` 报错与接收器日志 |

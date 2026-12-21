@@ -45,6 +45,8 @@ from urllib.parse import urlsplit
 MAX_BODY = 32 * 1024 * 1024       # tar.gz 上限 32 MiB（源目录上限 20 MiB）
 MAX_UNPACKED = 64 * 1024 * 1024   # 解包后上限，防压缩炸弹
 MAX_MEMBERS = 200
+MAX_MEMBER_PART_BYTES = 255       # 单个路径组件上限（Linux NAME_MAX）
+MAX_MEMBER_PATH_BYTES = 4000      # 归一化成员路径上限，给 staging 前缀留出 PATH_MAX 余量
 REQUIRED = ("meta.txt", "install.log", "dmesg.txt", "probe.txt")
 REPORT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
@@ -106,14 +108,19 @@ def store_bundle(body, report_id, sha_header):
                     name = m.name
                     while name.startswith("./"):
                         name = name[2:]
-                    if "\\" in name or name.startswith("/"):
+                    if "\x00" in name or "\\" in name or name.startswith("/"):
                         raise ApiError(400, "unsafe member path: %r" % m.name)
                     parts = [p for p in name.split("/") if p not in ("", ".")]
                     if not parts or any(p == ".." for p in parts):
                         raise ApiError(400, "unsafe member path: %r" % m.name)
+                    for part in parts:
+                        if len(part.encode("utf-8", "surrogateescape")) > MAX_MEMBER_PART_BYTES:
+                            raise ApiError(400, "member path component too long: %r" % m.name)
                     if parts[0] != report_id:
                         raise ApiError(400, "member %r outside report dir %r" % (m.name, report_id))
                     norm_name = "/".join(parts)
+                    if len(norm_name.encode("utf-8", "surrogateescape")) > MAX_MEMBER_PATH_BYTES:
+                        raise ApiError(400, "member path too long: %r" % m.name)
                     if norm_name in seen_paths:
                         raise ApiError(400, "duplicate member path: %r" % m.name)
                     seen_paths.add(norm_name)
@@ -154,6 +161,12 @@ def store_bundle(body, report_id, sha_header):
             # 同一归档里先出现普通文件 `a` 再出现 `a/b`（或反过来）属于路径冲突，
             # 这是恶意/损坏归档（400），不能当成存储故障回 500。
             raise ApiError(400, "member path conflict: %s" % (exc.strerror or exc.__class__.__name__))
+        except OSError as exc:
+            # 超长路径在 makedirs/open 时才会抛 ENAMETOOLONG；这是客户端载荷非法
+            # （400），不是存储故障（500），否则上传端会对 5xx 重试三次并误报服务异常。
+            if exc.errno == errno.ENAMETOOLONG:
+                raise ApiError(400, "member path too long: %s" % (exc.strerror or exc.__class__.__name__))
+            raise
 
         report_dir = os.path.join(staging, report_id)
         for f in REQUIRED:
