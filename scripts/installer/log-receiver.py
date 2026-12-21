@@ -28,6 +28,7 @@
 import argparse
 import errno
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -37,6 +38,7 @@ import ssl
 import sys
 import tarfile
 import tempfile
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -65,6 +67,16 @@ def parse_meta(text):
     return out
 
 
+def _fsync_dir(path):
+    """把目录项变更刷到盘；掉电后 201 已确认的报告不能消失。"""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(path, flags)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def store_bundle(body, report_id, sha_header):
     """校验并落盘；返回 (http_code, payload_dict)。"""
     actual_sha = hashlib.sha256(body).hexdigest()
@@ -81,36 +93,47 @@ def store_bundle(body, report_id, sha_header):
             tf = tarfile.open(fileobj=io.BytesIO(body), mode="r:gz")
         except (tarfile.TarError, OSError) as exc:
             raise ApiError(400, "not a valid tar.gz: %s" % exc)
-        with tf:
-            for m in tf.getmembers():
-                count += 1
-                if count > MAX_MEMBERS:
-                    raise ApiError(400, "too many members (> %d)" % MAX_MEMBERS)
-                name = m.name
-                while name.startswith("./"):
-                    name = name[2:]
-                if "\\" in name or name.startswith("/"):
-                    raise ApiError(400, "unsafe member path: %r" % m.name)
-                parts = [p for p in name.split("/") if p not in ("", ".")]
-                if not parts or any(p == ".." for p in parts):
-                    raise ApiError(400, "unsafe member path: %r" % m.name)
-                if parts[0] != report_id:
-                    raise ApiError(400, "member %r outside report dir %r" % (m.name, report_id))
-                dest = os.path.join(staging, *parts)
-                if m.isdir():
-                    os.makedirs(dest, exist_ok=True)
-                    continue
-                if not m.isfile():
-                    raise ApiError(400, "only regular files and directories allowed: %r" % m.name)
-                total += m.size
-                if total > MAX_UNPACKED:
-                    raise ApiError(413, "unpacked size exceeds %d bytes" % MAX_UNPACKED)
-                fh = tf.extractfile(m)
-                if fh is None:
-                    raise ApiError(400, "cannot read member %r" % m.name)
-                os.makedirs(os.path.dirname(dest), exist_ok=True)
-                with open(dest, "wb") as out:
-                    shutil.copyfileobj(fh, out)
+        try:
+            with tf:
+                for m in tf.getmembers():
+                    count += 1
+                    if count > MAX_MEMBERS:
+                        raise ApiError(400, "too many members (> %d)" % MAX_MEMBERS)
+                    name = m.name
+                    while name.startswith("./"):
+                        name = name[2:]
+                    if "\\" in name or name.startswith("/"):
+                        raise ApiError(400, "unsafe member path: %r" % m.name)
+                    parts = [p for p in name.split("/") if p not in ("", ".")]
+                    if not parts or any(p == ".." for p in parts):
+                        raise ApiError(400, "unsafe member path: %r" % m.name)
+                    if parts[0] != report_id:
+                        raise ApiError(400, "member %r outside report dir %r" % (m.name, report_id))
+                    dest = os.path.join(staging, *parts)
+                    if m.isdir():
+                        os.makedirs(dest, exist_ok=True)
+                        continue
+                    if not m.isfile():
+                        raise ApiError(400, "only regular files and directories allowed: %r" % m.name)
+                    total += m.size
+                    if total > MAX_UNPACKED:
+                        raise ApiError(413, "unpacked size exceeds %d bytes" % MAX_UNPACKED)
+                    fh = tf.extractfile(m)
+                    if fh is None:
+                        raise ApiError(400, "cannot read member %r" % m.name)
+                    os.makedirs(os.path.dirname(dest), exist_ok=True)
+                    with open(dest, "wb") as out:
+                        shutil.copyfileobj(fh, out)
+                        out.flush()
+                        os.fsync(out.fileno())
+        except (tarfile.TarError, EOFError, zlib.error) as exc:
+            # 截断/损坏的压缩流是在遍历成员时才暴露的；它是客户端载荷问题（400），
+            # 不是落盘失败（500），否则上传端会按 5xx 重试三次并误报服务异常。
+            raise ApiError(400, "corrupt tar.gz: %s" % exc)
+        except (FileExistsError, IsADirectoryError, NotADirectoryError) as exc:
+            # 同一归档里先出现普通文件 `a` 再出现 `a/b`（或反过来）属于路径冲突，
+            # 这是恶意/损坏归档（400），不能当成存储故障回 500。
+            raise ApiError(400, "member path conflict: %s" % (exc.strerror or exc.__class__.__name__))
 
         report_dir = os.path.join(staging, report_id)
         for f in REQUIRED:
@@ -119,6 +142,12 @@ def store_bundle(body, report_id, sha_header):
                 raise ApiError(400, "missing or empty required file: %s" % f)
         with open(os.path.join(report_dir, "meta.txt"), "r", encoding="utf-8", errors="replace") as f:
             meta = parse_meta(f.read())
+        # 先刷文件内容与子目录，再刷报告目录本身，最后 rename；顺序保证 rename 前
+        # 所有内容已经落盘，不会出现目录项已存在但文件内容为空/丢失的掉电窗口。
+        for root, dirs, _ in os.walk(report_dir, topdown=False):
+            for d in dirs:
+                _fsync_dir(os.path.join(root, d))
+            _fsync_dir(root)
 
         final = os.path.join(storage, report_id)
         if os.path.exists(final):
@@ -143,6 +172,7 @@ def store_bundle(body, report_id, sha_header):
                     "sha256": actual_sha,
                 }
             raise
+        _fsync_dir(storage)
         return 201, {
             "ok": True,
             "status": "created",
@@ -176,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
         if not token:
             return True
         got = self.headers.get("Authorization", "")
-        return got == "Bearer " + token
+        return hmac.compare_digest(got, "Bearer " + token)
 
     def do_GET(self):
         path = urlsplit(self.path).path

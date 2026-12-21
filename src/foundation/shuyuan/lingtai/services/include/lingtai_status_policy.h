@@ -103,8 +103,13 @@ inline bool IsLegalStatusTransition(const std::string& from, const std::string& 
             to == "expired" || to == "failed";
     }
     if (from == "approved") {
-        return to == "pending" || to == "running" || to == "dispatched" ||
-            to == "done" || to == "failed" || to == "cancelled" || to == "expired";
+        // approved → pending_approval：同一任务第一张凭证消费后状态为 approved；
+        // 若后续工具调用仍需审批，知止会把任务重新锁进 pending_approval。缺这条边时
+        // UpdateTaskStatus 返回 -7，AuthorizeToolCall 以“task status lock update failed”
+        // 拒绝整个请求，任务在首次审批后无法再发起任何需要审批的动作。
+        return to == "pending_approval" || to == "pending" || to == "running" ||
+            to == "dispatched" || to == "done" || to == "failed" ||
+            to == "cancelled" || to == "expired";
     }
     if (from == "dispatched") {
         // dispatched → pending_approval 是 A 主线的真实路径：和鸣先派发，
@@ -128,6 +133,10 @@ inline bool IsLegalStatusTransition(const std::string& from, const std::string& 
  *   - root(0)：全部状态（运维兜底，仍受迁移表约束）；
  *   - 属主：除审批三态外的全部状态（不能自批）；
  *   - system(1000) 非属主：**只有审批三态**，不能写终态；
+ *   - system(1000) 属主：审批三态仍放行——知止 SA 以 system 运行，若 system 提交的
+ *     任务恰好属主也是 system，旧规则会把它当“属主自批”一律 -4，导致这类任务
+ *     永远无法进入 pending_approval/approved，审批流程整体失效；system 本来就能
+ *     写他人任务的审批三态，放行自身任务的审批态不新增权限面；
  *   - 其他非属主：一律拒绝。
  *
  * 为什么 system 非属主不再能写终态（CR-024）：CR-021 曾放开终态，因为
@@ -150,9 +159,8 @@ inline StatusWrite EvaluateTaskStatusWrite(int32_t callerUid, int32_t ownerUid,
             return StatusWrite::DENY_PERMISSION;
         }
     }
-    if (isOwner && IsApprovalStatus(to)) {
-        // 属主可以“申请”（pending_approval 由编排层代写，不由属主直写），
-        // 但不能把任务标成 approved/rejected —— 那是审批面的权力。
+    if (isOwner && !isSystem && IsApprovalStatus(to)) {
+        // 普通属主与 root 属主不能自批；system 属主例外仅限审批三态（见上方权限白名单）。
         return StatusWrite::DENY_PERMISSION;
     }
     if (!IsKnownTaskStatus(to)) {

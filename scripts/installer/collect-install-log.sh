@@ -38,6 +38,10 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$FROM_PATH" ] || [ -n "$DEVICE" ] || { echo "ERROR: need --from-path or --device" >&2; exit 2; }
+if [ -n "$FROM_PATH" ] && [ -n "$DEVICE" ]; then
+    echo "ERROR: --from-path and --device are mutually exclusive" >&2
+    exit 2
+fi
 mkdir -p "$DEST_ROOT"
 
 TMP_MNT=""
@@ -92,6 +96,13 @@ for d in "$SRC"/*; do
         echo "ERROR: refusing report $BASE: contains symlink or special file: $UNSAFE" >&2
         exit 2
     fi
+    # 来源是不可信 U 盘：先量体积再拷，避免超大报告把宿主机磁盘写满。
+    # 与 upload-install-log.sh 的 20 MiB 入库上限同口径。
+    REPORT_KB=$(du -sk "$d" | cut -f1)
+    if [ "${REPORT_KB:-0}" -gt 20480 ]; then
+        echo "ERROR: refusing report $BASE: ${REPORT_KB} KiB exceeds 20480 KiB upload limit" >&2
+        exit 2
+    fi
     DEST="$DEST_ROOT/$BASE"
     n=1
     while [ -e "$DEST" ]; do
@@ -99,7 +110,11 @@ for d in "$SRC"/*; do
         DEST="$DEST_ROOT/$BASE-$n"
     done
     mkdir -p "$DEST"
-    cp -a "$d"/. "$DEST"/
+    if ! cp -a "$d"/. "$DEST"/; then
+        rm -rf "$DEST"
+        echo "ERROR: failed to copy report $BASE (partial destination removed)" >&2
+        exit 2
+    fi
     # 先把源包里可能存在的 collected.json 符号链接移除，避免重定向覆盖到宿主机任意文件。
     rm -f "$DEST/collected.json"
     {

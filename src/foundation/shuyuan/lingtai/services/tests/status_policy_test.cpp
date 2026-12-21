@@ -118,6 +118,20 @@ int main()
     Check("system_unknown_status_denied_by_permission",
         Is(EvaluateTaskStatusWrite(kSystem, kOwner, "pending", "hacked"),
             StatusWrite::DENY_PERMISSION), 18);
+    // 真机路径：知止 SA 以 system(1000) 运行，经 SubmitIntent 留下的任务属主也是 1000。
+    // 旧规则把它当“属主自批”一律 -4，导致 system 属主的任务永远进不了审批态。
+    Check("system_owner_can_require_approval",
+        Is(EvaluateTaskStatusWrite(kSystem, kSystem, "pending", "pending_approval"),
+            StatusWrite::ALLOW), 32);
+    Check("system_owner_can_approve",
+        Is(EvaluateTaskStatusWrite(kSystem, kSystem, "pending_approval", "approved"),
+            StatusWrite::ALLOW), 33);
+    Check("system_owner_can_reject",
+        Is(EvaluateTaskStatusWrite(kSystem, kSystem, "pending_approval", "rejected"),
+            StatusWrite::ALLOW), 34);
+    Check("system_owner_can_advance_own_task",
+        Is(EvaluateTaskStatusWrite(kSystem, kSystem, "pending", "running"),
+            StatusWrite::ALLOW), 35);
 
     // 5. 陌生非特权调用方：任何写都拒，且不泄露状态字符串是否合法。
     Check("stranger_denied",
@@ -139,6 +153,11 @@ int main()
     Check("root_bound_by_state_machine",
         Is(EvaluateTaskStatusWrite(kRoot, kOwner, "done", "running"),
             StatusWrite::DENY_STATE), 23);
+    // root 是运维兜底不是审批面：root 属主的任务直写 approved 仍须拒绝，
+    // 避免与 guard 的 status_self_approve_denied 语义分叉。
+    Check("root_owner_cannot_self_approve",
+        Is(EvaluateTaskStatusWrite(kRoot, kRoot, "pending_approval", "approved"),
+            StatusWrite::DENY_PERMISSION), 36);
 
     // 7. 迁移表的关键边：审批中不可直接执行、可复位、终态不可复活。
     Check("pending_approval_cannot_run",
@@ -158,6 +177,12 @@ int main()
             StatusWrite::ALLOW), 29);
     Check("running_can_enter_approval",
         IsLegalStatusTransition("running", "pending_approval"), 30);
+    // approved 是“上一张凭证已消费、待执行”态；同一任务再次发起需审批的动作时，
+    // 知止要把状态重新锁回 pending_approval，否则第二次审批永远以 -7 失败。
+    Check("approved_can_reenter_approval",
+        IsLegalStatusTransition("approved", "pending_approval") &&
+        Is(EvaluateTaskStatusWrite(kSystem, kOwner, "approved", "pending_approval"),
+            StatusWrite::ALLOW), 37);
 
     // 8. AbortDispatch 只允许回滚仍处于预占态 dispatched 的任务：
     //    终态不得复活，pending_approval 不得被顺手解锁，running/approved 也不得回退。

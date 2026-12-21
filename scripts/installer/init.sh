@@ -50,7 +50,7 @@ report_probe() {
         echo "# Shuyuan OS installer probe"
         echo "report_id=$REPORT_ID"
         echo "result=$RP_RESULT"
-        echo "reason=$RP_REASON"
+        echo "reason=$META_REASON"
         echo "time_local=$(date 2>/dev/null)"
         echo "time_utc=$(date -u 2>/dev/null)"
         echo "kernel=$(uname -r 2>/dev/null)"
@@ -88,6 +88,11 @@ report_probe() {
 write_report() {
     WR_ROOT="$1"
     WR_DIR="$WR_ROOT/$LOG_ROOT_NAME/$REPORT_ID"
+    # meta/probe 是逐行 key=value 协议：dd/mke2fs 的 stderr 可能多行，原样写入会
+    # 多出伪造的 result=/reason= 行，上传端与接收器按首条/末条解析会被污染。
+    # 完整多行原因仍在 install.log 里；此处只保留首行。
+    META_REASON=$(printf '%s' "$RP_REASON" | sed -n '1p')
+    [ -n "$META_REASON" ] || META_REASON="unknown failure"
     mkdir -p "$WR_DIR" 2>/dev/null || return 1
     cp "$LOG_BUF" "$WR_DIR/install.log" 2>/dev/null || { rm -rf "$WR_DIR" 2>/dev/null; return 1; }
     # ESP 只剩十几 MiB：dmesg 只保留尾部 2000 行，避免写满引导分区。
@@ -101,7 +106,7 @@ write_report() {
     {
         echo "report_id=$REPORT_ID"
         echo "result=$RP_RESULT"
-        echo "reason=$RP_REASON"
+        echo "reason=$META_REASON"
         echo "time_local=$(date 2>/dev/null)"
         echo "time_utc=$(date -u 2>/dev/null)"
         echo "kernel=$(uname -r 2>/dev/null)"
@@ -142,7 +147,10 @@ mount_esp_rw() {
     [ -f "$ESP_MODDIR/fat.ko" ] && insmod "$ESP_MODDIR/fat.ko" 2>/dev/null
     [ -f "$ESP_MODDIR/vfat.ko" ] && insmod "$ESP_MODDIR/vfat.ko" 2>/dev/null
     if [ -n "$PAYLOAD_DEV" ]; then
-        ESP_DEV="${PAYLOAD_DEV%[0-9]}1"
+        # 多位数分区号必须整体剥离：旧写法 %[0-9] 只去一位，/dev/sda12 → /dev/sda11；
+        # 先取出末尾连续数字串，再整段删除，兼容 sda12 / nvme0n1p12 / mmcblk0p10。
+        PART_DIGITS="${PAYLOAD_DEV##*[!0-9]}"
+        ESP_DEV="${PAYLOAD_DEV%"$PART_DIGITS"}1"
         [ -b "$ESP_DEV" ] || return 1
         # 本内核 FAT 默认 codepage 是 936 但只内建了 437；显式指定内建值，避免
         # "FAT-fs (sda1): codepage cp936 not found" 导致 ESP 挂不上。
@@ -150,10 +158,17 @@ mount_esp_rw() {
         return 0
     fi
     # 载荷分区还没找到就失败（内核版本/模块错误）时，按 SY-INSTALL-TAG 标记扫描 U 盘 ESP。
-    for d in /sys/class/block/sd*; do
+    # 不能只看 sd*：USB-NVMe 盒或未来 initramfs 把安装盘枚举成 nvme/mmcblk 时也必须
+    # 能找到带标记的 ESP，否则“任何报错都留日志”会在早期失败路径失效。只有挂载后
+    # 读到 SY-INSTALL-TAG 才接受，不会误把目标盘当 ESP 写入。
+    for d in /sys/class/block/*; do
         [ -e "$d" ] || continue
         [ -e "$d/partition" ] || continue
-        ESP_DEV="/dev/$(basename "$d")"
+        bd=$(basename "$d")
+        case "$bd" in
+            loop*|ram*|zram*|dm-*|md*|sr*) continue ;;
+        esac
+        ESP_DEV="/dev/$bd"
         [ -b "$ESP_DEV" ] || continue
         # 与上面 PAYLOAD_DEV 分支一致：显式指定内建 codepage=437，避免默认 cp936 缺失导致 ESP 挂载失败。
         mount -t vfat -o rw,iocharset=utf8,codepage=437 "$ESP_DEV" "$ESP_MNT" 2>/dev/null || continue
