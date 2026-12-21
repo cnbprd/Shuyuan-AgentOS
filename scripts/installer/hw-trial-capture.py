@@ -39,7 +39,7 @@ ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
 LINUX_VERSION_RE = re.compile(r"Linux version\s+(\d+\.\d+\.\d+\S*)")
 WRITE_RE = re.compile(r"\bp(\d+): writing\s+(\S+)\s+\((\d+) bytes\)\s+->\s+(\S+)")
 READBACK_RE = re.compile(r"\bp(\d+): readback sha256 ok\s+(\S+)")
-NVME_RE = re.compile(r"nvme0n1:\s*p1\b.*\bp7\b")
+NVME_RE = re.compile(r"\b(nvme\d+n\d+):\s*p1\b.*\bp7\b")
 MOUNT_OK_RE = re.compile(r"Mount\s+(/dev/block/\S+)\s+to\s+(/\S+)\s+successful")
 MOUNT_FAIL_RE = re.compile(r"Mount\s+(/dev/block/\S+)\s+to\s+(/\S+)\s+failed(?:,\s*err\s*=\s*(-?\d+))?")
 SA_RE = re.compile(r"sa=(\d+)\s+name=(\w+)\s+present=(\d)\s+ready=(\d)\s+ret=(-?\d+)")
@@ -115,7 +115,7 @@ MILESTONES: List[Tuple[str, str, str]] = [
     ("installer_log_saved", "安装器", "失败报告落盘 SY_LOG_SAVED"),
     ("target_boot_efi", "目标系统", "目标盘 EFI stub 启动"),
     ("target_kernel", "目标系统", "目标系统 Linux 内核启动"),
-    ("target_nvme_partitions", "目标系统", "nvme0n1 7 分区枚举"),
+    ("target_nvme_partitions", "目标系统", "目标 NVMe 7 分区枚举"),
     ("target_root", "目标系统", "目标系统 Run /init"),
     ("target_init_first", "目标系统", "Start init first stage"),
     ("target_mount_usr", "目标系统", "挂载 /usr 成功"),
@@ -834,7 +834,7 @@ def _first_line(text: str) -> str:
 
 
 def _open_regular_no_follow(path: Path) -> Tuple[int, int]:
-    """打开抓取文件并拒绝符号链接/非普通文件；不存在返回 (-1, 0)。"""
+    """打开抓取文件并拒绝符号链接/硬链接/非普通文件；不存在返回 (-1, 0)。"""
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -843,6 +843,8 @@ def _open_regular_no_follow(path: Path) -> Tuple[int, int]:
         raise ValueError(f"抓取文件是符号链接（拒绝上传）：{path.name}")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"抓取文件不是普通文件（拒绝上传）：{path.name}")
+    if st.st_nlink > 1:
+        raise ValueError(f"抓取文件是硬链接（link count {st.st_nlink}，拒绝上传）：{path.name}")
     try:
         fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     except OSError as exc:
@@ -855,6 +857,9 @@ def _open_regular_no_follow(path: Path) -> Tuple[int, int]:
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
         raise ValueError(f"抓取文件不是普通文件（拒绝上传）：{path.name}")
+    if st.st_nlink > 1:
+        os.close(fd)
+        raise ValueError(f"抓取文件是硬链接（link count {st.st_nlink}，拒绝上传）：{path.name}")
     return fd, st.st_size
 
 
@@ -882,9 +887,18 @@ def upload_run_to_repo(
     try:
         run_dir = Path(run_dir).resolve()
         repo_root = Path(repo_root).resolve()
-        sub = str(subdir or "").strip().replace("\\", "/").strip("/")
-        if not sub or Path(sub).is_absolute() or ".." in Path(sub).parts:
+        raw_sub = str(subdir or "").strip().replace("\\", "/")
+        if (
+            not raw_sub
+            or raw_sub.startswith("/")
+            or Path(raw_sub).is_absolute()
+            or re.match(r"^[A-Za-z]:", raw_sub)
+        ):
             raise ValueError(f"非法的仓库日志目录：{subdir!r}（必须是仓库内相对路径）")
+        parts = [p for p in raw_sub.split("/") if p]
+        if not parts or any(p == ".." for p in parts):
+            raise ValueError(f"非法的仓库日志目录：{subdir!r}（必须是仓库内相对路径）")
+        sub = "/".join(parts)
         missing = []
         total_bytes = 0
         for f in CAPTURE_FILES:
