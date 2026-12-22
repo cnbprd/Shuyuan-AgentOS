@@ -9,17 +9,57 @@
 # 收集完成后用 upload-install-log.sh 提交。
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
-REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
-DEST_ROOT="$REPO_ROOT/install-logs"
+# 路径解析放到参数解析之后：--help 和参数错误路径不依赖 dirname 等外部命令，
+# 在最小 PATH/救援环境下也能打印帮助或给出统一错误。
+SCRIPT_DIR=""
+REPO_ROOT=""
+DEST_ROOT=""
 FROM_PATH=""
 DEVICE=""
 NOTE=""
+FROM_SET=0
+DEVICE_SET=0
+NOTE_SET=0
+TMP_MNT=""
+STAGING=""
+SCAN_REASON=""
+
+die() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 2
+}
+
+die_io() {
+    printf 'ERROR: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    printf '%s\n' \
+        '从安装 U 盘（或已挂载目录）收集营室失败报告包到仓库 install-logs/。' \
+        '用法:' \
+        '  bash scripts/installer/collect-install-log.sh --from-path /media/user/USB/SY-LOGS' \
+        '  bash scripts/installer/collect-install-log.sh --device /dev/sdb1   （FAT32 ESP，只读挂载）' \
+        '  ... --note "3A6000 首次安装，NVMe 写盘后报错"' \
+        '收集完成后用 upload-install-log.sh 提交。'
+}
+
+has_control() {
+    local value=$1
+    local LC_ALL=C
+    [[ "$value" == *[[:cntrl:]]* ]]
+}
+
+require_cmd() {
+    local c
+    for c in "$@"; do
+        command -v "$c" >/dev/null 2>&1 || die_io "missing host tool: $c"
+    done
+}
 
 json_escape() {
     # 逐字节按 JSON 规则转义：反斜杠/引号/换行/回车/制表/退格/换页显式转义，
     # 其余 U+0000..U+001F 控制字符转 \u00XX（NUL 无法存在 bash 变量中）。
-    # 旧实现只处理 \、"、\t、\r、\n，--note 带 \x01/\x1b/\b/\f 时会写出非法 JSON。
     local s=$1 out="" c code esc i
     local LC_ALL=C
     for ((i = 0; i < ${#s}; i++)); do
@@ -76,117 +116,239 @@ required_files_ok() {
     return 0
 }
 
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --from-path)
-            [ $# -ge 2 ] || { echo "ERROR: --from-path requires a value" >&2; exit 2; }
-            FROM_PATH=$2; shift 2 ;;
-        --device)
-            [ $# -ge 2 ] || { echo "ERROR: --device requires a value" >&2; exit 2; }
-            DEVICE=$2; shift 2 ;;
-        --note)
-            [ $# -ge 2 ] || { echo "ERROR: --note requires a value" >&2; exit 2; }
-            NOTE=$2; shift 2 ;;
-        -h|--help) sed -n '4,10p' "$0"; exit 0 ;;
-        *) echo "ERROR: unknown argument $1" >&2; exit 2 ;;
+# 检查报告目录树：符号链接、硬链接、设备/FIFO/套接字一律拒绝。
+# 返回 0 安全，1 发现不安全项（SCAN_REASON 为路径），2 扫描失败。
+scan_unsafe() {
+    local dir=$1 found
+    SCAN_REASON=""
+    if ! found=$(find "$dir" -mindepth 1 \
+        \( -type l -o \( -type f -links +1 \) -o \( ! -type f ! -type d \) \) \
+        -print -quit 2>/dev/null); then
+        SCAN_REASON="cannot scan report tree"
+        return 2
+    fi
+    if [ -n "$found" ]; then
+        SCAN_REASON="$found"
+        return 1
+    fi
+    return 0
+}
+
+# 目录路径必须存在、为目录、且任意一级都不经过符号链接。输出解析后的物理绝对路径。
+resolve_physical_dir() {
+    local label="$1" raw="$2" varname="$3" logical physical
+    [ -n "$raw" ] || die "$label must not be empty"
+    if has_control "$raw"; then
+        die "$label contains control characters"
+    fi
+    case "$raw" in
+        -*) die "$label must not start with '-'" ;;
     esac
-done
-
-[ -n "$FROM_PATH" ] || [ -n "$DEVICE" ] || { echo "ERROR: need --from-path or --device" >&2; exit 2; }
-if [ -n "$FROM_PATH" ] && [ -n "$DEVICE" ]; then
-    echo "ERROR: --from-path and --device are mutually exclusive" >&2
-    exit 2
-fi
-# --from-path 的任意一级路径都不能是符号链接：只在最后检查 `-L "$FROM_PATH"`
-# 会漏掉父目录是符号链接（如 linkroot -> realroot，而 realroot/SY-LOGS 是真实目录）
-# 或带尾斜杠的情况，旧版会跟随链接把链接目标里的报告收进 install-logs 并上传。
-# 用 cd -L 与 cd -P 的落点对比判断整条路径是否经过符号链接。
-if [ -n "$FROM_PATH" ] && [ -d "$FROM_PATH" ]; then
-    FROM_PATH_PHYS="$(CDPATH= cd -P -- "$FROM_PATH" 2>/dev/null && pwd -P)" || {
-        echo "ERROR: cannot resolve --from-path: $FROM_PATH" >&2
-        exit 2
-    }
-    FROM_PATH_LOGICAL="$(CDPATH= cd -L -- "$FROM_PATH" 2>/dev/null && pwd -L)" || {
-        echo "ERROR: cannot resolve --from-path: $FROM_PATH" >&2
-        exit 2
-    }
-    if [ "$FROM_PATH_PHYS" != "$FROM_PATH_LOGICAL" ]; then
-        echo "ERROR: $FROM_PATH contains a symbolic link component, refusing to collect" >&2
-        exit 2
+    if [ -L "$raw" ]; then
+        die "$label is a symlink: $raw"
     fi
-fi
-mkdir -p "$DEST_ROOT"
+    if [ ! -d "$raw" ]; then
+        die "$label does not exist or is not a directory: $raw"
+    fi
+    logical=$(CDPATH= cd -L -- "$raw" 2>/dev/null && pwd -L) || die "$label cannot be resolved: $raw"
+    physical=$(CDPATH= cd -P -- "$raw" 2>/dev/null && pwd -P) || die "$label cannot be resolved: $raw"
+    if [ "$logical" != "$physical" ]; then
+        die "$label contains a symbolic link component, refusing to collect: $raw"
+    fi
+    [ -n "$physical" ] || die "$label cannot be resolved: $raw"
+    printf -v "$varname" '%s' "$physical"
+}
 
-TMP_MNT=""
-STAGING=""
+# 不创建任何文件，只检查目标目录现状与路径链；真正建目录延迟到首个合法报告。
+validate_dest_root() {
+    [ -n "$REPO_ROOT" ] && [ "$REPO_ROOT" != "/" ] || die_io "invalid repository root: $REPO_ROOT"
+    [ -d "$REPO_ROOT" ] || die_io "repository root is not a directory: $REPO_ROOT"
+    if [ -L "$DEST_ROOT" ]; then
+        die "destination is a symlink, refusing to write: $DEST_ROOT"
+    fi
+    if [ -e "$DEST_ROOT" ] && [ ! -d "$DEST_ROOT" ]; then
+        die "destination is not a directory, refusing to write: $DEST_ROOT"
+    fi
+}
+
+ensure_dest_root() {
+    if [ ! -d "$DEST_ROOT" ]; then
+        mkdir -p -- "$DEST_ROOT" || die_io "cannot create destination directory: $DEST_ROOT"
+    fi
+    if [ -L "$DEST_ROOT" ] || [ ! -d "$DEST_ROOT" ]; then
+        die "destination is not a safe directory: $DEST_ROOT"
+    fi
+    local real
+    real=$(CDPATH= cd -P -- "$DEST_ROOT" 2>/dev/null && pwd -P) || die_io "cannot resolve destination: $DEST_ROOT"
+    if [ "$real" != "$DEST_ROOT" ]; then
+        die "destination resolves through a symlink: $DEST_ROOT"
+    fi
+}
+
 cleanup() {
-    if [ -n "$STAGING" ]; then rm -rf "$STAGING" 2>/dev/null || true; fi
-    if [ -n "$TMP_MNT" ] && mountpoint -q "$TMP_MNT"; then
-        umount "$TMP_MNT" || true
+    set +e
+    if [ -n "${STAGING:-}" ]; then
+        rm -rf -- "$STAGING" 2>/dev/null
     fi
-    if [ -n "$TMP_MNT" ]; then rmdir "$TMP_MNT" 2>/dev/null || true; fi
+    if [ -n "${TMP_MNT:-}" ] && mountpoint -q "$TMP_MNT" 2>/dev/null; then
+        umount -- "$TMP_MNT" 2>/dev/null || printf 'WARN: failed to unmount %s\n' "$TMP_MNT" >&2
+    fi
+    if [ -n "${TMP_MNT:-}" ]; then
+        rmdir -- "$TMP_MNT" 2>/dev/null
+    fi
 }
 trap cleanup EXIT
 
-if [ -n "$DEVICE" ]; then
-    TMP_MNT=$(mktemp -d /tmp/sy-log-mnt.XXXXXX)
-    # 该内核只内建 cp437、默认 cp936；脚本可能运行在同样精简的宿主/PE 环境，
-    # 显式指定 iocharset/codepage，避免 mount 因 “codepage cp936 not found” 失败。
-    mount -t vfat -o ro,iocharset=utf8,codepage=437 "$DEVICE" "$TMP_MNT"
-    FROM_PATH="$TMP_MNT"
+# 参数解析：拒绝空值、重复选项、与 --help 混用以及未知参数。
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --from-path)
+            [ $# -ge 2 ] || die "--from-path requires a value"
+            [ -n "$2" ] || die "--from-path requires a non-empty value"
+            [ "$FROM_SET" -eq 0 ] || die "--from-path specified more than once"
+            FROM_PATH=$2
+            FROM_SET=1
+            shift 2 ;;
+        --device)
+            [ $# -ge 2 ] || die "--device requires a value"
+            [ -n "$2" ] || die "--device requires a non-empty value"
+            [ "$DEVICE_SET" -eq 0 ] || die "--device specified more than once"
+            DEVICE=$2
+            DEVICE_SET=1
+            shift 2 ;;
+        --note)
+            [ $# -ge 2 ] || die "--note requires a value"
+            [ -n "$2" ] || die "--note requires a non-empty value"
+            [ "$NOTE_SET" -eq 0 ] || die "--note specified more than once"
+            NOTE=$2
+            NOTE_SET=1
+            shift 2 ;;
+        -h|--help)
+            if [ "$#" -ne 1 ] || [ "$FROM_SET" -ne 0 ] || [ "$DEVICE_SET" -ne 0 ] || [ "$NOTE_SET" -ne 0 ]; then
+                die "--help cannot be combined with other arguments"
+            fi
+            usage
+            exit 0 ;;
+        *)
+            die "unknown argument: $1" ;;
+    esac
+done
+
+[ "$FROM_SET" -eq 1 ] || [ "$DEVICE_SET" -eq 1 ] || die "need --from-path or --device"
+if [ "$FROM_SET" -eq 1 ] && [ "$DEVICE_SET" -eq 1 ]; then
+    die "--from-path and --device are mutually exclusive"
 fi
 
-if [ -L "$FROM_PATH/SY-LOGS" ]; then
-    echo "ERROR: $FROM_PATH/SY-LOGS is a symlink, refusing to collect" >&2
-    exit 2
-elif [ -d "$FROM_PATH/SY-LOGS" ]; then
-    SRC="$FROM_PATH/SY-LOGS"
-elif [ -L "$FROM_PATH" ]; then
-    echo "ERROR: $FROM_PATH is a symlink, refusing to collect" >&2
-    exit 2
-elif [ "$(basename "$FROM_PATH")" = "SY-LOGS" ]; then
-    SRC="$FROM_PATH"
-else
-    echo "ERROR: $FROM_PATH does not look like SY-LOGS (missing marker dir/file)" >&2
-    exit 2
+case "$0" in
+    */*) SCRIPT_DIR_PART=${0%/*} ;;
+    *) SCRIPT_DIR_PART=. ;;
+esac
+SCRIPT_DIR=$(cd -P -- "$SCRIPT_DIR_PART" && pwd -P) || die_io "cannot resolve script directory"
+REPO_ROOT=$(cd -P -- "$SCRIPT_DIR/../.." && pwd -P) || die_io "cannot resolve repository root"
+DEST_ROOT="$REPO_ROOT/install-logs"
+
+require_cmd mkdir mktemp find wc tr cp chmod rm mv date uname basename dirname realpath awk
+if [ "$DEVICE_SET" -eq 1 ]; then
+    require_cmd mount mountpoint umount rmdir
 fi
 
-# collected.json 的 source 记录真实来源：--device 记录设备路径；--from-path 记录解析后的
-# SY-LOGS 目录路径（与 Windows 收集器 source=解析后的 SY-LOGS 路径口径一致），
-# 旧实现一律写 "$DEVICE"，--from-path 模式下 source 恒为空串。
-if [ -n "$DEVICE" ]; then
-    SOURCE_VALUE="$DEVICE"
+validate_dest_root
+
+if [ "$FROM_SET" -eq 1 ]; then
+    resolve_physical_dir "--from-path" "$FROM_PATH" FROM_ABS
+    if [ -L "$FROM_ABS/SY-LOGS" ]; then
+        die "$FROM_ABS/SY-LOGS is a symlink, refusing to collect"
+    elif [ -d "$FROM_ABS/SY-LOGS" ]; then
+        resolve_physical_dir "SY-LOGS" "$FROM_ABS/SY-LOGS" SRC
+    elif [ "$(basename -- "$FROM_ABS")" = "SY-LOGS" ]; then
+        SRC="$FROM_ABS"
+    else
+        die "$FROM_ABS does not look like SY-LOGS (missing marker dir/file)"
+    fi
+    SOURCE_VALUE="$SRC"
 else
-    SOURCE_VALUE="$(CDPATH= cd -P -- "$SRC" 2>/dev/null && pwd -P)" || SOURCE_VALUE="$SRC"
+    if has_control "$DEVICE"; then
+        die "--device contains control characters"
+    fi
+    case "$DEVICE" in
+        */) die "--device must name a device, not a directory: $DEVICE" ;;
+        /dev/*) ;;
+        *) die "--device must be an absolute path under /dev: $DEVICE" ;;
+    esac
+    DEV_ABS=$(realpath -m -s -- "$DEVICE") || die "--device cannot be resolved: $DEVICE"
+    case "$DEV_ABS" in
+        /dev/*/*) die "--device must name a device directly under /dev: $DEVICE" ;;
+        /dev/sd[a-z]*|/dev/vd[a-z]*|/dev/hd[a-z]*|/dev/xvd[a-z]*|/dev/nvme[0-9]*|/dev/mmcblk[0-9]*|/dev/loop[0-9]*) ;;
+        /dev/*) die "--device is not a supported whole-disk/partition device path: $DEVICE" ;;
+        *) die "--device escapes /dev: $DEVICE" ;;
+    esac
+    if [ -L "$DEVICE" ] || [ -L "$DEV_ABS" ]; then
+        die "--device is a symlink, refusing to mount: $DEVICE"
+    fi
+    if [ -e "$DEVICE" ] && [ ! -b "$DEVICE" ]; then
+        die "--device is not a block device: $DEVICE"
+    fi
+    TMP_MNT=$(mktemp -d /tmp/sy-log-mnt.XXXXXX) || die_io "cannot create temporary mount directory"
+    if [ -L "$TMP_MNT" ] || [ ! -d "$TMP_MNT" ]; then
+        die_io "temporary mount directory is not safe: $TMP_MNT"
+    fi
+    # 该内核只内建 cp437、默认 cp936；显式指定 iocharset/codepage。
+    if ! mount -t vfat -o ro,iocharset=utf8,codepage=437 -- "$DEV_ABS" "$TMP_MNT"; then
+        die_io "failed to mount $DEV_ABS read-only"
+    fi
+    resolve_physical_dir "mounted SY-LOGS" "$TMP_MNT/SY-LOGS" SRC
+    SOURCE_VALUE="$DEV_ABS"
 fi
 
 COUNT=0
 SKIPPED=0
 for d in "$SRC"/*; do
-    [ -d "$d" ] || continue
-    # 报告包来自不可信的 U 盘/外部目录：目录或内部任意条目是符号链接、硬链接，
-    # 或者含设备/FIFO/套接字等特殊文件，都可能把宿主机文件拷进 install-logs 并随后被上传。
-    # 硬链接在 cp -a 后会保留，上传 tar 时变 LNKTYPE 成员，log-receiver.py 会以 400 拒收。
+    # 先判符号链接，再判目录：悬空链接或指向普通文件的链接不会通过 [ -d ]，
+    # 不能静默忽略，否则来源目录里混入链接报告时会被当作“没有报告”或漏记 skipped。
     if [ -L "$d" ]; then
         echo "ERROR: refusing symlink report entry: $d (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
-    BASE=$(basename "$d")
-    # 与 upload-install-log.sh / log-receiver.py 的 REPORT_ID_RE 保持同一口径。
+    [ -d "$d" ] || continue
+    BASE=$(basename -- "$d")
     if ! [[ "$BASE" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
         echo "ERROR: invalid report directory name: $BASE (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
-    UNSAFE=$(find "$d" -mindepth 1 \( -type l -o \( -type f -links +1 \) -o \( ! -type f ! -type d \) \) -print -quit)
-    if [ -n "$UNSAFE" ]; then
-        echo "ERROR: refusing report $BASE: contains symlink, hardlink or special file: $UNSAFE (skipped)" >&2
+    SCAN_RC=0
+    scan_unsafe "$d" || SCAN_RC=$?
+    if [ "$SCAN_RC" -eq 2 ]; then
+        die_io "cannot scan report $BASE: $SCAN_REASON"
+    elif [ "$SCAN_RC" -eq 1 ]; then
+        echo "ERROR: refusing report $BASE: contains symlink, hardlink or special file: $SCAN_REASON (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
-    # 与 upload-install-log.sh / log-receiver.py 同口径：四件套缺一、为空或大小写不符都拒收；
-    # 单个坏报告跳过，不阻断同一 U 盘里排在其后的合法报告（与 Windows 收集器一致）。
+    # 先做条目数与字节数上限，避免海量小文件把 required_files_ok 的四次遍历拖死。
+    if ! MEMBER_COUNT=$(find "$d" -mindepth 1 -printf '.' | wc -c | tr -d '[:space:]'); then
+        die_io "cannot count entries in report $BASE"
+    fi
+    if ! [[ "$MEMBER_COUNT" =~ ^[0-9]+$ ]]; then
+        die_io "invalid entry count for report $BASE: $MEMBER_COUNT"
+    fi
+    if [ "$MEMBER_COUNT" -gt 198 ]; then
+        echo "ERROR: refusing report $BASE: $MEMBER_COUNT entries exceed 198 member limit (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    if ! REPORT_BYTES=$(find "$d" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}'); then
+        die_io "cannot size report $BASE"
+    fi
+    if ! [[ "$REPORT_BYTES" =~ ^[0-9]+$ ]]; then
+        die_io "invalid byte count for report $BASE: $REPORT_BYTES"
+    fi
+    if [ "$REPORT_BYTES" -gt $((20 * 1024 * 1024)) ]; then
+        echo "ERROR: refusing report $BASE: $REPORT_BYTES bytes exceeds 20 MiB upload limit (skipped)" >&2
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
     if ! required_files_ok "$d"; then
         echo "ERROR: refusing report $BASE: missing/empty required files meta.txt/install.log/dmesg.txt/probe.txt (skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
@@ -197,68 +359,68 @@ for d in "$SRC"/*; do
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
-    # log-receiver.py MAX_MEMBERS=200：顶层报告目录 + collected.json 占 2，来源子项最多 198。
-    MEMBER_COUNT=$(find "$d" -mindepth 1 -printf '.' | wc -c | tr -d '[:space:]')
-    if [ "${MEMBER_COUNT:-0}" -gt 198 ]; then
-        echo "ERROR: refusing report $BASE: ${MEMBER_COUNT} entries exceed 198 member limit (skipped)" >&2
-        SKIPPED=$((SKIPPED + 1))
-        continue
+
+    # staging 放在仓库根（与 install-logs 同一文件系统）而不是目标目录：
+    # 这样只有通过全部校验与 collected.json 体积复核的报告才会创建 install-logs，
+    # 被拒绝/竞态的报告不会在目标下留下半成品目录。
+    STAGING=$(mktemp -d "$REPO_ROOT/.sy-log-collect.XXXXXX") || die_io "cannot create staging directory"
+    if [ -L "$STAGING" ] || [ ! -d "$STAGING" ]; then
+        die_io "staging directory is not safe: $STAGING"
     fi
-    # 来源是不可信 U 盘：先量体积再拷，避免超大报告把宿主机磁盘写满。
-    # 与 upload-install-log.sh 的 20 MiB（20971520 字节）入库上限同口径；
-    # 不用 `du -sk`：它按文件系统块取整计费，ext4 上会把 19.53 MiB 的
-    # 198×101 KiB 报告算成 20592 KiB 误拒，NTFS 上又会把常驻小文件算 0 漏拒。
-    REPORT_BYTES=$(find "$d" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}')
-    if [ "${REPORT_BYTES:-0}" -gt $((20 * 1024 * 1024)) ]; then
-        echo "ERROR: refusing report $BASE: ${REPORT_BYTES} bytes exceeds 20 MiB upload limit (skipped)" >&2
-        SKIPPED=$((SKIPPED + 1))
-        continue
-    fi
-    DEST="$DEST_ROOT/$BASE"
-    n=1
-    # 悬空符号链接对 [ -e ] 为假；只用 -e 会把已有悬空链接当作空位，
-    # 随后 mv -T 拒绝覆盖非目录并中断整次收集。必须同时用 -L 检查目录项是否存在。
-    while [ -e "$DEST" ] || [ -L "$DEST" ]; do
-        n=$((n + 1))
-        DEST="$DEST_ROOT/$(report_dest_name "$BASE" "$n")"
-    done
-    # 先复制到同目录 staging，复验并补写 collected.json 后再原子改名：
-    # 拷贝/写元数据失败或加入 collected.json 后超限，都不会留下半成品 DEST。
-    STAGING=$(mktemp -d "$DEST_ROOT/.staging.XXXXXX") || { echo "ERROR: cannot create staging dir" >&2; exit 2; }
-    if ! cp -a "$d"/. "$STAGING"/; then
-        rm -rf "$STAGING"
+    if ! cp -a -- "$d"/. "$STAGING"/; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
-        echo "ERROR: failed to copy report $BASE (staging removed)" >&2
-        exit 2
+        die_io "failed to copy report $BASE (staging removed)"
     fi
-    # cp -a 会把源目录权限一并套到 staging 上；只读来源（如 0555 挂载/目录）会让
-    # 后续写 collected.json 以 Permission denied 失败（非 root 收集时实测复现）。
-    # staging 归当前收集用户所有，复制后强制恢复属主可写可进入。
+    # 复制后重新检查 staging：防止校验与拷贝之间被换成符号链接/硬链接/特殊文件。
+    SCAN_RC=0
+    scan_unsafe "$STAGING" || SCAN_RC=$?
+    if [ "$SCAN_RC" -eq 2 ]; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        die_io "cannot scan staged report $BASE"
+    elif [ "$SCAN_RC" -eq 1 ]; then
+        echo "ERROR: refusing report $BASE: staged copy contains symlink, hardlink or special file: $SCAN_REASON (skipped)" >&2
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    # cp -a 会把源目录权限一并套到 staging 上；只读来源会让后续写 collected.json 失败。
     if ! chmod u+rwx -- "$STAGING"; then
-        rm -rf "$STAGING"
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
-        echo "ERROR: cannot make staging writable for $BASE (staging removed)" >&2
-        exit 2
+        die_io "cannot make staging writable for $BASE (staging removed)"
     fi
     if ! required_files_ok "$STAGING"; then
-        rm -rf "$STAGING"
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
         echo "ERROR: report $BASE incomplete after copy (staging removed, skipped)" >&2
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
+    # 源条目上限 198，加上 collected.json 后固定不超过 199。这里先完成目标目录
+    # 冲突命名，确保写入 collected.json 时 report_id 与最终目录名一致。
+    ensure_dest_root
+    DEST="$DEST_ROOT/$BASE"
+    n=1
+    # 悬空符号链接对 [ -e ] 为假；只用 -e 会把已有悬空链接当作空位。
+    while [ -e "$DEST" ] || [ -L "$DEST" ]; do
+        n=$((n + 1))
+        [ "$n" -le 10000 ] || die_io "too many report name collisions for $BASE"
+        DEST="$DEST_ROOT/$(report_dest_name "$BASE" "$n")"
+    done
     # 源包里已有 collected.json 就用本次收集元数据覆盖；来源已确认无符号链接和特殊文件。
     rm -f -- "$STAGING/collected.json" || {
-        rm -rf "$STAGING"
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
-        echo "ERROR: failed to replace collected.json for $BASE (staging removed)" >&2
-        exit 2
+        die_io "failed to replace collected.json for $BASE (staging removed)"
     }
     # 注意不能用 `if ! { ...; } > 文件; then`：bash 在复合命令重定向失败时
     # 会让 `!` 后的条件走向假分支并继续执行，旧版因此曾静默成功但没写 collected.json。
     if {
         printf '{\n'
-        printf '  "report_id": "%s",\n' "$(json_escape "$(basename "$DEST")")"
+        printf '  "report_id": "%s",\n' "$(json_escape "$(basename -- "$DEST")")"
         printf '  "collected_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         printf '  "host": "%s",\n' "$(json_escape "$(uname -n 2>/dev/null || echo unknown)")"
         printf '  "collector": "collect-install-log.sh",\n'
@@ -268,26 +430,61 @@ for d in "$SRC"/*; do
     } > "$STAGING/collected.json"; then
         :
     else
-        rm -rf "$STAGING"
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
-        echo "ERROR: failed to write collected.json for $BASE (staging removed)" >&2
-        exit 2
+        die_io "failed to write collected.json for $BASE (staging removed)"
     fi
-    # 20 MiB 上限按最终入库内容的文件字节总和计算，避免源目录刚好 20 MiB
-    # 时补写 collected.json 后超限；与上传器同口径，不受文件系统块取整影响。
-    STAGING_BYTES=$(find "$STAGING" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}')
-    if [ "${STAGING_BYTES:-0}" -gt $((20 * 1024 * 1024)) ]; then
-        rm -rf "$STAGING"
+    # 20 MiB 上限按最终入库内容的文件字节总和计算；staging 再数一次成员数与体积。
+    if ! STAGING_MEMBERS=$(find "$STAGING" -mindepth 1 -printf '.' | wc -c | tr -d '[:space:]'); then
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
-        echo "ERROR: refusing report $BASE: ${STAGING_BYTES} bytes exceeds 20 MiB limit after collected.json (skipped)" >&2
+        die_io "cannot count staged entries for $BASE"
+    fi
+    if ! [[ "$STAGING_MEMBERS" =~ ^[0-9]+$ ]]; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        die_io "invalid staged entry count for $BASE: $STAGING_MEMBERS"
+    fi
+    if [ "$STAGING_MEMBERS" -gt 199 ]; then
+        echo "ERROR: refusing report $BASE: ${STAGING_MEMBERS} staged entries exceed 199 member limit (skipped)" >&2
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
         SKIPPED=$((SKIPPED + 1))
         continue
     fi
-    if ! mv -T "$STAGING" "$DEST"; then
-        rm -rf "$STAGING"
+    if ! STAGING_BYTES=$(find "$STAGING" -type f -printf '%s\n' | awk '{s+=$1} END{printf "%d\n", s+0}'); then
+        rm -rf -- "$STAGING" 2>/dev/null || true
         STAGING=""
-        echo "ERROR: failed to finalize report $BASE (staging removed)" >&2
-        exit 2
+        die_io "cannot size staged report $BASE"
+    fi
+    if ! [[ "$STAGING_BYTES" =~ ^[0-9]+$ ]]; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        die_io "invalid staged byte count for $BASE: $STAGING_BYTES"
+    fi
+    if [ "$STAGING_BYTES" -gt $((20 * 1024 * 1024)) ]; then
+        echo "ERROR: refusing report $BASE: ${STAGING_BYTES} bytes exceeds 20 MiB limit after collected.json (skipped)" >&2
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+    # 最终发布前再次核对目标目录本身，缩小 staging 校验期间目标路径被替换的窗口。
+    ensure_dest_root
+    if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        die "destination appeared during collection, refusing to overwrite: $DEST"
+    fi
+    if ! mv -T -n -- "$STAGING" "$DEST"; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        die_io "failed to finalize report $BASE (staging removed)"
+    fi
+    if [ -e "$STAGING" ] || [ -L "$STAGING" ]; then
+        rm -rf -- "$STAGING" 2>/dev/null || true
+        STAGING=""
+        die "destination appeared during collection, refusing to overwrite: $DEST"
     fi
     STAGING=""
     echo "collected: ${DEST#$REPO_ROOT/}"
