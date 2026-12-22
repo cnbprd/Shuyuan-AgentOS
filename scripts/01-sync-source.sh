@@ -52,11 +52,16 @@ path_within() {
 if [[ -L "$RAW_WORKDIR" ]]; then
     fail "源码目录是符号链接，拒绝写入: $RAW_WORKDIR"
 fi
-if [[ -e "$RAW_WORKDIR" && ! -d "$RAW_WORKDIR" ]]; then
+command -v realpath >/dev/null 2>&1 || fail "缺少 realpath"
+CLEAN_WORKDIR="$(realpath -m -s -- "$RAW_WORKDIR")" || fail "无法解析源码目录路径: $RAW_WORKDIR"
+if [[ -L "$CLEAN_WORKDIR" ]]; then
+    fail "源码目录是符号链接，拒绝写入: $RAW_WORKDIR"
+fi
+if [[ -e "$CLEAN_WORKDIR" && ! -d "$CLEAN_WORKDIR" ]]; then
     fail "源码路径存在但不是目录: $RAW_WORKDIR"
 fi
-mkdir -p -- "$RAW_WORKDIR"
-WORKDIR="$(cd -- "$RAW_WORKDIR" && pwd -P)"
+mkdir -p -- "$CLEAN_WORKDIR"
+WORKDIR="$(cd -- "$CLEAN_WORKDIR" && pwd -P)"
 cd -- "$WORKDIR"
 
 TMP_REPO=""
