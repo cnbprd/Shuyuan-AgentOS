@@ -13,117 +13,203 @@ Stage 1: boot the installer USB (xHCI usb-storage) with a blank NVMe target disk
          preflight capacity check fails before INSTALL/partitioning.
 Stage 2: reboot with ONLY the NVMe target disk; verify target GRUB -> vmlinux.efi
          -> ramdisk.img -> stage1 init mounts nvme0n1p2/p3/p7.
-All writes go to regular image files in the release directory; no host block device is opened.
+All writes go to regular image files in the work directory; no host block device is opened.
 """
 import argparse
+import math
 import os
 import select
 import shutil
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zlib
 
-QEMU = os.environ.get("QEMU_BIN") or shutil.which("qemu-system-loongarch64") or "/usr/local/bin/qemu-system-loongarch64"
-EFI_FW = os.environ.get("EFI_FW", "/usr/share/edk2/loongarch64/QEMU_EFI.fd")
+QEMU = os.environ.get("QEMU_BIN")
+if QEMU is None:
+    QEMU = shutil.which("qemu-system-loongarch64") or "/usr/local/bin/qemu-system-loongarch64"
+EFI_FW = os.environ.get("EFI_FW")
+if EFI_FW is None:
+    EFI_FW = "/usr/share/edk2/loongarch64/QEMU_EFI.fd"
 GPT_TYPE_ESP = "C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
 GPT_TYPE_LINUX = "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
 GPT_TYPE_8305 = "B921B045-1DF0-41C3-AF44-4C6F280D3FAE"
+MAX_TARGET_GIB = 1024.0
+MAX_GPT_ENTRIES = 1024
+MAX_GPT_ENTRY_SIZE = 4096
+MAX_GPT_ENTRIES_BYTES = 4 * 1024 * 1024
+MTOOLS_TIMEOUT = 15.0
+
+
+class SmokeError(Exception):
+    pass
+
+
+def fail(message):
+    raise SmokeError(message)
+
+
+def _read_at(f, offset, size, file_size):
+    if offset < 0 or size < 0 or offset > file_size or size > file_size - offset:
+        return None
+    try:
+        f.seek(offset)
+        data = f.read(size)
+    except (OSError, ValueError, OverflowError):
+        return None
+    if len(data) != size:
+        return None
+    return data
 
 
 def inspect_target_image(target):
     """Host-side verification of the installed target disk (GPT + p7 ext4 + target GRUB)."""
     checks = {}
-    with open(target, "rb") as f:
-        f.seek(512)
-        hdr = f.read(512)
-        hdr_ok = len(hdr) == 512 and hdr[:8] == b"EFI PART"
-        checks["target_gpt_primary"] = hdr_ok
-        if not hdr_ok:
-            return checks
-        saved = struct.unpack_from("<I", hdr, 16)[0]
-        hcopy = bytearray(hdr[:92])
-        hcopy[16:20] = b"\x00" * 4
-        checks["target_gpt_header_crc"] = (zlib.crc32(bytes(hcopy)) & 0xFFFFFFFF) == saved
-        # GPT 规范保留区（偏移 92..511）必须全零；sy-gpt 曾只清 92 字节而把栈垃圾写进去。
-        checks["target_gpt_header_reserved_zero"] = hdr[92:] == b"\x00" * (512 - 92)
-        backup_lba = struct.unpack_from("<Q", hdr, 32)[0]
-        entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
-        num = struct.unpack_from("<I", hdr, 80)[0]
-        esz = struct.unpack_from("<I", hdr, 84)[0]
-        entries_crc = struct.unpack_from("<I", hdr, 88)[0]
-        f.seek(entries_lba * 512)
-        entries = f.read(num * esz)
-        checks["target_gpt_entries_crc"] = (zlib.crc32(entries) & 0xFFFFFFFF) == entries_crc
-        f.seek(backup_lba * 512)
-        bhdr = f.read(512)
-        checks["target_gpt_backup"] = len(bhdr) == 512 and bhdr[:8] == b"EFI PART"
-        if len(bhdr) == 512:
-            bsaved = struct.unpack_from("<I", bhdr, 16)[0]
-            bcopy = bytearray(bhdr[:92])
-            bcopy[16:20] = b"\x00" * 4
-            checks["target_gpt_backup_crc"] = (zlib.crc32(bytes(bcopy)) & 0xFFFFFFFF) == bsaved
-            checks["target_gpt_backup_reserved_zero"] = bhdr[92:] == b"\x00" * (512 - 92)
-            b_alt_lba = struct.unpack_from("<Q", bhdr, 32)[0]
-            checks["target_gpt_backup_alt_lba"] = b_alt_lba == 1
-            b_entries_lba = struct.unpack_from("<Q", bhdr, 72)[0]
-            b_num = struct.unpack_from("<I", bhdr, 80)[0]
-            b_esz = struct.unpack_from("<I", bhdr, 84)[0]
-            b_crc = struct.unpack_from("<I", bhdr, 88)[0]
-            b_entries_ok = False
-            if b_num > 0 and b_esz >= 128 and b_num * b_esz <= 4 * 1024 * 1024:
-                f.seek(b_entries_lba * 512)
-                bentries = f.read(b_num * b_esz)
-                b_entries_ok = (len(bentries) == b_num * b_esz and
-                    (zlib.crc32(bentries) & 0xFFFFFFFF) == b_crc and bentries == entries)
-            checks["target_gpt_backup_entries"] = b_entries_ok
-        parts = []
-        if esz >= 128:
+    try:
+        with open(target, "rb") as f:
+            file_size = os.fstat(f.fileno()).st_size
+            hdr = _read_at(f, 512, 512, file_size)
+            hdr_ok = hdr is not None and hdr[:8] == b"EFI PART"
+            checks["target_gpt_primary"] = hdr_ok
+            if not hdr_ok:
+                return checks
+            hdr_size = struct.unpack_from("<I", hdr, 12)[0]
+            saved = struct.unpack_from("<I", hdr, 16)[0]
+            hcopy = bytearray(hdr[:92])
+            hcopy[16:20] = b"\x00" * 4
+            checks["target_gpt_header_crc"] = (
+                hdr_size == 92 and (zlib.crc32(bytes(hcopy)) & 0xFFFFFFFF) == saved
+            )
+            # GPT 规范保留区（偏移 92..511）必须全零；sy-gpt 曾只清 92 字节而把栈垃圾写进去。
+            checks["target_gpt_header_reserved_zero"] = hdr[92:] == b"\x00" * (512 - 92)
+            backup_lba = struct.unpack_from("<Q", hdr, 32)[0]
+            entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
+            num = struct.unpack_from("<I", hdr, 80)[0]
+            esz = struct.unpack_from("<I", hdr, 84)[0]
+            entries_crc = struct.unpack_from("<I", hdr, 88)[0]
+            geom_ok = (
+                1 <= num <= MAX_GPT_ENTRIES
+                and 128 <= esz <= MAX_GPT_ENTRY_SIZE
+                and num * esz <= MAX_GPT_ENTRIES_BYTES
+                and entries_lba >= 2
+            )
+            entries = None
+            if geom_ok:
+                entries = _read_at(f, entries_lba * 512, num * esz, file_size)
+            checks["target_gpt_entries_crc"] = (
+                entries is not None
+                and (zlib.crc32(entries) & 0xFFFFFFFF) == entries_crc
+            )
+            bhdr = None
+            if backup_lba >= 1:
+                bhdr = _read_at(f, backup_lba * 512, 512, file_size)
+            checks["target_gpt_backup"] = bhdr is not None and bhdr[:8] == b"EFI PART"
+            if bhdr is not None:
+                b_hdr_size = struct.unpack_from("<I", bhdr, 12)[0]
+                bsaved = struct.unpack_from("<I", bhdr, 16)[0]
+                bcopy = bytearray(bhdr[:92])
+                bcopy[16:20] = b"\x00" * 4
+                checks["target_gpt_backup_crc"] = (
+                    b_hdr_size == 92
+                    and (zlib.crc32(bytes(bcopy)) & 0xFFFFFFFF) == bsaved
+                )
+                checks["target_gpt_backup_reserved_zero"] = bhdr[92:] == b"\x00" * (512 - 92)
+                b_alt_lba = struct.unpack_from("<Q", bhdr, 32)[0]
+                checks["target_gpt_backup_alt_lba"] = b_alt_lba == 1
+                b_entries_lba = struct.unpack_from("<Q", bhdr, 72)[0]
+                b_num = struct.unpack_from("<I", bhdr, 80)[0]
+                b_esz = struct.unpack_from("<I", bhdr, 84)[0]
+                b_crc = struct.unpack_from("<I", bhdr, 88)[0]
+                b_entries_ok = False
+                if (
+                    1 <= b_num <= MAX_GPT_ENTRIES
+                    and 128 <= b_esz <= MAX_GPT_ENTRY_SIZE
+                    and b_num * b_esz <= MAX_GPT_ENTRIES_BYTES
+                    and b_entries_lba >= 1
+                ):
+                    bentries = _read_at(f, b_entries_lba * 512, b_num * b_esz, file_size)
+                    b_entries_ok = (
+                        bentries is not None
+                        and entries is not None
+                        and (zlib.crc32(bentries) & 0xFFFFFFFF) == b_crc
+                        and bentries == entries
+                    )
+                checks["target_gpt_backup_entries"] = b_entries_ok
+            parts = []
+            if entries is not None and esz >= 128:
+                for i in range(num):
+                    e = entries[i * esz:(i + 1) * esz]
+                    if len(e) < 128 or e[:16] == b"\x00" * 16:
+                        continue
+                    first, last = struct.unpack_from("<QQ", e, 32)
+                    name = e[56:128].decode("utf-16le", "replace").split("\x00", 1)[0]
+                    parts.append((str(uuid.UUID(bytes_le=bytes(e[:16]))).upper(), first, last, name))
+            expected = [GPT_TYPE_ESP] + [GPT_TYPE_LINUX] * 5 + [GPT_TYPE_8305]
+            checks["target_gpt_7_partitions"] = len(parts) == 7
+            checks["target_gpt_type_codes"] = len(parts) >= 7 and [p[0] for p in parts[:7]] == expected
+            checks["target_p7_name"] = len(parts) >= 7 and parts[6][3] == "p7"
+            if len(parts) >= 7:
+                p7_first, p7_last = parts[6][1], parts[6][2]
+                magic = None
+                if p7_first <= p7_last and p7_first * 512 + 1080 <= file_size:
+                    magic = _read_at(f, p7_first * 512 + 1080, 2, file_size)
+                checks["target_p7_ext4_magic"] = magic == b"\x53\xef"
+                p1_first, p1_last = parts[0][1], parts[0][2]
+                p1 = None
+                if p1_first <= p1_last:
+                    length = min((p1_last - p1_first + 1) * 512, 128 * 1024 * 1024)
+                    p1 = _read_at(f, p1_first * 512, length, file_size)
+                checks["target_p1_grub_nvme_cfg"] = (
+                    p1 is not None and b"nvme0n1p2" in p1 and b"vmlinux.efi" in p1
+                )
+        return checks
+    except (OSError, ValueError, struct.error, OverflowError):
+        checks.setdefault("target_gpt_primary", False)
+        return checks
+
+
+def gpt_partitions(img):
+    """Return [(type_guid, first_lba, last_lba, name), ...] from the primary GPT."""
+    try:
+        with open(img, "rb") as f:
+            file_size = os.fstat(f.fileno()).st_size
+            hdr = _read_at(f, 512, 512, file_size)
+            if hdr is None or hdr[:8] != b"EFI PART":
+                return []
+            hdr_size = struct.unpack_from("<I", hdr, 12)[0]
+            if hdr_size != 92:
+                return []
+            entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
+            num = struct.unpack_from("<I", hdr, 80)[0]
+            esz = struct.unpack_from("<I", hdr, 84)[0]
+            if not (
+                1 <= num <= MAX_GPT_ENTRIES
+                and 128 <= esz <= MAX_GPT_ENTRY_SIZE
+                and num * esz <= MAX_GPT_ENTRIES_BYTES
+                and entries_lba >= 2
+            ):
+                return []
+            entries = _read_at(f, entries_lba * 512, num * esz, file_size)
+            if entries is None:
+                return []
+            total_sectors = file_size // 512
+            parts = []
             for i in range(num):
                 e = entries[i * esz:(i + 1) * esz]
                 if len(e) < 128 or e[:16] == b"\x00" * 16:
                     continue
                 first, last = struct.unpack_from("<QQ", e, 32)
+                if first > last or last >= total_sectors:
+                    return []
                 name = e[56:128].decode("utf-16le", "replace").split("\x00", 1)[0]
                 parts.append((str(uuid.UUID(bytes_le=bytes(e[:16]))).upper(), first, last, name))
-        expected = [GPT_TYPE_ESP] + [GPT_TYPE_LINUX] * 5 + [GPT_TYPE_8305]
-        checks["target_gpt_7_partitions"] = len(parts) == 7
-        checks["target_gpt_type_codes"] = len(parts) >= 7 and [p[0] for p in parts[:7]] == expected
-        checks["target_p7_name"] = len(parts) >= 7 and parts[6][3] == "p7"
-        if len(parts) >= 7:
-            p7_first, p7_last = parts[6][1], parts[6][2]
-            f.seek(p7_first * 512 + 1080)
-            checks["target_p7_ext4_magic"] = f.read(2) == b"\x53\xef"
-            p1_first, p1_last = parts[0][1], parts[0][2]
-            f.seek(p1_first * 512)
-            p1 = f.read(min((p1_last - p1_first + 1) * 512, 128 * 1024 * 1024))
-            checks["target_p1_grub_nvme_cfg"] = (b"nvme0n1p2" in p1 and b"vmlinux.efi" in p1)
-    return checks
-
-
-def gpt_partitions(img):
-    """Return [(type_guid, first_lba, last_lba, name), ...] from the primary GPT."""
-    with open(img, "rb") as f:
-        f.seek(512)
-        hdr = f.read(512)
-        if hdr[:8] != b"EFI PART":
-            return []
-        entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
-        num = struct.unpack_from("<I", hdr, 80)[0]
-        esz = struct.unpack_from("<I", hdr, 84)[0]
-        f.seek(entries_lba * 512)
-        entries = f.read(num * esz)
-    parts = []
-    for i in range(num):
-        e = entries[i * esz:(i + 1) * esz]
-        if len(e) < 128 or e[:16] == b"\x00" * 16:
-            continue
-        first, last = struct.unpack_from("<QQ", e, 32)
-        name = e[56:128].decode("utf-16le", "replace").split("\x00", 1)[0]
-        parts.append((str(uuid.UUID(bytes_le=bytes(e[:16]))).upper(), first, last, name))
-    return parts
+            return parts
+    except (OSError, ValueError, struct.error, OverflowError):
+        return []
 
 
 def inspect_usb_logs(usb_img, expect_reason):
@@ -139,14 +225,23 @@ def inspect_usb_logs(usb_img, expect_reason):
     if not checks["usb_log_tools_available"]:
         return checks
     parts = gpt_partitions(usb_img)
-    if not parts:
-        checks["usb_log_esp_found"] = False
+    checks["usb_log_esp_found"] = bool(parts) and parts[0][0] == GPT_TYPE_ESP
+    if not checks["usb_log_esp_found"]:
         return checks
-    checks["usb_log_esp_found"] = True
     img_spec = "%s@@%d" % (usb_img, parts[0][1] * 512)
 
     def run(args):
-        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            return subprocess.run(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=MTOOLS_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(args, 124, b"")
+        except OSError:
+            return subprocess.CompletedProcess(args, 127, b"")
 
     listing = run([mdir, "-i", img_spec, "::/SY-LOGS"])
     text = listing.stdout.decode("utf-8", "replace")
@@ -181,7 +276,13 @@ def run_qemu(args, log_path, timeout, send_rules, stop_tokens=()):
     fail_seen = False
     start = time.time()
     timed_out = False
-    with open(log_path, "wb") as logf:
+    flags = (os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    log_fd = os.open(log_path, flags, 0o666)
+    if not stat.S_ISREG(os.fstat(log_fd).st_mode):
+        os.close(log_fd)
+        fail("serial log path is not a regular file: %s" % log_path)
+    with os.fdopen(log_fd, "wb") as logf:
         p = subprocess.Popen([QEMU] + args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT)
         os.set_blocking(p.stdout.fileno(), False)
@@ -257,36 +358,163 @@ def run_qemu(args, log_path, timeout, send_rules, stop_tokens=()):
     return text, p.returncode, timed_out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--usb", required=True)
-    ap.add_argument("--work-dir", required=True)
-    ap.add_argument("--target-gib", type=float, default=10.0)
-    ap.add_argument("--recreate-target", action="store_true")
-    ap.add_argument("--install-timeout", type=int, default=1800)
-    ap.add_argument("--boot-timeout", type=int, default=180)
-    mode_group = ap.add_mutually_exclusive_group()
-    mode_group.add_argument("--multi-disk", action="store_true",
-                            help="attach two NVMe disks, select candidate 2, verify the first disk is untouched")
-    mode_group.add_argument("--cancel-check", action="store_true",
-                            help="answer INSTALL prompt with CANCEL, verify installer aborts without writing target")
-    mode_group.add_argument("--small-disk-check", action="store_true",
-                            help="attach a 4 GiB target disk, verify capacity preflight fails before INSTALL/partitioning")
-    args = ap.parse_args()
+def validate_regular_file(path, label, allow_comma=True, require_nonempty=True):
+    if not isinstance(path, str) or path == "":
+        fail("%s path is empty" % label)
+    if any(ch in path for ch in "\x00\n\r"):
+        fail("%s path contains invalid characters" % label)
+    if not allow_comma and "," in path:
+        fail("%s path must not contain commas (QEMU drive option)" % label)
+    try:
+        st = os.lstat(path)
+    except OSError as exc:
+        fail("cannot stat %s: %s" % (label, exc.strerror or exc))
+    if stat.S_ISLNK(st.st_mode):
+        fail("%s is a symbolic link" % label)
+    if not stat.S_ISREG(st.st_mode):
+        fail("%s is not a regular file" % label)
+    if require_nonempty and st.st_size <= 0:
+        fail("%s is empty" % label)
+    return st.st_size
+
+
+def validate_work_dir(raw):
+    if not isinstance(raw, str) or raw == "":
+        fail("--work-dir path is empty")
+    if any(ch in raw for ch in "\x00\n\r"):
+        fail("--work-dir path contains invalid characters")
+    if "," in raw:
+        fail("--work-dir path must not contain commas (QEMU drive option)")
+    abs_path = os.path.abspath(raw)
+    current = os.sep
+    for part in abs_path.split(os.sep):
+        if not part:
+            continue
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            fail("work directory path contains a symbolic link: %s" % current)
+        if not os.path.lexists(current):
+            break
+        if not os.path.isdir(current):
+            fail("work directory path component is not a directory: %s" % current)
+    return abs_path
+
+
+def validate_scratch_path(path, label, protected):
+    if os.path.lexists(path):
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            fail("%s is a symbolic link" % label)
+        if not stat.S_ISREG(st.st_mode):
+            fail("%s exists and is not a regular file" % label)
+        for other, other_label in protected:
+            try:
+                if os.path.samefile(path, other):
+                    fail("%s is the same file as %s" % (label, other_label))
+            except OSError:
+                pass
+
+
+def default_file_mode():
+    mask = os.umask(0)
+    os.umask(mask)
+    return 0o666 & ~mask
+
+
+def create_disk_image(path, need, work_dir):
+    existing_mode = None
+    if os.path.lexists(path):
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            fail("disk image is a symbolic link: %s" % path)
+        if not stat.S_ISREG(st.st_mode):
+            fail("disk image is not a regular file: %s" % path)
+        existing_mode = stat.S_IMODE(st.st_mode) & 0o777
+    fd = None
+    tmp_path = None
+    try:
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".sy-qemu-disk-", suffix=".tmp", dir=work_dir)
+        except OSError as exc:
+            fail("cannot create temporary disk image: %s" % (exc.strerror or exc))
+        mode = existing_mode if existing_mode is not None else default_file_mode()
+        try:
+            os.fchmod(fd, mode)
+            os.ftruncate(fd, need)
+            os.fsync(fd)
+            os.close(fd)
+            fd = None
+            os.replace(tmp_path, path)
+            tmp_path = None
+        except OSError as exc:
+            fail("cannot create disk image %s: %s" % (path, exc.strerror or exc))
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def validate_runtime_tools():
+    if not isinstance(QEMU, str) or QEMU == "" or any(ch in QEMU for ch in "\x00\n\r"):
+        fail("QEMU executable path is empty or invalid")
+    resolved = shutil.which(QEMU)
+    if not resolved:
+        fail("QEMU executable not found or not executable: %s" % QEMU)
+    validate_regular_file(EFI_FW, "EFI firmware", allow_comma=True)
+
+
+def execute(args):
+    if not math.isfinite(args.target_gib) or args.target_gib <= 0 or args.target_gib > MAX_TARGET_GIB:
+        fail("--target-gib must be a finite number in (0, %s]" % MAX_TARGET_GIB)
+    if args.install_timeout <= 0:
+        fail("--install-timeout must be positive")
+    if args.boot_timeout <= 0:
+        fail("--boot-timeout must be positive")
     if args.small_disk_check:
         args.target_gib = 4.0
-
-    os.makedirs(args.work_dir, exist_ok=True)
-    target = os.path.join(args.work_dir, "target-nvme.img")
-    decoy = os.path.join(args.work_dir, "decoy-nvme.img")
     need = int(args.target_gib * 1024 * 1024 * 1024)
-    for img in [target] + ([decoy] if args.multi_disk else []):
-        if (args.recreate_target or args.small_disk_check or not os.path.exists(img)
-                or os.path.getsize(img) != need):
-            with open(img, "wb") as f:
-                f.truncate(need)
-    install_log = os.path.join(args.work_dir, "install-serial.log")
-    boot_log = os.path.join(args.work_dir, "target-boot-serial.log")
+    if need < 512 or need % 512:
+        fail("target disk size must be at least 512 bytes and 512-byte aligned")
+
+    usb_size = validate_regular_file(args.usb, "USB image", allow_comma=False)
+    if usb_size % 512:
+        fail("USB image size is not 512-byte aligned")
+    validate_runtime_tools()
+    work_dir = validate_work_dir(args.work_dir)
+    try:
+        os.makedirs(work_dir, exist_ok=True)
+    except OSError as exc:
+        fail("cannot create work directory: %s" % (exc.strerror or exc))
+    if os.path.islink(work_dir) or not os.path.isdir(work_dir):
+        fail("work directory is not a real directory: %s" % work_dir)
+
+    target = os.path.join(work_dir, "target-nvme.img")
+    decoy = os.path.join(work_dir, "decoy-nvme.img")
+    install_log = os.path.join(work_dir, "install-serial.log")
+    boot_log = os.path.join(work_dir, "target-boot-serial.log")
+    disk_paths = [target] + ([decoy] if args.multi_disk else [])
+    protected = [(args.usb, "USB image")]
+    for img in disk_paths:
+        validate_scratch_path(img, "disk image", protected)
+        protected.append((img, "disk image"))
+    for log_path in (install_log, boot_log):
+        validate_scratch_path(log_path, "serial log", protected)
+        protected.append((log_path, "serial log"))
+
+    force_blank = args.recreate_target or args.small_disk_check or args.cancel_check
+    for img in disk_paths:
+        need_create = force_blank or not os.path.exists(img) or os.path.getsize(img) != need
+        if need_create:
+            create_disk_image(img, need, work_dir)
+        elif os.path.islink(img) or not stat.S_ISREG(os.lstat(img).st_mode):
+            fail("disk image is not a regular file: %s" % img)
 
     base = [
         "-M", "virt", "-smp", "3", "-m", "1024", "-cpu", "la464-loongarch-cpu",
@@ -330,8 +558,6 @@ def main():
         return 0
 
     if args.cancel_check:
-        with open(target, "wb") as f:
-            f.truncate(need)
         install_args += [
             "-drive", "if=none,id=nvme0,format=raw,file=" + target,
             "-device", "nvme,drive=nvme0,serial=syos0001",
@@ -457,6 +683,32 @@ def main():
         return 1
     print("QEMU_INSTALL_SMOKE_OK (%s; QEMU flow closed loop only; 3A6000 real-board USB boot remains unverified)" % mode, flush=True)
     return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--usb", required=True)
+    ap.add_argument("--work-dir", required=True)
+    ap.add_argument("--target-gib", type=float, default=10.0)
+    ap.add_argument("--recreate-target", action="store_true")
+    ap.add_argument("--install-timeout", type=int, default=1800)
+    ap.add_argument("--boot-timeout", type=int, default=180)
+    mode_group = ap.add_mutually_exclusive_group()
+    mode_group.add_argument("--multi-disk", action="store_true",
+                            help="attach two NVMe disks, select candidate 2, verify the first disk is untouched")
+    mode_group.add_argument("--cancel-check", action="store_true",
+                            help="answer INSTALL prompt with CANCEL, verify installer aborts without writing target")
+    mode_group.add_argument("--small-disk-check", action="store_true",
+                            help="attach a 4 GiB target disk, verify capacity preflight fails before INSTALL/partitioning")
+    args = ap.parse_args(argv)
+    try:
+        return execute(args)
+    except SmokeError as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print("ERROR: %s" % (exc.strerror or exc), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
