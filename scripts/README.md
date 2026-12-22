@@ -15,7 +15,7 @@
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
 | 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补精确 `--file_context`，让构建期写入 SELinux 标签；只认与 `check-image-selinux.sh` 相同的路径值，缺任一配置拒绝修改，末尾无换行先补行，保留已有备份 | 已同步源码（幂等，与门禁同口径） |
 | 7 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 旧镜像回退手段：事后补标签、可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
-| 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
+| 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径；先预检源文件存在且非空，再 staging 完整生成后替换目标（失败保留旧策略） | 已同步 OpenHarmony 源码 |
 | 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
 | 10 | `loongarch/port-product-shuyuan.sh [OHOS_ROOT] [PRODUCT_CONFIG]` | 把八个枢元组件幂等接进产品配置（默认 `vendor/loongson/ls3a5000/config.json`），改前备份 | 已同步源码 |
 | 11 | `loongarch/prune-product-component.sh <CONFIG_JSON> <COMPONENT>` | 幂等裁掉产品配置中源码树不存在的组件（真机首启临时手段），改前备份 | 已同步源码 |
