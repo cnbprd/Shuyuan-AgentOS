@@ -19,7 +19,7 @@
 | 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
 | 10 | `loongarch/port-product-shuyuan.sh [OHOS_ROOT] [PRODUCT_CONFIG]` | 把八个枢元组件幂等接进产品配置（默认 `vendor/loongson/ls3a5000/config.json`），改前备份 | 已同步源码 |
 | 11 | `loongarch/prune-product-component.sh <CONFIG_JSON> <COMPONENT>` | 幂等裁掉产品配置中源码树不存在的组件（真机首启临时手段），改前备份 | 已同步源码 |
-| 12 | `loongarch/make-minimal-board-product.sh [OHOS_ROOT]` | 以 QEMU 最小产品为骨架生成 `ls3a5000_min`（含枢元 8 组件、板级 `loongson_products`、`hdf_core`） | 已同步源码 |
+| 12 | `loongarch/make-minimal-board-product.sh [OHOS_ROOT]` | 以 QEMU 最小产品为骨架生成 `ls3a5000_min`（含枢元 8 组件、板级 `loongson_products`、`hdf_core`）；写前校验源 JSON/子系统结构且恰好一个 `shuyuan`、其 `components` 非空对象数组，预检目标非目录/非符号链接，两个产物写临时文件后原子替换并保留已有 mode，校验失败零写入 | 已同步源码 |
 | 13 | `loongarch/fix-ls3a5000-kernel-patch.sh [PATCH_FILE]` | 修正板级 HDF 补丁 `hid.h` 与 linux-5.10 源码的上下文错位，改前备份 | 已同步内核补丁仓 |
 | 14 | `loongarch/make-placeholder-board-defconfig.sh [KERNEL_VERSION]` | 板级 defconfig 缺失时用 QEMU defconfig 生成“仅编译占位”配置；**不可用于真机启动** | 已同步内核 config 仓 |
 | 15 | `loongarch/make-6.6-board-defconfig.sh [OHOS_ROOT] [BOARD]` | 用 linux-6.6 源码自带的 `loongson3_defconfig` 生成板级 defconfig（默认 `ls3a5000`；传 `7a2000` 生成机械候选）；带关键项自检 | 已同步 linux-6.6 源码 |
