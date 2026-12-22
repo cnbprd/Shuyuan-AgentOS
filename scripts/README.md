@@ -9,7 +9,7 @@
 | 步骤 | 脚本 | 作用 | 前置条件 |
 | :--- | :--- | :--- | :--- |
 | 1 | `00-prepare-env.sh` | 安装编译基础依赖、git-lfs | 有 sudo 权限 |
-| 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、校验 `bootpic.zip`、下载预编译 | 已完成步骤 1 |
+| 2 | `01-sync-source.sh [目录]` | repo 同步 `loongarch.xml` 源码、拉 LFS、校验 `bootpic.zip`、下载预编译；显式空/多余/`-` 开头目录 rc2，拒目录及 checker/`build`/bootpic 仓库符号链接，repo 引导用 `curl -fsSL` + 临时文件 `#!` 校验 + 原子安装，checker 缺失直接拒绝 | 已完成步骤 1 |
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件；结束后调用 `loongarch/post-build-sign-hook.sh`（P2 签名预留空实现，不读私钥、不改产物） | 已完成步骤 2 |
 | 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
@@ -38,6 +38,7 @@
 | 28 | `install/syos-pack.sh --board BOARD --images DIR --out PKG.syos --allow-unsigned [--product-config NAME] [--selinux MODE] [--build-id ID] [--git-head SHA] [--created-at TIME]` | 把 release 分区镜像目录打成 `syos/1` 部署包（tar+zstd，未签名开发包须 `--allow-unsigned`）；拒绝输出/输入/工具链符号链接、空必需镜像、不可执行 `flash.sh`、非普通输出目标、`--out` 位于镜像目录内或与输入/仓库脚本同文件；校验 `partition_config.json` 结构、分区名安全字符集与唯一性；同级临时文件 + `sync` + `mv -T` 原子替换 `.syos` 与 `.sha256`，失败保留旧包并清理临时文件，保留已有 mode（新建包 0600、sidecar 0666&~umask） | 已生成 release 分区镜像目录；需 `zstd`/`python3`/`sha256sum`/`tar` |
 | 29 | `qemu-inject-shuyuan.sh <base-system.img> <out-system.img> [build-dir]` | 把 14 项构建产物注入 QEMU system 镜像；写前完整预检输入/产物（拒符号链接/非普通/空文件），输出拒符号链接/目录/FIFO/同路径或硬链接；同目录临时镜像写入并逐项 `debugfs stat` 回读权限、dump 逐字节校验，`e2fsck -fy` 仅接受 0/1/2，`sync` + `mv -T` 原子替换，失败保留旧镜像并清理临时文件 | 已有基础 system 镜像与构建产物目录；需 `debugfs`/`e2fsck` |
 | 30 | `qemu-clean-userdata.sh <base.img> <out.img>` | 清理 QEMU userdata 副本中的 30 条测试残留路径；写前拒绝符号链接/空/损坏/非 ext2-4（F2FS）基础镜像与符号链接/目录/FIFO/同路径输出；临时镜像先 `debugfs stat /` 确认可读，逐条 `rm` 后回读确认路径消失（不吞 `rm` 失败），`e2fsck -fy` 仅接受 0/1/2，`sync` + `mv -T` 原子替换，失败保留旧输出并清理临时文件 | 已有 ext2/3/4 基础 userdata 镜像；需 `debugfs`/`e2fsck` |
+| 31 | `01-sync-source.sh [目录]`（D704 加固） | 同步入口安全加固：canonical 绝对路径输出、显式空/多余/`-` 开头参数 rc2、`scripts/loongarch` 与 `check-bootpic.sh` 拒符号链接且缺失 fail-closed；repo 引导拒绝空文件/HTTP 错误页/半截下载/`$HOME/bin` 符号链接，`curl -fsSL` + 临时校验 `#!` + `sync` + `mv -T` 原子安装；`path_within` 校验 bootpic 仓库/`.git`/`build`/`prebuilts_download.sh` 不越出源码目录（兼容 repo 的 `.git -> .repo/projects/...` 符号链接与内部 `gitdir:` 文件），缺失 prebuilts 仍 warn rc0 | 已完成步骤 1；需 GNU `realpath`/`curl` |
 
 > 安全启动与分发架构预留（P2，当前不启用签名）：见 `docs/SECURE_BOOT_AND_DISTRIBUTION.md`。
 
