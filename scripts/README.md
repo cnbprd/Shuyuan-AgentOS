@@ -18,7 +18,7 @@
 | 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径；先预检源文件存在且非空，再 staging 完整生成后替换目标（失败保留旧策略） | 已同步 OpenHarmony 源码 |
 | 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
 | 10 | `loongarch/port-product-shuyuan.sh [OHOS_ROOT] [PRODUCT_CONFIG]` | 把八个枢元组件幂等接进产品配置（默认 `vendor/loongson/ls3a5000/config.json`），改前备份 `.before-shuyuan`；结构校验（对象/子系统数组/唯一 shuyuan/components 数组）失败零修改，已齐全不重写不建备份，原子替换并保留 mode | 已同步源码 |
-| 11 | `loongarch/prune-product-component.sh <CONFIG_JSON> <COMPONENT>` | 幂等裁掉产品配置中源码树不存在的组件（真机首启临时手段），改前备份 | 已同步源码 |
+| 11 | `loongarch/prune-product-component.sh <CONFIG_JSON> <COMPONENT>` | 幂等裁掉产品配置中源码树不存在的组件（真机首启临时手段），改前备份 `.before-prune`；校验产品配置对象/子系统数组/子系统和组件项结构，未知或缺 `component` 项拒绝且零修改，未命中不重写不建备份，不向缺 `components` 键的子系统补空数组，原子替换并保留 mode | 已同步源码 |
 | 12 | `loongarch/make-minimal-board-product.sh [OHOS_ROOT]` | 以 QEMU 最小产品为骨架生成 `ls3a5000_min`（含枢元 8 组件、板级 `loongson_products`、`hdf_core`）；写前校验源 JSON/子系统结构且恰好一个 `shuyuan`、其 `components` 非空对象数组，预检目标非目录/非符号链接，两个产物写临时文件后原子替换并保留已有 mode，校验失败零写入 | 已同步源码 |
 | 13 | `loongarch/fix-ls3a5000-kernel-patch.sh [PATCH_FILE]` | 修正板级 HDF 补丁 `hid.h` 与 linux-5.10 源码的上下文错位，改前备份；仅认 `include/linux/hid.h` 段内恰好一处完整 old/new 上下文，新旧并存/重复/段外伪造均拒绝，原子替换写回并保留 mode | 已同步内核补丁仓 |
 | 14 | `loongarch/make-placeholder-board-defconfig.sh [KERNEL_VERSION]` | 板级 defconfig 缺失时用 QEMU defconfig 生成“仅编译占位”配置；**不可用于真机启动** | 已同步内核 config 仓 |
