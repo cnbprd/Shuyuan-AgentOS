@@ -100,15 +100,18 @@ scan_grub() {
 }
 
 scan_hdf() {
-    local file="$1" line text normalized
+    local file="$1" line text token normalized code
     [ -f "$file" ] || return 0
     while IFS=: read -r line text; do
-        normalized=$(printf '%s' "$text" | tr -d '[:space:]' | sed 's/[,;]*$//')
+        code="${text%%//*}"
+        printf '%s' "$code" | grep -qE 'module[[:space:]]*=[[:space:]]*"rockchip,rk3568_chip"' || continue
+        normalized=$(printf '%s' "$code" | tr -d '[:space:]' | sed 's/[,;]*$//')
         add_hit "hdf-root-model" "$file" "$line" "$normalized"
     done < <(grep -nE 'module[[:space:]]*=[[:space:]]*"rockchip,rk3568_chip"' "$file" 2>/dev/null || true)
     while IFS=: read -r line text; do
-        text=$(printf '%s' "$text" | grep -oE 'rk3568_[a-z0-9_]+\.hcs' | head -1 || true)
-        [ -n "$text" ] && add_hit "hdf-rk3568-include" "$file" "$line" "$text"
+        code="${text%%//*}"
+        token=$(printf '%s\n' "$code" | grep -oE 'rk3568_[a-z0-9_]+\.hcs' | head -1 || true)
+        [ -n "$token" ] && add_hit "hdf-rk3568-include" "$file" "$line" "$token"
     done < <(grep -nE 'rk3568_[a-z0-9_]+\.hcs' "$file" 2>/dev/null || true)
 }
 
@@ -162,13 +165,25 @@ for f in "$OH_ROOT"/device/board/loongson/*/cfg/fstab.*; do
 done
 
 json_escape() {
-    local s="$1"
-    s=${s//\\/\\\\}
-    s=${s//\"/\\\"}
-    s=${s//$'\n'/\\n}
-    s=${s//$'\r'/\\r}
-    s=${s//$'\t'/\\t}
-    printf '%s' "$s"
+    local s="$1" out="" c code i
+    local LC_ALL=C
+    for ((i = 0; i < ${#s}; i++)); do
+        c=${s:i:1}
+        case "$c" in
+            \\) out+='\\' ;;
+            \") out+='\"' ;;
+            $'\n') out+='\n' ;;
+            $'\r') out+='\r' ;;
+            $'\t') out+='\t' ;;
+            *)
+                printf -v code '%d' "'$c" 2>/dev/null || code=0
+                if [ "$code" -ge 0 ] && [ "$code" -lt 32 ]; then
+                    printf -v c '\\u%04x' "$code"
+                fi
+                out+="$c" ;;
+        esac
+    done
+    printf '%s' "$out"
 }
 
 # 基线比较
@@ -217,7 +232,53 @@ done
 
 BASELINE_UPDATED=false
 if [ "$UPDATE_BASELINE" -eq 1 ]; then
-    printf '%s\n' "${SIGS[@]:-}" | sed '/^$/d' | sort -u > "$BASELINE"
+    if [ -L "$BASELINE" ]; then
+        echo "ERROR: baseline path is a symlink, refusing write-through: $BASELINE" >&2
+        exit 1
+    fi
+    if [ -e "$BASELINE" ] && [ ! -f "$BASELINE" ]; then
+        echo "ERROR: baseline path is not a regular file: $BASELINE" >&2
+        exit 1
+    fi
+    BASE_PARENT=$(dirname "$BASELINE")
+    if [ ! -d "$BASE_PARENT" ]; then
+        echo "ERROR: baseline directory not found: $BASE_PARENT" >&2
+        exit 1
+    fi
+    BASE_TMP=$(mktemp "$BASE_PARENT/.unified-image-baseline.XXXXXX") || {
+        echo "ERROR: cannot create temporary baseline in $BASE_PARENT" >&2
+        exit 1
+    }
+    cleanup_baseline_tmp() {
+        if [ -n "${BASE_TMP:-}" ] && [ -e "$BASE_TMP" ]; then
+            rm -f -- "$BASE_TMP"
+        fi
+    }
+    trap cleanup_baseline_tmp EXIT
+    if ! printf '%s\n' "${SIGS[@]:-}" | sed '/^$/d' | LC_ALL=C sort -u > "$BASE_TMP"; then
+        echo "ERROR: failed to generate baseline: $BASELINE" >&2
+        exit 1
+    fi
+    if [ -e "$BASELINE" ]; then
+        if ! chmod --reference="$BASELINE" "$BASE_TMP"; then
+            echo "ERROR: failed to preserve baseline mode: $BASELINE" >&2
+            exit 1
+        fi
+    else
+        if ! chmod 0644 "$BASE_TMP"; then
+            echo "ERROR: failed to set baseline mode: $BASELINE" >&2
+            exit 1
+        fi
+    fi
+    if [ -L "$BASELINE" ]; then
+        echo "ERROR: baseline path became a symlink, refusing write-through: $BASELINE" >&2
+        exit 1
+    fi
+    if ! mv -f -- "$BASE_TMP" "$BASELINE"; then
+        echo "ERROR: failed to replace baseline: $BASELINE" >&2
+        exit 1
+    fi
+    BASE_TMP=""
     BASELINE_UPDATED=true
 fi
 

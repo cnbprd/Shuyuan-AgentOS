@@ -34,6 +34,7 @@
 | 24 | `loongarch/check-3a6000-p0-image.sh [IMAGES_DIR]` | 只读检查 3A6000 镜像载荷：`init`/`sa_main`/`shuyuan_status`、五层 service cfg + `/system/profile/*_service.json` + 五只 service 库、`shuyuan_boot.cfg` 五层与自证启动行、`shuyuan_token_init.cfg` 建目录、`shuyuan_verify.cfg` 精确 `shuyuan_client` 域、vendor fstab，并校验 `shuyuan_status` 为 ELF64 且全部 `NEEDED` 库可解析（含符号链接目标与 `chipset-pub-sdk`）；不检查内核/UEFI/磁盘 | 已构建 `ls3a5000` 镜像；需 `debugfs`/`readelf` |
 | 25 | `loongarch/check-gsgpu-module.sh <gsgpu.ko> <kernel.config>` | 只读检查 gsgpu 模块：ELF 64-bit LoongArch、vermagic 6.6.76/LOONGARCH、`depends` 各依赖在 `.config` 末次状态为 `=y`/`=m`、未知依赖直接 FAIL 拒绝放行、`CONFIG_DRM_LOONGSON` 末次状态未开启、`CONFIG_FB_EFI=y` 文本控制台回退（非 y 仍 WARN）；重复 `.config` 行按末次状态判定 | 已编译 `gsgpu.ko` 与目标 `kernel.config`（如 `release/gsgpu-prep-20261211`） |
 | 26 | `loongarch/patch-compile-whitelist.py [OHOS_ROOT] [--dry-run]` | 幂等补齐 `build` 与 `out/preloader/*` 下 `compile_standard_whitelist.json` 的 4 个枢元 target；写前校验全部目标为普通文件（拒符号链接）、合法 JSON 对象、`deps_added_external_part_module` 为字符串数组，任一异常零修改；写回用同目录临时文件 + fsync + `os.replace` 并保留 mode；dry-run 不写盘 | 已同步 OpenHarmony 树 |
+| 27 | `loongarch/audit-unified-image.sh [--root ROOT] [--repo REPO] [--baseline FILE] [--format text\|json] [--strict] [--update-baseline]` | 只读审计统一镜像里仍写死的板卡/分区/HDF/产品配置硬编码；`--strict` 仅对基线外新增签名返回 1；`--update-baseline` 写前拒绝符号链接/非普通文件/缺父目录，经同级临时文件 + 管道状态检查 + 保留 mode 后原子替换，失败保留原基线；`json_escape` 将 `<0x20` 控制字符转义为 `\uXXXX`；HDF 审计忽略 `//` 注释且不把行尾注释并入 token | 已同步源码与 fixture，`tests/test-audit-unified-image.sh` |
 
 > 安全启动与分发架构预留（P2，当前不启用签名）：见 `docs/SECURE_BOOT_AND_DISTRIBUTION.md`。
 
