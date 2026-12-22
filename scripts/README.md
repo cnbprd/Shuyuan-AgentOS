@@ -13,7 +13,7 @@
 | 3 | `02-build.sh [产品] [目标]` | 编译整包或指定部件；结束后调用 `loongarch/post-build-sign-hook.sh`（P2 签名预留空实现，不读私钥、不改产物） | 已完成步骤 2 |
 | 4 | `qemu-smoke-test.ps1` | QEMU x86_64 五层 SA 冒烟（普通/demo） | 已有全量镜像 |
 | 5 | `qemu-smoke-test-loongarch.ps1` | QEMU LoongArch64 五层 SA + status + 跨 SA demo 冒烟 | 已有 LoongArch 全量镜像、QEMU 8.1+ 与 EFI 固件 |
-| 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补 `--file_context`，让构建期写入 SELinux 标签 | 已同步源码（幂等，带备份） |
+| 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补精确 `--file_context`，让构建期写入 SELinux 标签；只认与 `check-image-selinux.sh` 相同的路径值，缺任一配置拒绝修改，末尾无换行先补行，保留已有备份 | 已同步源码（幂等，与门禁同口径） |
 | 7 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 旧镜像回退手段：事后补标签、可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
 | 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径 | 已同步 OpenHarmony 源码 |
 | 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
