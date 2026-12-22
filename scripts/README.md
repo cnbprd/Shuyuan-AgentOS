@@ -16,7 +16,7 @@
 | 6 | `loongarch/enable-image-file-contexts.sh [OHOS_ROOT]` | 给 system/vendor 镜像配置补精确 `--file_context`，让构建期写入 SELinux 标签；只认与 `check-image-selinux.sh` 相同的路径值，缺任一配置拒绝修改，末尾无换行先补行，保留已有备份 | 已同步源码（幂等，与门禁同口径） |
 | 7 | `loongarch/relabel-images.sh <OUT> <DST> [--enforce] [--native-cfg CFG]` | 旧镜像回退手段：事后补标签、可选切 enforcing 并预置验证客户端 cfg | 已完成构建，且编过 `build_contexts` / `build_policy` |
 | 8 | `loongarch/sync-sepolicy.sh [OHOS_ROOT]` | 把五层 `.te`、`service_contexts`、`file_contexts` 同步进策略扫描路径；先预检源文件存在且非空，再 staging 完整生成后替换目标（失败保留旧策略） | 已同步 OpenHarmony 源码 |
-| 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树，去 CRLF 并 touch 强制重编 | 已完成 repo sync |
+| 9 | `loongarch/sync-source.sh [OHOS_ROOT]` | 把 `src/foundation/shuyuan` 同步进源码树：先在目标同级 staging 全量镜像（移除源中已删文件、不靠 size+mtime 快检跳过内容变化）、去 CRLF 并 touch 强制重编，保留目标目录权限后整目录原子换入；拒符号链接/空源/多余或空参数 | 已完成 repo sync |
 | 10 | `loongarch/port-product-shuyuan.sh [OHOS_ROOT] [PRODUCT_CONFIG]` | 把八个枢元组件幂等接进产品配置（默认 `vendor/loongson/ls3a5000/config.json`），改前备份 `.before-shuyuan`；结构校验（对象/子系统数组/唯一 shuyuan/components 数组）失败零修改，已齐全不重写不建备份，原子替换并保留 mode | 已同步源码 |
 | 11 | `loongarch/prune-product-component.sh <CONFIG_JSON> <COMPONENT>` | 幂等裁掉产品配置中源码树不存在的组件（真机首启临时手段），改前备份 `.before-prune`；校验产品配置对象/子系统数组/子系统和组件项结构，未知或缺 `component` 项拒绝且零修改，未命中不重写不建备份，不向缺 `components` 键的子系统补空数组，原子替换并保留 mode | 已同步源码 |
 | 12 | `loongarch/make-minimal-board-product.sh [OHOS_ROOT]` | 以 QEMU 最小产品为骨架生成 `ls3a5000_min`（含枢元 8 组件、板级 `loongson_products`、`hdf_core`）；写前校验源 JSON/子系统结构且恰好一个 `shuyuan`、其 `components` 非空对象数组，预检目标非目录/非符号链接，两个产物写临时文件后原子替换并保留已有 mode，校验失败零写入 | 已同步源码 |
@@ -170,7 +170,7 @@ SKIP_INJECT=1 OUT_DIR=/root/oh/out/qemu-loongarch64-linux BOOT_TIMEOUT=200 \
 
 时序上不再赌固定 `sleep`：`shuyuan_native.cfg` 只 `sleep 5`，真正的等待交给客户端自己轮询——`shuyuan_status` 内置重试（每 2s 一轮，默认 90s 超时，`SHUYUAN_STATUS_TIMEOUT` 可覆盖），成功才返回 0。实测从 `samgr.ready` 到五层就绪的间隔在 2.7s–11s 之间浮动，且客户端可能比五层起得还早（`loong-smoke.p1CvUV`），单次查询必踩空。
 
-同步源码请走 `scripts/loongarch/sync-source.sh`，不要裸用 `rsync -a`：保留源时间戳会让 ninja 认为目标文件无需重编，产出“新库 + 旧对象”的混合镜像，表现为同一份代码时过时不过（一轮 demo 莫名 `exit 1`、重编后又正常，就是这类问题）。脚本会在同步后统一 `touch`。
+同步源码请走 `scripts/loongarch/sync-source.sh`，不要裸用 `rsync -a`：保留源时间戳会让 ninja 认为目标文件无需重编，产出“新库 + 旧对象”的混合镜像，表现为同一份代码时过时不过（一轮 demo 莫名 `exit 1`、重编后又正常，就是这类问题）。脚本会在同步后统一 `touch`。 脚本现在先在目标同级 staging 全量镜像再整目录原子换入，源中删除的文件不会遗留；目标或源根目录为符号链接、源目录为空会直接拒绝。
 
 三个验证客户端都不依赖固定延时：`shuyuan_status` 轮询五层 `IsReady`，`shuyuan_demo_client` 先等五个 SA 全部可见再开跑，`shuyuan_status --guard` 等 demo 的任务真正进入 `done` 才做越权探测。TCG 下 `samgr.ready` 到五层就绪实测从 2.7s 到 7.2s 不等，固定 sleep 只能靠运气。
 
