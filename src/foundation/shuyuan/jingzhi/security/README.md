@@ -134,4 +134,4 @@ bash tests/run_host_tests.sh
 3. 审计链先落只追加文件，再加 WORM/外部锚定。
 4. `ApprovalStore` 落持久化；审批 UI 展示 `effectDigest` 对应的人可读摘要；审批人边界从“root”扩到独立 approver UID 之前先写策略。
 5. 在 `lingtai` 任务结束时清理 `taskData_`，避免跨任务污点泄漏。
-6. 接 broker/LSM 之前，不要对外宣称“不可绕过”。
+6. 接 broker/LSM 之前，不要对外宣称“不可绕过”；先按 `docs/POLICY_ENFORCEMENT_CONTRACT.md` 的 PEP 契约定义失败关闭语义、受信上下文、策略存储与 P1–P12 负向验收矩阵。
