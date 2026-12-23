@@ -14,3 +14,10 @@ g++ -std=c++17 -Wall -Wextra -Werror \
     -o build/security_core_test
 
 ./build/security_core_test
+
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -Iinclude \
+    tests/admin_plane_policy_test.cpp \
+    -o build/admin_plane_policy_test
+
+./build/admin_plane_policy_test

@@ -89,6 +89,20 @@ bash tests/run_host_tests.sh
 
 凭证绑定 `ComputeEffectDigest`（主体、动作、任务、资源、参数摘要、标签、来源），改任一字段旧审批即失效；一次性由 `ApprovalStore` 保证；TTL 300 秒。
 
+## 管理员面默认空白名单（P0 纯策略核心）
+
+`include/admin_plane_policy.h` 对应 `SECURITY_MODEL.md` INV-49 与 `26` §4.7，用来回答“管理员账号被劫持后怎么限制爆炸半径”：
+
+- 初始为空集合：没有任何 grant 时 root(0)、system(1000) 和任意 UID 的管理动作一律 `DENY`；
+- 只认精确六元组 `(subjectUid, sessionId, action, resource, argsDigest, policyVersion)`，不接受通配符、路径前缀、控制字符；
+- 动作必须是 2–4 段结构动词（`service.restart` 等）；`shell.exec`/`process.exec`/`policy.write`/`audit.delete`/`setenforce.set` 等不可被授权；
+- 每条 grant TTL ≤300 秒、`maxUses` 1–16、单次消费、可撤销/按会话撤销/冻结；
+- root 必须 `breakGlass=true` 且 requester、approver、witness 三者独立，单次；普通 grant 也必须有独立 approver。
+
+当前结果：`admin_plane_policy_test 83/83 PASS`，`security_core_test 215/215 PASS`（`bash tests/run_host_tests.sh`，WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
+
+**边界**：这是纯策略核心，不是强制点。尚未接入 `jingzhi_service`/broker/LSM/seccomp，策略也不落盘、不签名、不校验会话凭据与可信时钟。被劫持的 root 若可改内存策略、`setenforce 0` 或直接发系统调用，本策略拦不住；当前只能作为 P0 架构预留，不能宣称已防住管理员账号劫持。要真正生效，强制点必须在管理员进程之外，并将策略放入只读/签名且防回滚的存储。
+
 ## 还没做的
 
 - **执行路径没接线（CR-005）**：`lingtai` / `lingzhong` / `heming` 目前都不调用 `PreAuthorize*`，`task.*` 的审批只在“调用方主动来问”时生效；派发/收口在执行前并不强制审批。guard 里 uid 2000 的 `own_dispatch_ret=0` 就是证据：和鸣 `DispatchPlan` 没先问敬止。
