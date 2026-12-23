@@ -119,6 +119,17 @@ inline bool IsSafeIdentifier(const std::string& value, size_t maxBytes = 128) {
     return value.find("..") == std::string::npos;
 }
 
+inline bool IsPowerActionName(const std::string& action) {
+    const size_t dot = action.find('.');
+    const std::string root = dot == std::string::npos ? action : action.substr(0, dot);
+    const std::string verb = dot == std::string::npos ? "" : action.substr(dot + 1);
+    if (root != "power" && root != "system") {
+        return false;
+    }
+    return verb == "shutdown" || verb == "reboot" || verb == "sleep" ||
+        verb == "suspend" || verb == "hibernate" || verb == "poweroff";
+}
+
 struct SemVer {
     uint32_t major = 0;
     uint32_t minor = 0;
@@ -598,6 +609,10 @@ public:
                 return Verdict::NEEDS_APPROVAL;
             }
             reason = "cross_agent target outside manifest allowlist";
+            return Verdict::DENY;
+        }
+        if (IsPowerActionName(call.action)) {
+            reason = "power actions are system shutdown-center only";
             return Verdict::DENY;
         }
         // shell.exec / process.exec / 动态加载等不在允许的能力类别里，默认拒绝。

@@ -53,7 +53,7 @@ cd src/foundation/shuyuan/jingzhi/security
 bash tests/run_host_tests.sh
 ```
 
-当前结果：**215/215 PASS**（2026-12-21 主机基线），编译参数 `-std=c++17 -Wall -Wextra -Werror`。
+当前结果：`security_core_test 215/215`、`admin_plane_policy_test 83/83`、`system_guard_policy_test 165/165` 全 PASS（WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
 
 测试覆盖：
 
@@ -102,6 +102,18 @@ bash tests/run_host_tests.sh
 当前结果：`admin_plane_policy_test 83/83 PASS`，`security_core_test 215/215 PASS`（`bash tests/run_host_tests.sh`，WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
 
 **边界**：这是纯策略核心，不是强制点。尚未接入 `jingzhi_service`/broker/LSM/seccomp，策略也不落盘、不签名、不校验会话凭据与可信时钟。被劫持的 root 若可改内存策略、`setenforce 0` 或直接发系统调用，本策略拦不住；当前只能作为 P0 架构预留，不能宣称已防住管理员账号劫持。要真正生效，强制点必须在管理员进程之外，并将策略放入只读/签名且防回滚的存储。
+
+## 系统门禁：应用权限 / 电源动作 / 外设驱动隔离（P0 纯策略核心）
+
+`include/system_guard_policy.h` 对应 `SECURITY_MODEL.md` INV-50 与 `26` §4.8（T17–T19）：
+
+- **应用权限**：`AppPrivilegePolicy` 对 `third_party` / `store` / `official` / `system_builtin` 四类来源统一保持空权限基线；`signatureVerified`/`storeApproved`/`adminApproved` 只是来源标签，不产生权限，也不是“空白签名”。`system.*`、`permission.*`、`sepolicy.*`、`kernel.*`、`boot.*`、`power.*`、`package.*`、`admin.*`、`audit.*`、`device.raw`、`fs.system.write`、`shell.exec`、`process.exec` 等禁忌权限永不可授；普通能力只能按 `appId+version+digest+capability+resource` 精确临时授权（TTL ≤900 秒、`maxUses` 1–32、单次消费、可撤销），升级清理旧 grant。
+- **电源动作**：`EvaluatePowerRequest` 只允许 `caller=SYSTEM_SHUTDOWN_CENTER`、`callerId=system:shutdown_center` 且 `physicalConfirmed=true` 的 shutdown/reboot/sleep/suspend/hibernate；App、Skill、外部进程、普通系统服务一律拒绝；`skill_gateway` 对 `power.*`/`system.*` 电源动作显式 `DENY`。
+- **外设/驱动**：`PeripheralIsolationPolicy` 只登记 OS 签名、来自系统镜像、非 out-of-tree、非 App/Skill 加载的驱动摘要；外部设备默认 `NEEDS_APPROVAL`（管理员会话不绕过），外部 DMA 设备无 IOMMU 强制拒绝，未知 bus/class 拒绝；原始 `/dev/*` 仅 `system_core` 可访问。
+
+当前结果：`system_guard_policy_test 165/165 PASS`；`skill_gateway_policy_test` 68/68 PASS（新增 4 条电源动作拒绝断言）；`security_core_test 215/215`、`admin_plane_policy_test 83/83` 回归 PASS。
+
+**边界**：纯策略核心，未接安装器/包管理器/应用商店/岁除 SA/屏藩 broker/LSM/USB 授权/IOMMU/内核模块加载器；未实现真实签名链验签；未在 3A6000 真机验证外设/驱动。若 App/Skill 绕过 API 直接发系统调用、驱动存在漏洞或硬件 DMA 未被 IOMMU 隔离，本策略核拦不住；当前只是 P0 架构预留，不能宣称已阻止三方软件修改系统权限、禁止关机或隔离外设。
 
 ## 还没做的
 

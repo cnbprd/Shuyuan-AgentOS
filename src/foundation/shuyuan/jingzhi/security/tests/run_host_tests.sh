@@ -21,3 +21,10 @@ g++ -std=c++17 -Wall -Wextra -Werror \
     -o build/admin_plane_policy_test
 
 ./build/admin_plane_policy_test
+
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -Iinclude \
+    tests/system_guard_policy_test.cpp \
+    -o build/system_guard_policy_test
+
+./build/system_guard_policy_test

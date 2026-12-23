@@ -251,6 +251,14 @@ void TestInvocationCapabilities() {
         reason, provenance) == Verdict::DENY, "shell.exec always denied");
     Check(gw.InvokeSkill(manifest.skillId, {"process.exec", "anything"},
         reason, provenance) == Verdict::DENY, "process.exec always denied");
+    Check(gw.InvokeSkill(manifest.skillId, {"power.shutdown", "system"},
+        reason, provenance) == Verdict::DENY, "skill shutdown denied");
+    Check(gw.InvokeSkill(manifest.skillId, {"power.sleep", "system"},
+        reason, provenance) == Verdict::DENY, "skill sleep denied");
+    Check(gw.InvokeSkill(manifest.skillId, {"power.reboot", "system"},
+        reason, provenance) == Verdict::DENY, "skill reboot denied");
+    Check(gw.InvokeSkill(manifest.skillId, {"system.shutdown", "system"},
+        reason, provenance) == Verdict::DENY, "skill system.shutdown denied");
     Check(gw.InvokeSkill("com.example.unknown", {"file.read", "/data/x"},
         reason, provenance) == Verdict::DENY && provenance.empty(),
         "uninstalled skill denied without provenance");
