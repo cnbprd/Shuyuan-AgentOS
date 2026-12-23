@@ -84,6 +84,7 @@
   - `AcquireTrustedContext(peer)` 由 PEP 调用，返回上述字段；
   - 提供者不可达、会话未知/过期/已撤销、主体/域不匹配、字段缺失时一律 `DENY`；
   - 请求体中出现自报的 `sessionId`/`origin`/`nowEpoch`/`policyVersion` 时，只能作为待校验声明；与提供者不一致即 `DENY`，绝不能覆盖提供者值。
+- **待钉死（P13 前置）**：broker 自身的可信启动链（度量启动、签名可执行文件、最小权限、独立域）、与内核的通信边界（受信接口、peer credential 不可伪造）、broker 被攻破或不可达时的降级行为（一律 `DENY`，不能回退到调用方自报字段）；单调时间需明确来源（内核 monotonic / TPM / 安全时钟）及重启、挂起恢复后的处理语义。
 
 ### 6.2 独立域策略核与只读策略存储
 
@@ -110,6 +111,7 @@
 
 ## 8. 当前状态
 
-- 已实现：`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165`、`skill_gateway_policy_test 68/68`、`security_core_test 215/215`（主机纯策略测试，WSL Ubuntu 22.04 / g++ 11.4）。
-- 未实现：本契约第 3 节的所有真实 PEP、三个最小可信来源（可信上下文提供者、独立域策略核与只读策略存储、受信任审批窗口与物理确认）、SELinux enforcing 与 `setenforce` 封锁、审计外部锚定、IOMMU/DMA 真机验证、3A6000 真机三证。
+- 主机契约桩：`include/pep_contract.h` 定义 `TrustedContextProvider`、`TrustedContext`、`PolicyStoreState`、`PhysicalConfirmationCredential`、`ApprovalCredential` 与 `PepContractEvaluator`；`tests/pep_contract_test.cpp` 137/137 覆盖 P1–P16 负向语义（P7–P10 复用 `system_guard_policy`/`skill_gateway_policy`）；`scripts/pep_policy_store_skeleton.sh self-test` 验证 generation 单调、只读目录主机模拟与签名占位。上述均为主机测试桩，不是生产 PEP、真实只读挂载或 SELinux 策略核。
+- 已实现：`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165`、`skill_gateway_policy_test 68/68`、`security_core_test 215/215`、`pep_contract_test 137/137`、`pep_policy_store_skeleton.sh self-test`（主机纯策略/契约测试，WSL Ubuntu 22.04 / g++ 11.4）。
+- 未实现：本契约第 3 节的所有真实 PEP、三个最小可信来源（可信上下文提供者、独立域策略核与只读策略存储、受信任审批窗口与物理确认）、真实只读挂载与签名验签、SELinux enforcing 与 `setenforce` 封锁、审计外部锚定、IOMMU/DMA 真机验证、3A6000 真机三证。
 - 结论：**本契约是下一步实现与验收的接口基线，不是已完成的系统防护。**

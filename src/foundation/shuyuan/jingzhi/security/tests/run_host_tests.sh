@@ -28,3 +28,13 @@ g++ -std=c++17 -Wall -Wextra -Werror \
     -o build/system_guard_policy_test
 
 ./build/system_guard_policy_test
+
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -Iinclude \
+    -I../../skill_gateway/include \
+    tests/pep_contract_test.cpp \
+    -o build/pep_contract_test
+
+./build/pep_contract_test
+
+bash scripts/pep_policy_store_skeleton.sh self-test

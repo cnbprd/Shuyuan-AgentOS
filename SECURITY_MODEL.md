@@ -206,7 +206,7 @@
 
 ### 3.2 PEP 强制点契约（草案，尚未实现）
 
-`docs/POLICY_ENFORCEMENT_CONTRACT.md` 定义了纯策略核接入进程外强制点的最低契约：统一失败关闭语义、五类动作面的 PEP 映射（管理员动作、App 能力、电源动作、Skill 调用、外设/驱动）、三个最小可信来源（可信上下文提供者、独立域策略核与只读策略存储、受信任审批窗口与物理确认）、受信上下文与只读策略存储要求、审批窗口防伪造属性，以及 P1–P16 负向验收矩阵。该契约目前只是设计与验收基线；`jingzhi_service`、屏藩 broker/LSM/seccomp、内核模块加载器、USB 授权、IOMMU、可信上下文提供者、只读防回滚策略存储、审批 UI 与审计外部锚定均未接入，所有口径仍按“策略核已实现，执行强制点未实现”执行。
+`docs/POLICY_ENFORCEMENT_CONTRACT.md` 定义了纯策略核接入进程外强制点的最低契约：统一失败关闭语义、五类动作面的 PEP 映射（管理员动作、App 能力、电源动作、Skill 调用、外设/驱动）、三个最小可信来源（可信上下文提供者、独立域策略核与只读策略存储、受信任审批窗口与物理确认）、受信上下文与只读策略存储要求、审批窗口防伪造属性，以及 P1–P16 负向验收矩阵。主机侧已落契约测试桩：`include/pep_contract.h` + `tests/pep_contract_test.cpp` 137/137 覆盖 P1–P16 语义，`scripts/pep_policy_store_skeleton.sh self-test` 仅模拟 generation 单调与只读目录；这些是测试桩，不是生产 PEP。`jingzhi_service`、屏藩 broker/LSM/seccomp、内核模块加载器、USB 授权、IOMMU、可信上下文提供者、只读防回滚策略存储、审批 UI 与审计外部锚定均未接入，所有口径仍按“策略核与主机契约桩已实现，执行强制点未实现”执行。
 
 ---
 

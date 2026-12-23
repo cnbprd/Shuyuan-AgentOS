@@ -53,7 +53,7 @@ cd src/foundation/shuyuan/jingzhi/security
 bash tests/run_host_tests.sh
 ```
 
-当前结果：`security_core_test 215/215`、`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165` 全 PASS（WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
+当前结果：`security_core_test 215/215`、`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165`、`pep_contract_test 137/137` 全 PASS，`pep_policy_store_skeleton.sh self-test` PASS（WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
 
 测试覆盖：
 
@@ -115,6 +115,14 @@ bash tests/run_host_tests.sh
 当前结果：`system_guard_policy_test 165/165 PASS`；`skill_gateway_policy_test` 68/68 PASS（新增 4 条电源动作拒绝断言）；`security_core_test 215/215`、`admin_plane_policy_test 147/147` 回归 PASS。
 
 **边界**：纯策略核心，未接安装器/包管理器/应用商店/岁除 SA/屏藩 broker/LSM/USB 授权/IOMMU/内核模块加载器；未实现真实签名链验签；未在 3A6000 真机验证外设/驱动。若 App/Skill 绕过 API 直接发系统调用、驱动存在漏洞或硬件 DMA 未被 IOMMU 隔离，本策略核拦不住；当前只是 P0 架构预留，不能宣称已阻止三方软件修改系统权限、禁止关机或隔离外设。
+
+## PEP 契约主机测试桩（不是真实强制点）
+
+- `include/pep_contract.h`：对应 `docs/POLICY_ENFORCEMENT_CONTRACT.md` 的最小接口，定义 `TrustedContextProvider`、`TrustedContext`、`PolicyStoreState`、`PhysicalConfirmationCredential`、`ApprovalCredential` 与 `PepContractEvaluator`。提供者不可达返回 `DENY`，不返回默认值；审批凭据绑定 `effectKey`、一次性消费并要求受信签发标记；物理确认凭据绑定 `effectKey`/`nonce`/`windowId`/`inputDeviceId`/单调时间，拒绝透明浮层、合成输入与语音。
+- `tests/pep_contract_test.cpp`：137 项主机断言，按 P1–P16 覆盖自报上下文、时钟/策略版本回滚、来源域独立、审批不能升级禁止动作、App 权限基线、电源/外设门禁、Skill 准入与调用边界、注入/透明浮层/合成输入、审计与策略篡改、受控管理通道、物理确认伪造与只读策略存储完整性。P7–P10 直接复用 `system_guard_policy.h` 与 `skill_gateway_policy.h` 的已有策略核。
+- `scripts/pep_policy_store_skeleton.sh self-test`：主机模拟 generation 单调递增、重复/回退拒绝、只读目录（非 root 用 `chmod a-w` 模拟，`PEP_STORE_MOUNT=1` 且 root 时才尝试 bind mount）与签名占位校验；输出明确标注 `SIMULATED` 与 `PENDING_P2_PLACEHOLDER`。
+
+**边界**：以上仍是**主机测试桩**，不是生产 PEP，不访问内核/LSM/SELinux/broker/审批窗口/设备；未实现真实只读挂载、密码学签名链、策略核独立域隔离或物理确认凭据签发。通过主机桩只说明契约语义可回归，不代表系统级 P1–P16 已通过，也不能宣称已防住管理员劫持、三方软件改权限、软件关机或外设驱动污染。
 
 ## 还没做的
 
