@@ -24,6 +24,14 @@ g++ -std=c++17 -Wall -Wextra -Werror \
 
 ./build/input_policy_test
 
+# CR-010 补洞：特权写属主判定（灵台 NOT_FOUND 时回查令终本地属主，IPC 错误 fail-closed）。
+g++ -std=c++17 -Wall -Wextra -Werror \
+    -I../services/include \
+    tests/write_ownership_policy_test.cpp \
+    -o build/write_ownership_policy_test
+
+./build/write_ownership_policy_test
+
 # CR-026：资源租约的单位数、条数与溢出上界（纯函数 + 账本）。
 g++ -std=c++17 -Wall -Wextra -Werror \
     -Iinclude \

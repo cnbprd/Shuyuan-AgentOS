@@ -4,6 +4,7 @@
  */
 #include "lingzhong_service.h"
 #include "lingzhong_input_policy.h"
+#include "lingzhong_write_policy.h"
 #include "lingtai_service_proxy.h"
 #include "i_jingzhi_service.h"
 #include "jingzhi_service_proxy.h"
@@ -103,7 +104,8 @@ int32_t QueryTaskOwner(const std::string& taskId, int32_t& ownerUid)
     }
     auto remote = samgr->GetSystemAbility(LINGTAI_SA_ID);
     if (remote == nullptr) {
-        return SHUYUAN_ERR_NOT_FOUND;
+        // 灵台不在线不是“任务不存在”：语义必须保持为 IPC 错误，调用方据此 fail-closed。
+        return SHUYUAN_ERR_IPC;
     }
     auto proxy = iface_cast<ILingtaiService>(remote);
     if (proxy == nullptr) {
@@ -154,21 +156,45 @@ int32_t LingzhongService::EnforceWriteOwnership(const std::string& taskId, const
     }
     int32_t ownerUid = -1;
     const int32_t ownerRet = QueryTaskOwner(taskId, ownerUid);
-    if (ownerRet != SHUYUAN_OK) {
-        // 灵台未登记的任务 = 纯本地任务（只有特权身份能创建，例如 WAL 探针）。
-        // 它没有跨属主受害者，按受信管理面允许；灵台已登记的任务仍严格走跨属主校验。
-        if (ownerRet == SHUYUAN_ERR_NOT_FOUND) {
-            return SHUYUAN_OK;
+    // CR-010 补洞：灵台 NOT_FOUND 不等于“无主可动”。令终账本落 WAL，灵台任务表只在内存；
+    // 灵台重启/回收后旧任务仍在本地账本里，root 建出的纯本地任务也有 uid:0 属主。
+    // 所以灵台未登记时必须回查本地属主：本地无记录才是全新的纯本地任务；本地属主不同
+    // 仍要走审批，不能再按“没有跨属主受害者”直接放行。
+    LingzhongWrite::OwnerQuery query = LingzhongWrite::OwnerQuery::ERROR;
+    if (ownerRet == SHUYUAN_OK) {
+        query = LingzhongWrite::OwnerQuery::FOUND;
+    } else if (ownerRet == SHUYUAN_ERR_NOT_FOUND) {
+        query = LingzhongWrite::OwnerQuery::NOT_FOUND;
+    }
+    bool localRecordExists = false;
+    int32_t localOwnerUid = -1;
+    if (query == LingzhongWrite::OwnerQuery::NOT_FOUND) {
+        Closure::TaskRecord localRecord;
+        const int32_t localRet = taskLedger_.Get(taskId, localRecord);
+        if (localRet == SHUYUAN_OK) {
+            localRecordExists = true;
+            localOwnerUid = LingzhongWrite::ParseOwnerUid(localRecord.owner);
+        } else if (localRet != SHUYUAN_ERR_NOT_FOUND) {
+            HiLog::Error(LABEL, "%{public}s denied: task=%{public}s local ledger lookup ret=%{public}d.",
+                verb, taskId.c_str(), localRet);
+            return localRet;
         }
+    }
+    const LingzhongWrite::OwnershipDecision decision = LingzhongWrite::EvaluatePrivilegedWrite(
+        callerUid, query, ownerUid, localRecordExists, localOwnerUid);
+    if (decision == LingzhongWrite::OwnershipDecision::DENY_LOOKUP) {
+        HiLog::Error(LABEL, "%{public}s denied: task=%{public}s caller=%{public}d owner lookup ret=%{public}d.",
+            verb, taskId.c_str(), callerUid, ownerRet);
         return ownerRet;
     }
-    if (callerUid == ownerUid) {
+    if (decision == LingzhongWrite::OwnershipDecision::ALLOW) {
         return SHUYUAN_OK;
     }
     if (approvalId.empty()) {
         HiLog::Error(LABEL,
-            "%{public}s denied: task=%{public}s caller=%{public}d owner=%{public}d (CR-010).",
-            verb, taskId.c_str(), callerUid, ownerUid);
+            "%{public}s denied: task=%{public}s caller=%{public}d lingtaiOwner=%{public}d "
+            "localOwner=%{public}d (CR-010).",
+            verb, taskId.c_str(), callerUid, ownerUid, localOwnerUid);
         return SHUYUAN_ERR_PERMISSION_DENIED;
     }
     auto samgr = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
