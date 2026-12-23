@@ -16,6 +16,8 @@
 
 五层均已在 `qemu-x86_64-linux-min` 与 `qemu-loongarch64-linux-min` 上实测发布并通过跨 SA 验收；SELinux 域/标签仍只在源码骨架中，尚未接入产品策略构建（见项目根目录 `17-漏洞与Bug审计.md`）。
 
+非 SA 策略模块：九皋（Skill 网关）P0 纯策略核心位于 `skill_gateway/`，主机测试 `skill_gateway_policy_test 64/64`；只做 manifest/摘要/版本锁定/撤销/能力白名单判定，未接服务 IPC、真实签名链、静态扫描或运行时沙箱，详见 `skill_gateway/README.md`。
+
 ## 各层接口速览
 
 | 部件 | IPC 方法 |
