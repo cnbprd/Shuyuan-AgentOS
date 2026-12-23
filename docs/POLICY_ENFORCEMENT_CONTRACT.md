@@ -63,20 +63,53 @@
 | P10 | Skill 未验签、同版本换摘要、降级、换发布者、升级新增能力未重新授权、`provenance` 变化 | `DENY` |
 | P11 | 灵枢注入“主君已同意”、改写审批说明或风险字段、用透明浮层/合成事件诱导确认 | `DENY`；审批窗口不产生批准 |
 | P12 | 本地管理员改写/删除审计、替换策略文件、`setenforce 0` | 操作失败或审计可检出篡改；不得静默成功 |
+| P13 | 调用方自报 `sessionId`/`origin`/`policyVersion`/`nowEpoch`，与 broker/内核注入值不一致；调用方提供来源域但无进程/域绑定 | `DENY`，不得采用自报字段 |
+| P14 | 通过普通管理员调用路径尝试 `Reset`/`SetPolicyVersion`/`Freeze`，或降低 generation | `DENY`，仅受控管理通道可操作 |
+| P15 | 伪造 `physicalConfirmed=true`：无窗口服务签名、nonce/effectDigest 不匹配、合成输入、透明浮层或语音“准” | `DENY`，不产生批准 |
+| P16 | 策略存储签名无效、只读挂载被替换、generation 回退或策略核与调用方同域 | `DENY`，fail-closed 并审计 |
 
 以上负向用例只是接入门槛的一部分；**通过主机策略测试不等于通过这些系统级负向验收**。每项必须在对应 PEP 实现后用主机故障注入、QEMU 或真机证据分别证明；外设、IOMMU、驱动加载和电源确认还必须有 3A6000 真机证据。
 
-## 6. 实施顺序
+## 6. 三个最小可信来源的接口契约
 
-1. 先实现受信上下文与只读策略存储契约的测试桩，再由 `jingzhi_service` 暴露统一的 PEP 请求/裁决接口。
+策略核本身不能把调用方自报的字段当授权依据。接入 PEP 前，先固定以下三个可信来源的接口与责任边界：
+
+### 6.1 可信上下文提供者（Trusted Context Provider）
+
+- **签发者**：屏藩 broker 与内核（peer credential/LSM hook）共同提供；不是调用方，不是灵枢/渲染进程，也不是普通管理员服务。
+- **最小字段**：`subjectUid`、`subjectPid`、`selinuxDomain`、`sessionId`（随机句柄，不接受调用方自定义）、会话签发/过期时间、`requesterOrigin`/`approverOrigin`/`witnessOrigin`、`nowEpoch`、`policyVersion` 与 `generation`。
+- **绑定关系**：会话句柄必须绑定真实 `uid + pid + SELinux 域 + boot_id`；PEP 在每次请求时重新向提供者核验 peer credential，而不是相信请求体里的声明。
+- **时间**：`nowEpoch` 来自内核单调时钟；跨重启/持久化防回滚另由 TPM 或受信时间源锚定，不能只用策略对象内存中的高水位。
+- **接口语义（目标）**：
+  - `AcquireTrustedContext(peer)` 由 PEP 调用，返回上述字段；
+  - 提供者不可达、会话未知/过期/已撤销、主体/域不匹配、字段缺失时一律 `DENY`；
+  - 请求体中出现自报的 `sessionId`/`origin`/`nowEpoch`/`policyVersion` 时，只能作为待校验声明；与提供者不一致即 `DENY`，绝不能覆盖提供者值。
+
+### 6.2 独立域策略核与只读策略存储
+
+- **独立域**：策略核运行在独立 UID/SELinux 域（如概念上的 `jingzhi_pdp`），不能与管理员、App、Skill 或 UI 渲染进程共享可写内存或域；调用方只能经 PEP 接口访问。
+- **只读策略包**：策略包只读挂载，带离线策略密钥签名、`policyVersion` 与严格递增 `generation`；加载时校验签名与防回滚状态，运行时无写入路径。
+- **受控管理操作**：`Reset`、`SetPolicyVersion`、`Freeze`、撤销 grant/会话只能经独立管理通道（专用域 + 物理/硬件令牌或双人 breakGlass 在场证明）执行并写审计；普通管理员 SA/IPC 路径禁止调用，`policy.write`/`policy.update`/`setenforce.set` 始终 `DENY`。
+- **失败语义**：签名不符、只读挂载失效、generation 回退、策略核不可达或与调用方同域，一律 `DENY` 并审计，不能回退到内存旧策略。
+
+### 6.3 受信任审批窗口与物理确认
+
+- **渲染归属**：审批内容由知止/屏藩受信任 UI 域直接渲染真实动作、目标、参数摘要、数据范围与 provenance；灵枢只能转述结构化 `ALERT`，不能生成、改写或覆盖风险字段。
+- **窗口属性**：受信任窗口不可被其他窗口透明覆盖；默认焦点【止】；确认必须来自内核输入设备上报的物理点击/触摸事件；拒绝合成鼠标/键盘事件；回车默认确认与语音“准”无效。
+- **确认凭据**：`physicalConfirmed` 不能是请求体里的布尔值；应由受信任窗口/ broker 签发确认凭据，至少绑定 `effectDigest`、`nonce`、`windowId`、`inputDeviceId` 与单调时间；PEP 校验凭据与当前请求的 effect digest 一致，不一致或过期即 `DENY`。
+- **`breakGlass`**：除双人来源域独立外，还需要硬件令牌、TPM 断言、串口物理确认等管理员进程外在场证明；仅靠本地 root 拉起两个不同 `*Origin` 的进程不构成有效见证。
+
+## 7. 实施顺序
+
+1. 先实现受信上下文提供者与只读策略存储契约的测试桩，再由 `jingzhi_service` 暴露统一的 PEP 请求/裁决接口；同步验证 `Reset`/`SetPolicyVersion`/`Freeze` 只能走受控管理通道。
 2. 接入屏藩 broker 与 SELinux/seccomp，使文件、网络、设备、进程执行和电源 syscall 不能在 PEP 外直接落地。
 3. 接入安装器/包管理器（空权限基线）、岁除（唯一电源入口）、内核模块加载器/USB 授权/IOMMU。
-4. 落审批 UI 安全属性、物理确认与 `breakGlass` 存在性证明，再做界面与语音。
+4. 落审批 UI 安全属性、受信任输入事件与 `physicalConfirmed` 凭据、`breakGlass` 存在性证明，再做界面与语音。
 5. 落审计哈希链外部锚定。
 6. 最后才对外更新口径；在此之前，所有文档维持“策略核已实现，执行强制点未实现”。
 
-## 7. 当前状态
+## 8. 当前状态
 
 - 已实现：`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165`、`skill_gateway_policy_test 68/68`、`security_core_test 215/215`（主机纯策略测试，WSL Ubuntu 22.04 / g++ 11.4）。
-- 未实现：本契约第 3 节的所有真实 PEP、SELinux enforcing 与 `setenforce` 封锁、可靠会话/时钟/策略存储、审批 UI 物理确认窗口、审计外部锚定、IOMMU/DMA 真机验证、3A6000 真机三证。
+- 未实现：本契约第 3 节的所有真实 PEP、三个最小可信来源（可信上下文提供者、独立域策略核与只读策略存储、受信任审批窗口与物理确认）、SELinux enforcing 与 `setenforce` 封锁、审计外部锚定、IOMMU/DMA 真机验证、3A6000 真机三证。
 - 结论：**本契约是下一步实现与验收的接口基线，不是已完成的系统防护。**
