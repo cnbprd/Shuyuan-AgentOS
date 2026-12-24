@@ -94,12 +94,25 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - **实测**：`build-exe.ps1` 编译通过；`--version --silent` → `shuyuan-usb-maker 2.0.5`（rc=0）；二进制包含新增弹窗文案（UTF-16 检索命中）；`--check-image --silent` 对真实镜像 rc=0。GUI 弹窗未重新截图验收。
 - **边界**：写入逻辑/图标/提权逻辑不变；未重新执行物理 U 盘写入。
 
-## 源码加固（2026-12-21，尚未重打包下载物）
+## v2.1.0：新增「铸简台」四幕小白向导（`--zhuojian`，2026-12-25）
 
+- **模式开关**：`shuyuan-usb-maker.exe --zhuojian [--image <img>]` 进入自绘四幕向导——选玉（选择 U 盘）→ 验卷（选择安装镜像）→ 铭刻（开始制作）→ 封验（制作完成）；不带 `--zhuojian` 仍是原 WinForms 表单（Rufus 风格，行为不变）。`Program.Main` 的 UAC 提权重启会透传 `--zhuojian` 与 `--image`。
+- **界面**（`YingshiForm`，980×660 固定窗，`DrawScene` 全自绘、无常驻定时器/动画，低配友好；玄青底 + 鎏金线 + 朱砂警示 + 玉牌/印章按钮）：
+  - **选玉**：WMI 枚举可移动 U 盘卡片（型号 / 约 X GB / 盘符）；单个可用盘自动选中，多盘必须点选；容量 < 4 GiB 或小于已选镜像的 U 盘灰置为“容量不足 · 不可选”；新增 `DiskEnumerator.GetLockedDisks(out error)` 把系统盘（`DiskInfo.IsSystemDisk=true`）与非 USB 盘作为灰置锁定卡片展示（“系统盘 · 已锁定不可选 / 非 U 盘 · 不可选”），**绝不进入可写列表**，也没有任何“强制选系统盘”的入口。
+  - **验卷**：默认依次在 exe 同目录 / 当前目录 / `release\installer` / 上溯 3 层父目录 / `Downloads` 查找 `shuyuan-install-usb.img`，可点【选择其他镜像…】；后台仍走 `ImageValidator.Validate`（SHA-256、MBR/GPT、主/备头 CRC32、p1 EF00），只显示“镜像正常 / 镜像损坏 · 请重新下载安装包”，不向小白展示哈希与工程术语；损坏或校验中【下一步】置灰。
+  - **铭刻**：朱砂警示卷轴“将清空该 U 盘所有数据，是否继续？”；默认焦点【止 · 取消】（键盘回车 / Esc 均等同【止】，不会误触清空），必须鼠标点击【准 · 开始制作】；写入强制 `VerifyAfter=true`（写后读回 SHA-256）并复用既有 `UsbWriter.Write`（卷锁定/卸载、写中源哈希、fail-closed）；写入中显示进度条与“正在写入… / 正在读回校验…”（0–100 / 100–200），进度只前进不倒退，写入中禁止关窗。
+  - **封验**：成功显示“制作完成 · 启动盘已就绪”（“请拔出 U 盘，在目标设备上从 U 盘启动（需关闭安全启动与兼容模式）；真机启动以目标设备实测为准”）；失败显示白话原因 + 诊断码（E01 管理员 / E02 占用 / E03 容量 / E04 枚举 / E05 镜像或读回 / E09 其它）+【重试】【换个 U 盘】【安全退出】。
+- **版本与产物**：2.0.6 → 2.1.0（`AssemblyVersion/FileVersion 2.1.0.0`，窗口标题 / 启动日志 / `--version` 同步）；`build-exe.ps1 -OutDir downloads\usb-maker` → exe 97,792 B，SHA-256 `3ff31adf5fd413785223d873fc5b667d4de77ee900f443a106e2f466237e6381`；已同步 `release/installer/windows/`。
+- **实测**：`--version --silent` → `shuyuan-usb-maker 2.1.0`；GPT fixture `--check-image --silent`：合法镜像 rc=0、坏备份头 rc=1（`Start-Process -Wait` 取退出码；注意 PowerShell 直接 `&` 不会等待 GUI 子系统进程，`$LASTEXITCODE` 会是旧值）。新增 `--zhuojian-preview <dir>`（离屏渲染，不提权、不弹窗）导出 7 张 980×660 PNG 到 `release/installer/zhuojian-preview/`：01 选盘（2 个可用盘 + 系统盘/非 U 盘锁定卡片）、02 验卷正常、03 验卷损坏、04 朱砂确认、05 写入 62%、06 完成、07 失败。
+- **边界**：`--zhuojian` 的**真实窗口交互流程**（WMI 卡片回填、UAC、鼠标命中与 hover、后台线程、真实物理 U 盘写入）**未做交互式实测**——本机无物理 U 盘且无法自动点 UAC；预览图与真实界面走同一 `DrawScene` 绘制路径，但数据是伪造的离屏渲染，不等于交互验证。默认启动仍是原表单，旧流程不受影响。
+
+## v2.0.6：重打包 2026-12-21 加固源码（2026-12-25）
+
+- **重打包**：`build-exe.ps1 -OutDir downloads\usb-maker` 重新编译 v2.0.6，exe 73,728 B，SHA-256 `4073e698ab90066ec3ef0069ef266389a1c23c98330535ced40f883c2c45ed75`；`--version --silent` → `shuyuan-usb-maker 2.0.6`（rc=0）；已同步 `release/installer/windows/`、`downloads/usb-maker/` 与 `downloads/usb-maker/README.md`。GUI 弹窗与管理员卷锁定/真实 U 盘写入未重跑。
 - **四端一致的 GPT 备份校验**：`ImageValidator` 与 Python/Perl/OpenHarmony 校验器同步补齐——主分区表位于主头可用区前；`2 <= firstUsableLBA <= lastUsableLBA < altLBA`；备份头 CRC 通过后要求 `b_alt_lba == 1`、备份可用区/分区项数量/大小/`entriesCrc` 与主头一致、备份分区表项位于备份可用区之后且不越过 `alt_lba`；再读备份分区表项校验 CRC32 等于 `b_entries_crc` 且字节等于主分区表项。
 - **磁盘枚举 fail-closed**：`DiskEnumerator.GetSystemDiskIndex` 不再返回 `-1`（旧实现会让系统盘保护失效）；查询失败抛异常，`GetUsbDisks(out error)` 返回错误并在界面显示“USB 设备枚举失败，已禁止写入”。`UsbWriter.GetVolumesOnDisk` 对卷枚举/卷打开/`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 失败抛 `IOException`（仅 `ERROR_NOT_READY(21)`/`ERROR_NO_MEDIA_IN_DEVICE(1112)` 空读卡器跳过），并校验返回长度与 `count`。
 - **写入完整性**：`UsbWriter.Write` 对目标卷打开失败、5 次 `FSCTL_LOCK_VOLUME` 失败、`FSCTL_DISMOUNT_VOLUME` 失败直接抛错；写前要求源长度等于 `ImageSize`，按剩余长度封顶写入，`done != ImageSize` 报错，边写边算源 SHA-256 并要求与 `ExpectedSha256` 一致后才 `Flush(true)`。
-- **实测**：GPT fixture 12 例（合法 + 11 负例）Python/Perl/C# harness 全 `12/12 PASS`；临时目录编译 exe 71,680 B（SHA-256 `e07a55810f830641b27535d6d50be7607e07fa380f0f1f3b54aa3bf6157b90a0`），`--check-image --silent` 合法 fixture/真实镜像 rc=0、坏备份头 `alternateLBA` 负例 rc=1，`--disks` 输出 `systemDisk=4 usbCount=1 error=<null>`；非管理员下卷打开返回错误 5 并 fail-closed（预期，正常 GUI 启动即 UAC 提权）。**边界**：下载物仍为 v2.0.5；管理员卷锁定/卸载与真实物理 U 盘写入未重跑；未在界面截图验收新错误提示。
+- **实测**：GPT fixture 12 例（合法 + 11 负例）Python/Perl/C# harness 全 `12/12 PASS`；临时目录编译 exe 71,680 B（SHA-256 `e07a55810f830641b27535d6d50be7607e07fa380f0f1f3b54aa3bf6157b90a0`），`--check-image --silent` 合法 fixture/真实镜像 rc=0、坏备份头 `alternateLBA` 负例 rc=1，`--disks` 输出 `systemDisk=4 usbCount=1 error=<null>`；非管理员下卷打开返回错误 5 并 fail-closed（预期，正常 GUI 启动即 UAC 提权）。**边界（2026-12-21 当时，下载物尚未重打包）**：下载物当时仍为 v2.0.5；管理员卷锁定/卸载与真实物理 U 盘写入未重跑；未在界面截图验收新错误提示。
 
 ## v2.0.4：警告弹窗化与写入前显式选项弹窗（2026-12-18）
 
@@ -135,7 +148,9 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.0.5（不需要管理员权限）
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.1.0（不需要管理员权限）
+.\shuyuan-usb-maker.exe --zhuojian           # 启动「铸简台」四幕向导（小白版；真实交互待实测）
+.\shuyuan-usb-maker.exe --zhuojian-preview .\zj-preview   # 离屏导出 7 张预览 PNG（不提权）
 ```
 
 ## 已知边界

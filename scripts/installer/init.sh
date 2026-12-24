@@ -32,6 +32,33 @@ PAYLOAD_DEV=""
 AUTO_CONFIRM=0
 KVER_EXPECT=6.6.76
 
+# ---- 图形营室（sy-yingshi-ui）状态协议 ----
+# init.sh 只写 /run/sy-ui.state，由 UI 进程渲染；UI 只写 /run/sy-ui.event，
+# init.sh 收到 event 后才执行清盘/写引导等高危动作。文本/串口模式保持原样。
+GUI=0
+UI_PID=""
+STATE_FILE=/run/sy-ui.state
+EVENT_FILE=/run/sy-ui.event
+FAIL_FILE=/run/sy-install.fail
+PROGRESS_FILE=/run/sy-install.progress
+UI_SCENE=boot
+UI_TITLE=""
+UI_SUBTITLE=""
+UI_LINGSHU=""
+UI_DISK_LINES=""
+UI_TARGET=-1
+UI_PROGRESS=0
+UI_PHASE=0
+UI_TARGET_LABEL=""
+UI_REASON=""
+UI_CODE=""
+UI_OPTIONS=""
+IN_INSTALL=0
+TARGET_SECTORS=0
+TARGET_MIB=0
+REQ_FIXED_MIB=0
+MIN_TARGET_MIB=0
+
 now() {
     date +%Y-%m-%dT%H:%M:%S 2>/dev/null || echo unknown-time
 }
@@ -39,6 +66,241 @@ now() {
 log() {
     echo "$PROMPT_TAG $*"
     echo "$(now) $PROMPT_TAG $*" >> "$LOG_BUF" 2>/dev/null
+}
+
+# 图形模式下 stdout 已转到串口（或无串口时 /dev/null），仅用于串口留痕/测试断言。
+ui_sleep() {
+    usleep 100000 2>/dev/null || sleep 1
+}
+
+ui_reset_event() {
+    [ "$GUI" = "1" ] || return 0
+    rm -f "$EVENT_FILE" 2>/dev/null
+}
+
+ui_write_state() {
+    [ -d /run ] || return 0
+    _us_tmp="$STATE_FILE.tmp"
+    {
+        printf 'scene=%s\n' "$UI_SCENE"
+        printf 'title=%s\n' "$UI_TITLE"
+        printf 'subtitle=%s\n' "$UI_SUBTITLE"
+        printf 'lingshu=%s\n' "$UI_LINGSHU"
+        printf 'disks=%s\n' "$UI_DISK_LINES"
+        printf 'target=%s\n' "$UI_TARGET"
+        printf 'progress=%s\n' "$UI_PROGRESS"
+        printf 'phase=%s\n' "$UI_PHASE"
+        printf 'target_label=%s\n' "$UI_TARGET_LABEL"
+        printf 'reason=%s\n' "$UI_REASON"
+        printf 'code=%s\n' "$UI_CODE"
+        printf 'options=%s\n' "$UI_OPTIONS"
+        printf 'log=%s\n' "$LOG_BUF"
+    } > "$_us_tmp" 2>/dev/null && mv -f "$_us_tmp" "$STATE_FILE" 2>/dev/null
+}
+
+# install 阶段进度：同时保存到文件，供重试/手动再试时恢复（UI 侧另有单调兜底）。
+ui_progress() {
+    [ "$GUI" = "1" ] || return 0
+    UI_SCENE=install
+    UI_PROGRESS="$1"
+    UI_PHASE="$2"
+    printf '%s %s\n' "$1" "$2" > "$PROGRESS_FILE" 2>/dev/null
+    ui_write_state
+}
+
+ui_read_progress() {
+    _rpp="$UI_PROGRESS"
+    _rph="$UI_PHASE"
+    if [ -f "$PROGRESS_FILE" ]; then
+        { read -r _rpp _rph < "$PROGRESS_FILE"; } 2>/dev/null || true
+    fi
+    case "$_rpp" in ''|*[!0-9]*) _rpp="$UI_PROGRESS" ;; esac
+    case "$_rph" in ''|*[!0-9]*) _rph="$UI_PHASE" ;; esac
+    UI_PROGRESS="$_rpp"
+    UI_PHASE="$_rph"
+}
+
+# 等待 UI 事件；参数为最大轮询次数（0 表示一直等）。结果写到 stdout（调用方用 $() 捕获）。
+ui_wait_event() {
+    _we_max="${1:-0}"
+    _we_i=0
+    while :; do
+        if [ -f "$EVENT_FILE" ]; then
+            _we_ev=""
+            IFS= read -r _we_ev < "$EVENT_FILE" 2>/dev/null || true
+            rm -f "$EVENT_FILE" 2>/dev/null
+            [ -c /dev/ttyS0 ] && printf '[sy-install] ui_wait_event debug: got [%s]\n' "$_we_ev" > /dev/ttyS0 2>/dev/null
+            if [ -n "$_we_ev" ]; then
+                printf '%s\n' "$_we_ev"
+                return 0
+            fi
+        fi
+        if [ "$_we_max" -gt 0 ] && [ "$_we_i" -ge "$_we_max" ]; then
+            return 1
+        fi
+        _we_i=$((_we_i + 1))
+        ui_sleep
+    done
+}
+
+ui_stop_process() {
+    [ -n "$UI_PID" ] || return 0
+    kill "$UI_PID" 2>/dev/null
+    ui_sleep
+    kill -9 "$UI_PID" 2>/dev/null
+    UI_PID=""
+    GUI=0
+}
+
+ui_cleanup_mounts() {
+    umount "$PAYLOAD" 2>/dev/null
+    umount "$ESP_MNT" 2>/dev/null
+    umount "$PAYLOAD_RW_MNT" 2>/dev/null
+}
+
+# 启卷阶段「重新检测」：清理挂载并原样重新执行 /init（PID 1 exec）。
+ui_reexec() {
+    log "redetect: restarting installer detection (exec /init)"
+    ui_stop_process
+    ui_cleanup_mounts
+    rm -f "$STATE_FILE" "$STATE_FILE.tmp" "$EVENT_FILE" "$FAIL_FILE" "$PROGRESS_FILE" 2>/dev/null
+    sync
+    exec /init
+    exit 1
+}
+
+ui_show_fail() {
+    UI_SCENE=fail
+    UI_TITLE=""
+    UI_SUBTITLE=""
+    UI_LINGSHU="主君，请按下方选项处理。"
+    UI_REASON="$2"
+    UI_CODE="$1"
+    UI_OPTIONS="$3"
+    ui_reset_event
+    ui_write_state
+}
+
+# 把启卷阶段的技术失败原因翻译为小白白话与诊断码（工程细节留在串口/日志/报告）。
+ui_boot_fail_code() {
+    case "$1" in
+        *"payload manifest"*|*"payload SHA256SUMS"*|*"payload file"*|*"payload sha256"*|*"payload images"*|*"required payload image"*|*"payload image"*)
+            echo "E-IMG" ;;
+        *"cannot find/ext4-mount payload"*)
+            echo "E-MEDIA" ;;
+        *"no target NVMe"*)
+            echo "E-NO-DISK" ;;
+        *"target too small"*)
+            echo "E-DISK-SMALL" ;;
+        *"too many target"*)
+            echo "E-TOO-MANY" ;;
+        *)
+            echo "E-BOOT" ;;
+    esac
+}
+
+ui_boot_fail_reason() {
+    case "$1" in
+        E-IMG) echo "安装镜像不完整或损坏，请重新下载安装包并重做安装盘后重试。" ;;
+        E-MEDIA) echo "未找到安装盘，请确认 U 盘已插好后重新检测。" ;;
+        E-NO-DISK) echo "未发现可安装的内置硬盘，请确认硬盘已连接后重新检测。" ;;
+        E-DISK-SMALL) echo "内置硬盘容量不足，请更换更大的硬盘后重新检测。" ;;
+        E-TOO-MANY) echo "检测到过多硬盘，请先移除不必要的硬盘后重新检测。" ;;
+        *) echo "安装环境启动异常，请重新检测或安全退出。" ;;
+    esac
+}
+
+ui_install_fail_code() {
+    case "$1" in
+        *"sy-gpt"*) echo "E-PART-PREP" ;;
+        *"partition nodes"*|*"partition device"*|*"partition size"*|*"cannot read partition"*) echo "E-PART-WAIT" ;;
+        *"dd "*|*"readback sha256"*|*"larger than partition"*) echo "E-WRITE" ;;
+        *"mke2fs"*|*"e2fsck"*|*"userdata"*) echo "E-DATA" ;;
+        *"payload"*) echo "E-IMG" ;;
+        *) echo "E-INSTALL" ;;
+    esac
+}
+
+ui_install_fail_reason() {
+    case "$1" in
+        E-PART-PREP) echo "准备硬盘分区时出错，可能是硬盘写保护或连接不稳定。请再试一次。" ;;
+        E-PART-WAIT) echo "硬盘分区未能就绪，请再试一次；如仍失败，请关机后重新插好硬盘。" ;;
+        E-WRITE) echo "写入硬盘未完成，可能是 U 盘或硬盘不稳定。请再试一次；若仍失败，请更换 U 盘重做安装盘。" ;;
+        E-DATA) echo "整理数据区时出错，请再试一次。" ;;
+        E-IMG) echo "安装镜像校验失败，请更换 U 盘重做安装盘后重试。" ;;
+        *) echo "安装未完成，请再试一次。" ;;
+    esac
+}
+
+# 有 EFI framebuffer 与 evdev 输入时启动图形前端；否则保持文本/串口模式。
+# sy.auto=1（仅自动化冒烟）与 sy.nogui=1 强制文本模式，避免绕过“物理点击确认”。
+ui_try_start() {
+    case " $(cat /proc/cmdline 2>/dev/null) " in
+        *" sy.nogui=1 "*|*" sy.auto=1 "*)
+            return 1 ;;
+    esac
+    if [ ! -c /dev/fb0 ]; then
+        log "gui: /dev/fb0 not available; text mode"
+        return 1
+    fi
+    if [ ! -x /bin/sy-yingshi-ui ]; then
+        log "gui: /bin/sy-yingshi-ui missing; text mode"
+        return 1
+    fi
+    mkdir -p /run 2>/dev/null || return 1
+    [ -w /run ] || return 1
+    _uts_i=0
+    while [ "$_uts_i" -lt 50 ]; do
+        set -- /dev/input/event*
+        [ -e "$1" ] && break
+        ui_sleep
+        _uts_i=$((_uts_i + 1))
+    done
+    set -- /dev/input/event*
+    if [ ! -e "$1" ]; then
+        log "gui: no /dev/input/event* after wait; text mode"
+        return 1
+    fi
+    log "gui: inputs present: $*"
+    GUI=1
+    UI_SCENE=boot
+    UI_TITLE="营室启卷"
+    UI_SUBTITLE="正在准备营室"
+    UI_LINGSHU="主君，营室已备。"
+    UI_DISK_LINES=""
+    UI_TARGET=-1
+    UI_PROGRESS=0
+    UI_PHASE=0
+    UI_TARGET_LABEL=""
+    UI_REASON=""
+    UI_CODE=""
+    UI_OPTIONS=""
+    ui_write_state
+    UI_OUT_DEV="$RUNDIR/sy-ui.out"
+    if [ -c /dev/ttyS0 ]; then UI_OUT_DEV=/dev/ttyS0; fi
+    /bin/sy-yingshi-ui > "$UI_OUT_DEV" 2>&1 &
+    UI_PID=$!
+    ui_sleep
+    ui_sleep
+    ui_sleep
+    if [ ! -d "/proc/$UI_PID" ]; then
+        log "WARN graphical UI failed to start; falling back to text/serial mode"
+        cat "$RUNDIR/sy-ui.out" >> "$LOG_BUF" 2>/dev/null
+        log "gui: sy-yingshi-ui output: $(sed -n '1,5p' "$RUNDIR/sy-ui.out" 2>/dev/null)"
+        UI_PID=""
+        GUI=0
+        return 1
+    fi
+    # 图形界面接管屏幕：压低内核打印等级，脚本 stdout 改走串口（无串口则静默），
+    # 仅保留日志文件与串口留痕，避免 fbcon 文本覆盖图形画面。
+    echo 0 > /proc/sys/kernel/printk 2>/dev/null
+    if [ -c /dev/ttyS0 ]; then
+        exec 1>/dev/ttyS0 2>&1
+    else
+        exec 1>/dev/null 2>&1
+    fi
+    log "GUI mode enabled: efi-framebuffer + evdev (ui pid=$UI_PID)"
+    return 0
 }
 
 # 把一次安装的现场写成报告包：文本记录 + 内核日志 + 探针信息。
@@ -303,8 +565,37 @@ fail() {
     FAIL_REASON="$*"
     log "FAIL: $FAIL_REASON"
     log "SY_INSTALL_FAIL reason=$FAIL_REASON"
+    if [ "$IN_INSTALL" = "1" ]; then
+        # 铸基阶段在子 shell 内执行：记录失败原因后退出子 shell，由父流程决定自动重试或展示兜底页。
+        printf '%s\n' "$FAIL_REASON" > "$FAIL_FILE" 2>/dev/null
+        save_report fail "$FAIL_REASON"
+        sync
+        exit 1
+    fi
     save_report fail "$FAIL_REASON"
     echo "SY_INSTALL_FAIL reason=$FAIL_REASON"
+    if [ "$GUI" = "1" ]; then
+        _ff_code=$(ui_boot_fail_code "$FAIL_REASON")
+        _ff_reason=$(ui_boot_fail_reason "$_ff_code")
+        log "SY_INSTALL_FAIL_UI code=$_ff_code"
+        ui_show_fail "$_ff_code" "$_ff_reason" "redetect,exit"
+        while :; do
+            _ff_ev=$(ui_wait_event 0)
+            case "$_ff_ev" in
+                option=redetect)
+                    ui_reexec
+                    ;;
+                option=exit)
+                    log "user chose safe exit"
+                    ui_stop_process
+                    ui_cleanup_mounts
+                    sync
+                    poweroff -f
+                    exit 1
+                    ;;
+            esac
+        done
+    fi
     umount "$PAYLOAD" 2>/dev/null
     umount "$ESP_MNT" 2>/dev/null
     umount "$PAYLOAD_RW_MNT" 2>/dev/null
@@ -313,11 +604,16 @@ fail() {
     exit 1
 }
 
-log "=== Shuyuan OS installer (text/serial, unsigned P1) ==="
+log "=== Shuyuan OS installer (yingshi; GUI when framebuffer+evdev, else text/serial; unsigned P1) ==="
 
 mount -t proc proc /proc 2>/dev/null
 mount -t sysfs sysfs /sys 2>/dev/null
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /run 2>/dev/null
+
+if ui_try_start; then
+    :
+fi
 
 KVER=$(uname -r)
 log "kernel=$KVER"
@@ -382,17 +678,23 @@ payload_image_verified() {
 }
 
 # 返回清单校验阶段记录的哈希快照（不是写盘后重新读取源文件得到的哈希）。
+# 修复：原实现用 while + ${v#|}/${v%%|*} 切片，在 toybox sh 下 ${v#|} 空模式
+# 不能剥掉开头的 '|'，_sha_item 恒为空 → 死循环（QEMU 中表现为 write_part 卡死）。
+# 改为 IFS='|' 的 for 遍历，不依赖前缀/后缀裁剪语义。
 payload_image_sha() {
-    _sha_rest="$VERIFIED_IMAGE_SHAS"
-    while [ -n "$_sha_rest" ]; do
-        _sha_rest=${_sha_rest#|}
-        _sha_item=${_sha_rest%%|*}
+    _sha_hit=""
+    _sha_saved_ifs="$IFS"
+    IFS='|'
+    for _sha_item in $VERIFIED_IMAGE_SHAS; do
         case "$_sha_item" in
-            "images/$1:"*) printf '%s\n' "${_sha_item#*:}"; return 0 ;;
+            images/"$1":*)
+                _sha_hit="${_sha_item#*:}"
+                break ;;
         esac
-        _sha_rest=${_sha_rest#"$_sha_item"}
     done
-    return 1
+    IFS="$_sha_saved_ifs"
+    [ -n "$_sha_hit" ] || return 1
+    printf '%s\n' "$_sha_hit"
 }
 
 verify_payload_manifest() {
@@ -479,123 +781,305 @@ verify_required_payload_images
 
 # 目标盘探测：只接受 NVMe 整盘（nvmeXnY，排除 nvmeXnYpZ 分区），
 # 不接受 sd*（那是安装 U 盘自身），也不写死 /dev/nvme0n1。
-# 单盘自动选中；多盘列出候选并要求按编号选择，避免猜盘误写。
-log "probing target NVMe disks (excluding installation media)"
-COUNT=0
-CANDS=""
-for d in /sys/class/block/nvme*n*; do
-    [ -e "$d" ] || continue
-    dev=$(basename "$d")
-    [ -e "$d/partition" ] && continue
-    case "$dev" in
-        *p[0-9]*) continue ;;
+# 单盘自动选中；多盘必须由用户点选，避免猜盘误写。
+PAYLOAD_WHOLE=""
+if [ -n "$PAYLOAD_DEV" ]; then
+    _pname=${PAYLOAD_DEV#/dev/}
+    case "$_pname" in
+        nvme*n*p*) PAYLOAD_WHOLE=${_pname%p*} ;;
+        mmcblk*p*) PAYLOAD_WHOLE=${_pname%p*} ;;
+        sd[a-z]*) PAYLOAD_WHOLE=${_pname%%[0-9]*} ;;
+        vd[a-z]*) PAYLOAD_WHOLE=${_pname%%[0-9]*} ;;
+        hd[a-z]*) PAYLOAD_WHOLE=${_pname%%[0-9]*} ;;
+        *) PAYLOAD_WHOLE="$_pname" ;;
     esac
-    [ -b "/dev/$dev" ] || continue
-    # 安装载荷所在整盘绝不能成为目标盘：外置 NVMe/USB-NVMe 盒启动时
-    # PAYLOAD_DEV 可能是 /dev/nvme0n1p2，若只按 sd* 排除会把载荷盘自身选为目标并擦掉。
-    case "$PAYLOAD_DEV" in
-        "/dev/$dev"|"/dev/${dev}p"[0-9]*|"/dev/$dev"[0-9]*)
+fi
+
+COUNT=0
+CAND_DEVS=""
+CAND_MIBS=""
+UI_DISK_LINES=""
+
+cand_dev_at() {
+    _cda_i=0
+    for _cda_d in $CAND_DEVS; do
+        if [ "$_cda_i" -eq "$1" ]; then
+            printf '%s\n' "$_cda_d"
+            return 0
+        fi
+        _cda_i=$((_cda_i + 1))
+    done
+    return 1
+}
+
+cand_mib_at() {
+    _cma_i=0
+    for _cma_m in $CAND_MIBS; do
+        if [ "$_cma_i" -eq "$1" ]; then
+            printf '%s\n' "$_cma_m"
+            return 0
+        fi
+        _cma_i=$((_cma_i + 1))
+    done
+    return 1
+}
+
+ui_size_text() {
+    _ust_m="$1"
+    if [ "$_ust_m" -ge 1024 ]; then
+        _ust_g=$((_ust_m / 1024))
+        _ust_f=$(((_ust_m % 1024) * 10 / 1024))
+        printf '约 %s.%s GiB' "$_ust_g" "$_ust_f"
+    else
+        printf '约 %s MiB' "$_ust_m"
+    fi
+}
+
+build_ui_disk_lines() {
+    _budl_i=0
+    _budl_lines=""
+    for _budl_dev in $CAND_DEVS; do
+        _budl_mib=$(cand_mib_at "$_budl_i" 2>/dev/null || echo 0)
+        _budl_size=$(ui_size_text "$_budl_mib")
+        _budl_lines="${_budl_lines}内置硬盘 $((_budl_i + 1))|${_budl_size}|builtin;"
+        _budl_i=$((_budl_i + 1))
+    done
+    if [ -n "$PAYLOAD_WHOLE" ] && [ -b "/dev/$PAYLOAD_WHOLE" ]; then
+        _budl_lines="${_budl_lines}安装 U 盘|已锁定 · 不可选|locked;"
+    fi
+    UI_DISK_LINES="$_budl_lines"
+}
+
+probe_target_disks() {
+    log "probing target NVMe disks (excluding installation media)"
+    COUNT=0
+    CAND_DEVS=""
+    CAND_MIBS=""
+    for d in /sys/class/block/nvme*n*; do
+        [ -e "$d" ] || continue
+        dev=$(basename "$d")
+        [ -e "$d/partition" ] && continue
+        case "$dev" in
+            *p[0-9]*) continue ;;
+        esac
+        [ -b "/dev/$dev" ] || continue
+        # 安装载荷所在整盘绝不能成为目标盘：外置 NVMe/USB-NVMe 盒启动时
+        # PAYLOAD_DEV 可能是 /dev/nvme0n1p2，若只按 sd* 排除会把载荷盘自身选为目标并擦掉。
+        if [ -n "$PAYLOAD_WHOLE" ] && [ "$dev" = "$PAYLOAD_WHOLE" ]; then
             log "skip installation payload disk: /dev/$dev (payload $PAYLOAD_DEV)"
             continue
-            ;;
+        fi
+        sz=$(cat "$d/size" 2>/dev/null)
+        [ -n "$sz" ] || sz=0
+        mib=$((sz / 2048))
+        log "candidate target: /dev/$dev sectors=$sz (${mib}MiB)"
+        if [ -z "$CAND_DEVS" ]; then CAND_DEVS="$dev"; else CAND_DEVS="$CAND_DEVS $dev"; fi
+        if [ -z "$CAND_MIBS" ]; then CAND_MIBS="$mib"; else CAND_MIBS="$CAND_MIBS $mib"; fi
+        COUNT=$((COUNT + 1))
+    done
+    build_ui_disk_lines
+}
+
+ui_target_label_for() {
+    _utl_mib=$(cand_mib_at "$1" 2>/dev/null || echo 0)
+    printf '内置硬盘 %s（%s）' "$(( $1 + 1 ))" "$(ui_size_text "$_utl_mib")"
+}
+
+# 预检目标盘容量（在请求确认之前失败，避免用户确认后才发现盘太小）。
+check_target_capacity() {
+    [ -f /etc/sy-layout ] || fail "missing /etc/sy-layout"
+    REQ_FIXED_MIB=0
+    while read -r _name _type mib; do
+        case "${mib:-}" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$mib" -gt 0 ]; then
+            REQ_FIXED_MIB=$((REQ_FIXED_MIB + mib))
+        fi
+    done < /etc/sy-layout
+    TARGET_SECTORS=$(cat "/sys/class/block/$TARGET/size" 2>/dev/null || echo 0)
+    case "$TARGET_SECTORS" in
+        ''|*[!0-9]*) TARGET_SECTORS=0 ;;
     esac
-    sz=$(cat "$d/size" 2>/dev/null)
-    [ -n "$sz" ] || sz=0
-    mib=$((sz / 2048))
-    log "candidate target: /dev/$dev sectors=$sz (${mib}MiB)"
-    if [ -z "$CANDS" ]; then CANDS="$dev"; else CANDS="$CANDS $dev"; fi
-    COUNT=$((COUNT + 1))
-done
-[ "$COUNT" -gt 0 ] || fail "no target NVMe whole disk found"
-if [ "$COUNT" = "1" ]; then
-    TARGET="$CANDS"
+    TARGET_MIB=$((TARGET_SECTORS / 2048))
+    # 固定分区之外至少预留 64 MiB 给 p7（userdata）与 GPT 对齐/备份头开销。
+    MIN_TARGET_MIB=$((REQ_FIXED_MIB + 64))
+    if [ "$TARGET_MIB" -lt "$MIN_TARGET_MIB" ]; then
+        fail "target too small: /dev/$TARGET has ${TARGET_MIB} MiB, need at least ${MIN_TARGET_MIB} MiB"
+    fi
+    log "target capacity ok: ${TARGET_MIB} MiB >= required ${MIN_TARGET_MIB} MiB (fixed ${REQ_FIXED_MIB} MiB + 64 MiB for p7/userdata)"
+}
+
+ui_show_disks_state() {
+    UI_SCENE=disks
+    UI_TITLE="选择要安装的硬盘"
+    UI_SUBTITLE="请选择要将枢元 OS 安装到的硬盘"
+    UI_LINGSHU="主君，请选择安放营室的硬盘。"
+    UI_REASON=""
+    UI_CODE=""
+    UI_OPTIONS=""
+    ui_reset_event
+    ui_write_state
+}
+
+ui_show_confirm_state() {
+    UI_SCENE=confirm
+    UI_TITLE="疆界勘定"
+    UI_SUBTITLE="请确认是否清空所选硬盘"
+    UI_LINGSHU="清空硬盘会失去原有数据，请主君三思。"
+    UI_TARGET_LABEL=$(ui_target_label_for "$UI_TARGET")
+    UI_REASON=""
+    UI_CODE=""
+    UI_OPTIONS=""
+    ui_reset_event
+    ui_write_state
+}
+
+# 图形四幕的 1-2 幕：疆界勘定（选盘/刷新）与清盘确认（默认焦点【止】，
+# 【准】只接受鼠标物理点击，键盘 Enter 在 UI 侧被强制忽略）。
+gui_select_and_confirm() {
+    _gsc_stage=disks
+    _gsc_need_probe=1
+    while :; do
+        if [ "$_gsc_stage" = "disks" ]; then
+            if [ "$_gsc_need_probe" = "1" ]; then
+                probe_target_disks
+                [ "$COUNT" -gt 0 ] || fail "no target NVMe whole disk found"
+                _gsc_locked=0
+                if [ -n "$PAYLOAD_WHOLE" ] && [ -b "/dev/$PAYLOAD_WHOLE" ]; then
+                    _gsc_locked=1
+                fi
+                if [ "$COUNT" -gt $((5 - _gsc_locked)) ]; then
+                    fail "too many target NVMe disks for installer UI: $COUNT"
+                fi
+                TARGET=""
+                UI_TARGET=-1
+                UI_TARGET_LABEL=""
+                if [ "$COUNT" = "1" ]; then
+                    TARGET=$(cand_dev_at 0)
+                    UI_TARGET=0
+                    UI_TARGET_LABEL=$(ui_target_label_for 0)
+                    log "single NVMe disk default-selected in UI: /dev/$TARGET"
+                fi
+                _gsc_need_probe=0
+            fi
+            ui_show_disks_state
+            _gsc_wait_ev=1
+            while [ "$_gsc_wait_ev" = "1" ]; do
+                _gsc_ev=$(ui_wait_event 0)
+                log "ui disks event: [$_gsc_ev]"
+                case "$_gsc_ev" in
+                    select=*)
+                        _gsc_sel=${_gsc_ev#select=}
+                        case "$_gsc_sel" in ''|*[!0-9]*) continue ;; esac
+                        if [ "$_gsc_sel" -lt 0 ] || [ "$_gsc_sel" -ge "$COUNT" ]; then
+                            continue
+                        fi
+                        UI_TARGET="$_gsc_sel"
+                        TARGET=$(cand_dev_at "$_gsc_sel")
+                        UI_TARGET_LABEL=$(ui_target_label_for "$_gsc_sel")
+                        log "selected target (ui click): /dev/$TARGET"
+                        ui_write_state
+                        ;;
+                    refresh)
+                        log "refresh requested from ui"
+                        _gsc_need_probe=1
+                        _gsc_stage=disks
+                        _gsc_wait_ev=0
+                        ;;
+                    install)
+                        [ -n "$TARGET" ] || continue
+                        # 小盘等容量问题在清盘确认之前拦下，避免用户确认后才发现。
+                        check_target_capacity
+                        log "confirm page shown for /dev/$TARGET (waiting for physical click on 准)"
+                        _gsc_stage=confirm
+                        _gsc_wait_ev=0
+                        ;;
+                esac
+            done
+            continue
+        fi
+        if [ "$_gsc_stage" = "confirm" ]; then
+            ui_show_confirm_state
+            _gsc_ev2=$(ui_wait_event 0)
+            log "ui confirm event: [$_gsc_ev2]"
+            case "$_gsc_ev2" in
+                confirm)
+                    log "confirm: received physical click event"
+                    return 0
+                    ;;
+                stop)
+                    log "confirm: user chose 止/返回, returning to disk selection"
+                    _gsc_stage=disks
+                    _gsc_need_probe=1
+                    ;;
+            esac
+        fi
+    done
+}
+
+if [ "$GUI" = "1" ]; then
+    gui_select_and_confirm
+    log "selected target: /dev/$TARGET"
 else
-    log "multiple NVMe disks found; refusing to guess target"
-    i=0
-    for dev in $CANDS; do
-        i=$((i + 1))
-        log "  [$i] /dev/$dev"
-    done
-    printf "Select target NVMe disk [1-%d]: " "$COUNT"
-    IFS= read -r sel || [ -n "${sel:-}" ] || fail "no target disk selection"
-    SEL_RAW=$sel
-    case "$sel" in
-        ''|*[!0-9]*) fail "invalid target disk selection: $SEL_RAW" ;;
-    esac
-    # 允许前导零（"01"）：先按十进制规范化，再做范围与索引比较，避免 [ "$i" = "$sel" ] 匹配失败。
-    while [ "${sel#0}" != "$sel" ]; do sel=${sel#0}; done
-    if [ -z "$sel" ] || [ "${#sel}" -gt 6 ] || [ "$sel" -lt 1 ] || [ "$sel" -gt "$COUNT" ]; then
-        fail "target disk selection out of range: $SEL_RAW"
+    probe_target_disks
+    [ "$COUNT" -gt 0 ] || fail "no target NVMe whole disk found"
+    if [ "$COUNT" = "1" ]; then
+        TARGET="$CAND_DEVS"
+    else
+        log "multiple NVMe disks found; refusing to guess target"
+        i=0
+        for dev in $CAND_DEVS; do
+            i=$((i + 1))
+            log "  [$i] /dev/$dev"
+        done
+        printf "Select target NVMe disk [1-%d]: " "$COUNT"
+        IFS= read -r sel || [ -n "${sel:-}" ] || fail "no target disk selection"
+        SEL_RAW=$sel
+        case "$sel" in
+            ''|*[!0-9]*) fail "invalid target disk selection: $SEL_RAW" ;;
+        esac
+        # 允许前导零（"01"）：先按十进制规范化，再做范围与索引比较，避免 [ "$i" = "$sel" ] 匹配失败。
+        while [ "${sel#0}" != "$sel" ]; do sel=${sel#0}; done
+        if [ -z "$sel" ] || [ "${#sel}" -gt 6 ] || [ "$sel" -lt 1 ] || [ "$sel" -gt "$COUNT" ]; then
+            fail "target disk selection out of range: $SEL_RAW"
+        fi
+        i=0
+        for dev in $CAND_DEVS; do
+            i=$((i + 1))
+            [ "$i" -eq "$sel" ] && TARGET="$dev"
+        done
+        [ -n "$TARGET" ] || fail "target disk selection failed"
     fi
-    i=0
-    for dev in $CANDS; do
-        i=$((i + 1))
-        [ "$i" -eq "$sel" ] && TARGET="$dev"
-    done
-    [ -n "$TARGET" ] || fail "target disk selection failed"
+    log "selected target: /dev/$TARGET"
+    check_target_capacity
 fi
-log "selected target: /dev/$TARGET"
 
-# 预检目标盘容量（在请求 INSTALL 确认之前失败，避免用户确认后才发现盘太小）。
-[ -f /etc/sy-layout ] || fail "missing /etc/sy-layout"
-REQ_FIXED_MIB=0
-while read -r _name _type mib; do
-    case "${mib:-}" in
-        ''|*[!0-9]*) continue ;;
-    esac
-    if [ "$mib" -gt 0 ]; then
-        REQ_FIXED_MIB=$((REQ_FIXED_MIB + mib))
-    fi
-done < /etc/sy-layout
-TARGET_SECTORS=$(cat "/sys/class/block/$TARGET/size" 2>/dev/null || echo 0)
-case "$TARGET_SECTORS" in
-    ''|*[!0-9]*) TARGET_SECTORS=0 ;;
-esac
-TARGET_MIB=$((TARGET_SECTORS / 2048))
-# 固定分区之外至少预留 64 MiB 给 p7（userdata）与 GPT 对齐/备份头开销。
-MIN_TARGET_MIB=$((REQ_FIXED_MIB + 64))
-if [ "$TARGET_MIB" -lt "$MIN_TARGET_MIB" ]; then
-    fail "target too small: /dev/$TARGET has ${TARGET_MIB} MiB, need at least ${MIN_TARGET_MIB} MiB"
-fi
-log "target capacity ok: ${TARGET_MIB} MiB >= required ${MIN_TARGET_MIB} MiB (fixed ${REQ_FIXED_MIB} MiB + 64 MiB for p7/userdata)"
-
-# 可选无人值守参数（仅 QEMU 冒烟/批量测试使用；最终 U 盘 grub.cfg 默认不带）。
+# 可选无人值守参数（仅 QEMU 文本模式冒烟/批量测试使用；最终 U 盘 grub.cfg 默认不带）。
+AUTO_CONFIRM=0
 case " $(cat /proc/cmdline) " in
     *" sy.auto=1 "*) AUTO_CONFIRM=1; log "sy.auto=1: skip interactive INSTALL prompt" ;;
 esac
 
-if [ "$AUTO_CONFIRM" != "1" ]; then
-    printf "Type INSTALL to erase /dev/%s and write Shuyuan OS: " "$TARGET"
-    read answer
-    [ "$answer" = "INSTALL" ] || fail "user did not type INSTALL (cancelled)"
+if [ "$GUI" != "1" ]; then
+    if [ "$AUTO_CONFIRM" != "1" ]; then
+        printf "Type INSTALL to erase /dev/%s and write Shuyuan OS: " "$TARGET"
+        read answer
+        [ "$answer" = "INSTALL" ] || fail "user did not type INSTALL (cancelled)"
+    fi
+else
+    if [ "$AUTO_CONFIRM" = "1" ]; then
+        fail "sy.auto=1 must not bypass graphical confirmation"
+    fi
+    log "confirm: physical click verified; starting graphical install"
 fi
-
-log "partitioning /dev/$TARGET from /etc/sy-layout"
-sy-gpt "/dev/$TARGET" /etc/sy-layout > "$RUNDIR/sy-gpt.out" 2>&1
-GPT_RC=$?
-cat "$RUNDIR/sy-gpt.out"
-cat "$RUNDIR/sy-gpt.out" >> "$LOG_BUF" 2>/dev/null
-[ "$GPT_RC" -eq 0 ] || fail "sy-gpt failed rc=$GPT_RC"
-
-# 等内核/设备节点出现（sy-gpt 已发 BLKRRPART）；等待全部 7 个分区节点，避免只等部分节点导致写盘竞争。
-i=0
-MISSING=""
-while [ "$i" -lt 20 ]; do
-    MISSING=""
-    for pn in 1 2 3 4 5 6 7; do
-        [ -b "/dev/${TARGET}p${pn}" ] || MISSING="$MISSING p${pn}"
-    done
-    [ -z "$MISSING" ] && break
-    sleep 1
-    i=$((i + 1))
-done
-[ -z "$MISSING" ] || fail "partition nodes did not appear after sy-gpt:$MISSING"
 
 write_part() {
     W_PN=$1
     W_IMG=$2
     W_REQUIRED=${3:-optional}
     W_DEV="/dev/${TARGET}p${W_PN}"
+    log "p$W_PN: preparing $W_IMG -> $W_DEV"
     if [ -L "$PAYLOAD/images/$W_IMG" ] || [ ! -f "$PAYLOAD/images/$W_IMG" ]; then
         if [ "$W_REQUIRED" = "required" ]; then
             fail "required payload image missing or symlink: images/$W_IMG"
@@ -604,6 +1088,7 @@ write_part() {
         return 0
     fi
     payload_image_verified "$W_IMG" || fail "payload image not listed in verified SHA256SUMS: images/$W_IMG"
+    log "p$W_PN: image listed in verified manifest"
     # 读回必须对照清单校验阶段保存的哈希快照；若写盘后重新 sha256 源文件，恶意/不稳定 U 盘
     # 在确认后换内容时，写入与“源文件”会一起变成新内容，从而掩盖清单不符。
     W_EXPECT=""
@@ -616,10 +1101,13 @@ write_part() {
         esac
         [ "${#W_EXPECT}" -eq 64 ] || fail "invalid verified sha256 snapshot length for images/$W_IMG"
     fi
+    [ -n "$W_EXPECT" ] && log "p$W_PN: manifest sha snapshot present"
+    log "p$W_PN: snapshot check done"
     [ -b "$W_DEV" ] || fail "missing partition device $W_DEV"
     set -- $(wc -c < "$PAYLOAD/images/$W_IMG")
     W_SIZE=$1
     [ -n "$W_SIZE" ] || fail "cannot get size of $W_IMG"
+    log "p$W_PN: image size $W_SIZE bytes"
     # 写前必须确认镜像不超过目标分区大小：旧实现直接 dd，镜像过大时会先覆盖后续分区，
     # 直到读回校验失败才中止，目标盘已被写坏。分区大小取自同一内核导出的 sysfs。
     W_PART_SECTORS=$(cat "/sys/class/block/${TARGET}p${W_PN}/size" 2>/dev/null || echo 0)
@@ -629,11 +1117,18 @@ write_part() {
     if [ "$W_PART_SECTORS" -le 0 ]; then
         fail "cannot read partition size for /dev/${TARGET}p${W_PN}"
     fi
-    W_PART_BYTES=$((W_PART_SECTORS * 512))
-    if [ "$W_SIZE" -gt "$W_PART_BYTES" ]; then
-        fail "image $W_IMG is larger than partition p$W_PN: $W_SIZE bytes > $W_PART_BYTES bytes"
+    # 32 位 shell 算术会把 “扇区数*512” 截断：5120MiB 分区的 10485760*512=5368709120 被截成
+    # 1073741824（1GiB），真实载荷 system.img（1536MiB）因此被误判为装不下而中止安装。
+    # 改为“把镜像字节数除以 512 向上取整成扇区，再直接与分区扇区数比较”，不做 *512 乘法；
+    # 日志只打印扇区数与 MiB（除法结果必然落在 32 位内）。
+    W_NEED_SECTORS=$(( (W_SIZE + 511) / 512 ))
+    W_PART_MIB=$((W_PART_SECTORS / 2048))
+    W_NEED_MIB=$((W_NEED_SECTORS / 2048))
+    log "p$W_PN: size check sysfs_sectors=$W_PART_SECTORS (${W_PART_MIB} MiB) need_sectors=$W_NEED_SECTORS (${W_NEED_MIB} MiB)"
+    if [ "$W_NEED_SECTORS" -gt "$W_PART_SECTORS" ]; then
+        fail "image $W_IMG is larger than partition p$W_PN: $W_SIZE bytes needs $W_NEED_SECTORS sectors > $W_PART_SECTORS sectors ($W_PART_MIB MiB)"
     fi
-    log "p$W_PN: writing $W_IMG ($W_SIZE bytes) -> $W_DEV (partition $W_PART_BYTES bytes)"
+    log "p$W_PN: writing $W_IMG ($W_SIZE bytes) -> $W_DEV (partition $W_PART_SECTORS sectors = $W_PART_MIB MiB)"
     if ! dd if="$PAYLOAD/images/$W_IMG" of="$W_DEV" bs=4194304 2>"$RUNDIR/sy-dd.err"; then
         cat "$RUNDIR/sy-dd.err" >> "$LOG_BUF" 2>/dev/null
         fail "dd $W_IMG failed: $(cat "$RUNDIR/sy-dd.err" 2>/dev/null)"
@@ -646,46 +1141,236 @@ write_part() {
         fail "readback sha256 mismatch verified manifest hash p$W_PN ($W_IMG)"
     fi
     log "p$W_PN: readback sha256 ok $W_GOT"
+    # 目标盘专用 GRUB：efi.img 的 grub.cfg 固定写死 nvme0n1p2/3/7；多盘机器上用户
+    # 选了第二块 NVMe 时必须等长改写为所选盘名并复扫确认，否则安装后系统会去挂
+    # 错盘（轻则无法启动，重则挂到另一块盘的数据分区）。只读回校验通过后才改。
+    if [ "$W_PN" = "1" ] && [ "$W_IMG" = "efi.img" ]; then
+        W_DISK=${TARGET##*/}
+        case "$W_DISK" in
+            nvme*n[0-9]*) ;;
+            *) fail "unexpected NVMe target name for grub retarget: $W_DISK" ;;
+        esac
+        if [ "$W_DISK" = "nvme0n1" ]; then
+            log "p1: grub.cfg already targets $W_DISK"
+        else
+            log "p1: retarget grub.cfg nvme0n1 -> $W_DISK"
+            if ! sy-efi-grub "$W_DEV" nvme0n1 "$W_DISK" "$W_SIZE" > "$RUNDIR/sy-efi-grub.out" 2>&1; then
+                cat "$RUNDIR/sy-efi-grub.out" >> "$LOG_BUF" 2>/dev/null
+                fail "grub retarget failed: $(cat "$RUNDIR/sy-efi-grub.out" 2>/dev/null)"
+            fi
+            cat "$RUNDIR/sy-efi-grub.out" >> "$LOG_BUF" 2>/dev/null
+            log "p1: $(cat "$RUNDIR/sy-efi-grub.out" 2>/dev/null)"
+            sync
+        fi
+    fi
 }
 
-# 分区与镜像对应关系来自 policy/partition.json（构建 build-install-usb-image.sh 时写入）。
-# p1=efi.img p2=system.img p3=vendor.img p4=sys_prod(img 缺) p5=chip_prod(img 缺) p6=eng_system.img p7=userdata(img 缺)
-write_part 1 efi.img required
-write_part 2 system.img required
-write_part 3 vendor.img required
-write_part 4 sys_prod.img
-write_part 5 chip_prod.img
-write_part 6 eng_system.img required
-write_part 7 userdata.img
+# 铸基（自动安装）单次尝试：由父流程放在子 shell 中执行；
+# 任一失败调用 fail() 记录原因并退出子 shell，父流程据 GUI/文本模式决定重试或展示兜底。
+install_attempt() {
+    IN_INSTALL=1
+    log "partitioning /dev/$TARGET from /etc/sy-layout"
+    ui_progress 8 0
+    sy-gpt "/dev/$TARGET" /etc/sy-layout > "$RUNDIR/sy-gpt.out" 2>&1
+    GPT_RC=$?
+    cat "$RUNDIR/sy-gpt.out"
+    cat "$RUNDIR/sy-gpt.out" >> "$LOG_BUF" 2>/dev/null
+    [ "$GPT_RC" -eq 0 ] || fail "sy-gpt failed rc=$GPT_RC"
 
-# 目标盘 p1 已写入的是目标系统专用 efi.img（内含 grub.cfg 指向 nvme0n1p2/3/7 与 vmlinux.efi/ramdisk.img），
-# 不是安装 U 盘的安装器 GRUB；所以重启不会再次进入安装器。
-log "target GRUB: p1 contains target efi.img (grub.cfg -> ${TARGET}p2/p3/p7, vmlinux.efi + ramdisk.img)"
+    # 等内核/设备节点出现（sy-gpt 已发 BLKRRPART）；等待全部 7 个分区节点，避免只等部分节点导致写盘竞争。
+    i=0
+    MISSING=""
+    while [ "$i" -lt 20 ]; do
+        MISSING=""
+        for pn in 1 2 3 4 5 6 7; do
+            [ -b "/dev/${TARGET}p${pn}" ] || MISSING="$MISSING p${pn}"
+        done
+        [ -z "$MISSING" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+    [ -z "$MISSING" ] || fail "partition nodes did not appear after sy-gpt:$MISSING"
+    ui_progress 18 0
 
-# 首版载荷没有 userdata.img（与 flash.sh 不加 -u 一致）；空盘首次安装时格式化一个干净 ext4，
-# 保证目标系统启动时 /data 可挂载。若将来提供 userdata.img，上面的 write_part 会覆盖写入。
-if [ ! -f "$PAYLOAD/images/userdata.img" ]; then
-    log "p7: no userdata.img -> mkfs.ext4 fresh userdata on /dev/${TARGET}p7"
-    if ! mke2fs -t ext4 -F -L userdata "/dev/${TARGET}p7" > "$RUNDIR/sy-mkfs.out" 2>&1; then
-        cat "$RUNDIR/sy-mkfs.out" >> "$LOG_BUF" 2>/dev/null
-        fail "mke2fs userdata failed: $(cat "$RUNDIR/sy-mkfs.out" 2>/dev/null)"
+    # 分区与镜像对应关系来自 policy/partition.json（构建 build-install-usb-image.sh 时写入）。
+    # p1=efi.img p2=system.img p3=vendor.img p4=sys_prod(img 缺) p5=chip_prod(img 缺) p6=eng_system.img p7=userdata(img 缺)
+    write_part 1 efi.img required
+    ui_progress 36 1
+    write_part 2 system.img required
+    ui_progress 55 1
+    write_part 3 vendor.img required
+    ui_progress 66 1
+    write_part 4 sys_prod.img
+    ui_progress 72 2
+    write_part 5 chip_prod.img
+    ui_progress 77 2
+    write_part 6 eng_system.img required
+    ui_progress 84 2
+    write_part 7 userdata.img
+
+    # 目标盘 p1 已写入的是目标系统专用 efi.img（内含 grub.cfg 指向所选盘的 p2/p3/p7 与
+    # vmlinux.efi/ramdisk.img；多盘时盘名已在 write_part 内 sy-efi-grub 等长改写并复扫），
+    # 不是安装 U 盘的安装器 GRUB；所以重启不会再次进入安装器。
+    log "target GRUB: p1 contains target efi.img (grub.cfg -> ${TARGET}p2/p3/p7, vmlinux.efi + ramdisk.img)"
+
+    # 首版载荷没有 userdata.img（与 flash.sh 不加 -u 一致）；空盘首次安装时格式化一个干净 ext4，
+    # 保证目标系统启动时 /data 可挂载。若将来提供 userdata.img，上面的 write_part 会覆盖写入。
+    if [ ! -f "$PAYLOAD/images/userdata.img" ]; then
+        log "p7: no userdata.img -> mkfs.ext4 fresh userdata on /dev/${TARGET}p7"
+        if ! mke2fs -t ext4 -F -L userdata "/dev/${TARGET}p7" > "$RUNDIR/sy-mkfs.out" 2>&1; then
+            cat "$RUNDIR/sy-mkfs.out" >> "$LOG_BUF" 2>/dev/null
+            fail "mke2fs userdata failed: $(cat "$RUNDIR/sy-mkfs.out" 2>/dev/null)"
+        fi
+        if ! e2fsck -fn "/dev/${TARGET}p7" > "$RUNDIR/sy-fsck.out" 2>&1; then
+            cat "$RUNDIR/sy-fsck.out" >> "$LOG_BUF" 2>/dev/null
+            fail "e2fsck userdata failed: $(cat "$RUNDIR/sy-fsck.out" 2>/dev/null)"
+        fi
+        log "p7: userdata ext4 formatted and fsck clean"
     fi
-    if ! e2fsck -fn "/dev/${TARGET}p7" > "$RUNDIR/sy-fsck.out" 2>&1; then
-        cat "$RUNDIR/sy-fsck.out" >> "$LOG_BUF" 2>/dev/null
-        fail "e2fsck userdata failed: $(cat "$RUNDIR/sy-fsck.out" 2>/dev/null)"
+
+    sync
+    ui_progress 96 3
+    log "SY_INSTALL_OK device=/dev/$TARGET verified=sha256 partitions=7"
+    log "SY_LOG_NOTE result=ok report=none (reports are written on failure only)"
+    ui_progress 99 3
+    return 0
+}
+
+if [ "$GUI" = "1" ]; then
+    UI_SCENE=install
+    UI_TITLE="铸基"
+    UI_SUBTITLE=""
+    UI_LINGSHU=""
+    UI_REASON=""
+    UI_CODE=""
+    UI_OPTIONS=""
+    UI_PROGRESS=5
+    UI_PHASE=0
+    printf '%s\n' "5 0" > "$PROGRESS_FILE" 2>/dev/null
+    ui_reset_event
+    ui_write_state
+    AUTO_RETRY_DONE=0
+    while :; do
+        rm -f "$FAIL_FILE" 2>/dev/null
+        if ( install_attempt ); then
+            break
+        fi
+        _if_reason=$(sed -n '1p' "$FAIL_FILE" 2>/dev/null)
+        [ -n "$_if_reason" ] || _if_reason="install attempt failed"
+        log "install attempt failed: $_if_reason"
+        if [ "$AUTO_RETRY_DONE" = "0" ]; then
+            AUTO_RETRY_DONE=1
+            log "auto retry once (graphical progress remains monotonic)"
+            continue
+        fi
+        _if_code=$(ui_install_fail_code "$_if_reason")
+        _if_zh=$(ui_install_fail_reason "$_if_code")
+        log "SY_INSTALL_FAIL_UI code=$_if_code"
+        ui_show_fail "$_if_code" "$_if_zh" "retry,replace_usb,exit"
+        _if_wait=1
+        while [ "$_if_wait" = "1" ]; do
+            _if_ev=$(ui_wait_event 0)
+            case "$_if_ev" in
+                option=retry)
+                    log "user chose retry from failure page"
+                    ui_read_progress
+                    UI_SCENE=install
+                    UI_REASON=""
+                    UI_CODE=""
+                    UI_OPTIONS=""
+                    ui_reset_event
+                    ui_write_state
+                    _if_wait=0
+                    ;;
+                option=replace_usb)
+                    log "user chose replace_usb; sync + safe shutdown"
+                    ui_stop_process
+                    ui_cleanup_mounts
+                    sync
+                    poweroff -f
+                    exit 1
+                    ;;
+                option=exit)
+                    log "user chose safe exit"
+                    ui_stop_process
+                    ui_cleanup_mounts
+                    sync
+                    poweroff -f
+                    exit 1
+                    ;;
+            esac
+        done
+    done
+
+    # 大政归位：完成后不自动重启、不倒计时，等待用户点击【立即重启】或【暂不重启】。
+    UI_SCENE=done
+    UI_TITLE="安装完成"
+    UI_SUBTITLE=""
+    UI_LINGSHU="主君，营室已功成，可重启入新境。"
+    UI_PROGRESS=100
+    UI_PHASE=3
+    UI_REASON=""
+    UI_CODE=""
+    UI_OPTIONS=""
+    ui_reset_event
+    ui_write_state
+    log "install complete: waiting for user reboot/stay choice"
+    while :; do
+        _dn_ev=$(ui_wait_event 0)
+        case "$_dn_ev" in
+            reboot)
+                log "user chose reboot"
+                break
+                ;;
+            stay)
+                log "user chose stay / safe power off"
+                UI_SCENE=stay
+                ui_write_state
+                sleep 2
+                ui_stop_process
+                ui_cleanup_mounts
+                sync
+                poweroff -f
+                exit 0
+                ;;
+        esac
+    done
+    sync
+    ui_stop_process
+    ui_cleanup_mounts
+    sync
+    log "SY_REBOOT_REQUESTED device=/dev/$TARGET"
+    sync
+    if [ -x /bin/sy-reboot ]; then
+        /bin/sy-reboot
     fi
-    log "p7: userdata ext4 formatted and fsck clean"
+    if command -v reboot >/dev/null 2>&1; then
+        reboot -f 2>/dev/null || true
+    fi
+    # sy-reboot 不可用或重启调用失败时退回安全关机，绝不假称已重启。
+    log "reboot unavailable or failed; falling back to poweroff -f"
+    poweroff -f
+    exit 1
 fi
 
-sync
-log "SY_INSTALL_OK device=/dev/$TARGET verified=sha256 partitions=7"
-log "SY_LOG_NOTE result=ok report=none (reports are written on failure only)"
+# 文本/串口模式：保持原交互，一次失败即关机。
+rm -f "$FAIL_FILE" 2>/dev/null
+if ! ( install_attempt ); then
+    _tx_reason=$(sed -n '1p' "$FAIL_FILE" 2>/dev/null)
+    [ -n "$_tx_reason" ] || _tx_reason="install attempt failed"
+    log "install failed: $_tx_reason"
+    umount "$PAYLOAD" 2>/dev/null
+    umount "$ESP_MNT" 2>/dev/null
+    umount "$PAYLOAD_RW_MNT" 2>/dev/null
+    sync
+    poweroff -f
+    exit 1
+fi
 log "remove installation USB disk, then power off/reboot"
-
 umount "$PAYLOAD" 2>/dev/null
 sync
 sleep 3
-# 底座 toybox 只提供了 poweroff 符号链接，没有 reboot；用 poweroff -f 结束安装器，
+# 底座 toybox 只提供了 poweroff 符号链接；文本模式用 poweroff -f 结束安装器，
 # 用户拔掉 U 盘后按电源键重新上电即从目标盘启动。
 poweroff -f
 sleep 5

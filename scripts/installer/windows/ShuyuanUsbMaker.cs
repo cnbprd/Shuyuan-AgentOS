@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.0.5（Windows WinForms，.NET Framework 4.x，C# 5）
+// 枢元 OS 安装 U 盘制作工具 v2.1.0（Windows WinForms，.NET Framework 4.x，C# 5；另含 --zhuojian 铸简台四幕向导）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -11,6 +11,8 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
@@ -25,8 +27,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.0.5.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.5.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -48,6 +50,7 @@ namespace ShuyuanUsbMaker
         public string Letters;
         public string SerialNumber;
         public string PnpDeviceId;
+        public bool IsSystemDisk;   // 仅铸简台灰置卡片使用：标记“系统盘 · 已锁定不可选”
 
         public override string ToString()
         {
@@ -535,6 +538,60 @@ namespace ShuyuanUsbMaker
             return list;
         }
 
+        // 铸简台：列出“不可选的盘”（系统盘、非 USB 盘），仅用于在界面上灰置展示，绝不会进入可写列表。
+        // 任何失败都只影响“展示”，不影响 GetUsbDisks 的写盘白名单。
+        public static List<DiskInfo> GetLockedDisks(out string error)
+        {
+            error = null;
+            List<DiskInfo> list = new List<DiskInfo>();
+            int systemDisk;
+            try
+            {
+                systemDisk = GetSystemDiskIndex();
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return list;
+            }
+            try
+            {
+                using (ManagementObjectSearcher searcher = new ManagementObjectSearcher(
+                    "SELECT Index, Model, Size, InterfaceType FROM Win32_DiskDrive"))
+                {
+                    foreach (ManagementObject mo in searcher.Get())
+                    {
+                        string iface = Convert.ToString(mo["InterfaceType"]);
+                        int idx = Convert.ToInt32(mo["Index"]);
+                        bool isUsb = string.Equals(iface, "USB", StringComparison.OrdinalIgnoreCase);
+                        if (isUsb && idx != systemDisk) continue;   // 正常候选 U 盘不在此列
+                        long size = 0;
+                        object sz = mo["Size"];
+                        if (sz != null) long.TryParse(sz.ToString(), out size);
+                        DiskInfo d = new DiskInfo();
+                        d.Index = idx;
+                        d.Model = Convert.ToString(mo["Model"]).Trim();
+                        d.Size = size;
+                        d.InterfaceType = iface;
+                        d.IsSystemDisk = (idx == systemDisk);
+                        list.Add(d);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                list.Clear();
+                error = "枚举磁盘失败: " + ex.Message;
+                return list;
+            }
+            list.Sort(delegate(DiskInfo a, DiskInfo b)
+            {
+                if (a.IsSystemDisk != b.IsSystemDisk) return a.IsSystemDisk ? -1 : 1;
+                return a.Index.CompareTo(b.Index);
+            });
+            return list;
+        }
+
         public static List<string> GetDriveLettersForDisk(int diskIndex)
         {
             List<string> letters = new List<string>();
@@ -562,7 +619,7 @@ namespace ShuyuanUsbMaker
 
     internal static class UsbWriter
     {
-        private const long MinDiskBytes = 4L * 1024L * 1024L * 1024L;
+        internal const long MinDiskBytes = 4L * 1024L * 1024L * 1024L;
         private const int ErrorNoMoreFiles = 18;
         private const int ErrorNotReady = 21;
         private const int ErrorNoMediaInDevice = 1112;
@@ -951,7 +1008,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.0.5";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.1.0";
             this.ClientSize = new Size(900, 768);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -963,7 +1020,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.0.5";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.1.0";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -1210,7 +1267,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.0.5 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.1.0 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1788,6 +1845,952 @@ namespace ShuyuanUsbMaker
         }
     }
 
+    // =====================================================================
+    // 铸简台（小白四幕向导）：选玉（选择 U 盘）→ 验卷（选择安装镜像）→
+    // 铭刻（开始制作）→ 封验（制作完成）。古典叙事、现代工程：
+    // 主文案全白话，不出现 /dev/sdX、PhysicalDrive、DD、ISO、GPT、EF00 等术语；
+    // 底层仍走 ImageValidator（四重校验）+ UsbWriter（raw 写入 + 读回校验，失败 fail-closed）。
+    // 用 --zhuojian 启动；--zhuojian-preview <dir> 离屏导出四幕预览图（不需要管理员）。
+    // =====================================================================
+    internal sealed class YingshiButton
+    {
+        public int Id;
+        public string Text;
+        public Rectangle Rect;
+        public bool Primary;
+    }
+
+    internal sealed class YingshiForm : Form
+    {
+        private const int VIEW_DISK = 0, VIEW_IMAGE = 1, VIEW_CONFIRM = 2, VIEW_MAKING = 3, VIEW_FAILED = 4, VIEW_DONE = 5;
+        private const int B_REFRESH = 1, B_NEXT = 2, B_BACK = 3, B_BROWSE = 4, B_CANCEL = 5, B_START = 6,
+            B_RETRY = 7, B_SWAP = 8, B_EXIT = 9, B_AGAIN = 10, B_DONE = 11;
+
+        private static readonly Color ColBg = Color.FromArgb(11, 34, 36);
+        private static readonly Color ColGold = Color.FromArgb(216, 181, 106);
+        private static readonly Color ColPaleGold = Color.FromArgb(240, 215, 154);
+        private static readonly Color ColJade = Color.FromArgb(243, 231, 204);
+        private static readonly Color ColJadeDim = Color.FromArgb(202, 212, 200);
+        private static readonly Color ColMuted = Color.FromArgb(150, 170, 165);
+        private static readonly Color ColDim = Color.FromArgb(98, 114, 112);
+        private static readonly Color ColCinnabar = Color.FromArgb(193, 74, 54);
+        private static readonly Color ColOk = Color.FromArgb(152, 214, 152);
+
+        private static readonly string FontName = PickFont();
+        private static readonly Dictionary<string, Font> FontCache = new Dictionary<string, Font>();
+
+        private int view = VIEW_DISK;
+        private bool previewMode;
+        private string imagePath = "";
+        private ImageInfo imageInfo;
+        private string imageError = "";
+        private bool validating;
+        private List<DiskInfo> disks = new List<DiskInfo>();
+        private List<DiskInfo> lockedDisks = new List<DiskInfo>();
+        private string diskError = "";
+        private bool scanning;
+        private int selectedIndex = -1;
+        private int hoverBtn = -1;
+        private int hoverCard = -1;
+        private List<YingshiButton> buttons = new List<YingshiButton>();
+        private List<Rectangle> cardRects = new List<Rectangle>();
+        private bool writing;
+        private int progress;
+        private string failMessage = "";
+        private string failDiag = "";
+        private BackgroundWorker scanWorker, validateWorker, writeWorker;
+
+        public YingshiForm(string initialImage)
+        {
+            this.Text = "枢元启动盘制作 · 铸简台";
+            this.ClientSize = new Size(980, 660);
+            this.FormBorderStyle = FormBorderStyle.FixedSingle;
+            this.MaximizeBox = false;
+            this.StartPosition = FormStartPosition.CenterScreen;
+            this.BackColor = ColBg;
+            this.KeyPreview = true;
+            this.DoubleBuffered = true;
+            this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            this.imagePath = string.IsNullOrEmpty(initialImage) ? FindDefaultImage() : initialImage;
+
+            scanWorker = new BackgroundWorker();
+            scanWorker.DoWork += delegate(object s, DoWorkEventArgs e)
+            {
+                string e1; List<DiskInfo> list = DiskEnumerator.GetUsbDisks(out e1);
+                string e2; List<DiskInfo> locked = DiskEnumerator.GetLockedDisks(out e2);
+                e.Result = new object[] { list, e1 ?? "", locked, e2 ?? "" };
+            };
+            scanWorker.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)
+            {
+                scanning = false;
+                if (e.Error == null && e.Result is object[])
+                {
+                    object[] r = (object[])e.Result;
+                    disks = (List<DiskInfo>)r[0];
+                    diskError = (string)r[1];
+                    lockedDisks = (List<DiskInfo>)r[2];
+                    DiskInfo kept = GetSelectedDisk();
+                    if (kept == null || !IsDiskEligible(kept))
+                    {
+                        selectedIndex = -1;
+                        if (disks.Count == 1 && IsDiskEligible(disks[0])) selectedIndex = disks[0].Index;
+                    }
+                }
+                else
+                {
+                    diskError = "读取 U 盘列表时出错，请重新插拔 U 盘后点【刷新】。";
+                }
+                Invalidate();
+            };
+
+            validateWorker = new BackgroundWorker();
+            validateWorker.DoWork += delegate(object s, DoWorkEventArgs e)
+            {
+                string path = (string)e.Argument;
+                string err;
+                ImageInfo info = ImageValidator.Validate(path, out err);
+                e.Result = new object[] { path, info, err ?? "" };
+            };
+            validateWorker.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)
+            {
+                validating = false;
+                if (e.Error != null)
+                {
+                    imageInfo = null;
+                    imageError = "请重新下载安装包";
+                }
+                else if (e.Result is object[])
+                {
+                    object[] r = (object[])e.Result;
+                    string p = (string)r[0];
+                    if (PathsEqual(p, imagePath))
+                    {
+                        if (r[1] is ImageInfo) { imageInfo = (ImageInfo)r[1]; imageError = ""; }
+                        else { imageInfo = null; imageError = FriendlyImageError((string)r[2]); }
+                        DiskInfo sel = GetSelectedDisk();
+                        if (sel != null && !IsDiskEligible(sel)) selectedIndex = -1;
+                        if (selectedIndex < 0 && disks.Count == 1 && IsDiskEligible(disks[0])) selectedIndex = disks[0].Index;
+                    }
+                }
+                Invalidate();
+            };
+
+            writeWorker = new BackgroundWorker();
+            writeWorker.WorkerReportsProgress = true;
+            writeWorker.WorkerSupportsCancellation = false;
+            writeWorker.DoWork += delegate(object s, DoWorkEventArgs e)
+            {
+                WriteJob job = (WriteJob)e.Argument;
+                try
+                {
+                    UsbWriter.Write(job);
+                    e.Result = null;
+                }
+                catch (Exception ex)
+                {
+                    e.Result = ex;
+                }
+            };
+            writeWorker.ProgressChanged += delegate(object s, ProgressChangedEventArgs e)
+            {
+                int p = Math.Max(0, Math.Min(200, e.ProgressPercentage));
+                if (p > progress) progress = p;   // 进度只前进不倒退
+                if (view == VIEW_MAKING) Invalidate();
+            };
+            writeWorker.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)
+            {
+                writing = false;
+                if (e.Error != null || e.Result is Exception)
+                {
+                    Exception ex = e.Error != null ? e.Error : (Exception)e.Result;
+                    string msg = ex != null ? (ex.Message ?? "") : "";
+                    Fail(TranslateWriteError(msg), ClassifyDiag(msg));
+                }
+                else
+                {
+                    progress = 200;
+                    view = VIEW_DONE;
+                    Invalidate();
+                }
+            };
+        }
+
+        // ---------------- 小工具 ----------------
+        private static string PickFont()
+        {
+            foreach (string n in new string[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimHei", "SimSun" })
+            {
+                try { using (FontFamily ff = new FontFamily(n)) { return n; } }
+                catch { }
+            }
+            return SystemFonts.DefaultFont.FontFamily.Name;
+        }
+
+        private static Font F(float px, bool bold)
+        {
+            string key = px.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + (bold ? "b" : "r");
+            Font f;
+            if (!FontCache.TryGetValue(key, out f))
+            {
+                f = new Font(FontName, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel);
+                FontCache[key] = f;
+            }
+            return f;
+        }
+
+        private static string FormatGb(long bytes)
+        {
+            double g = bytes / 1000000000.0;
+            if (g >= 1) return g.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " GB";
+            return (bytes / 1000000.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " MB";
+        }
+
+        private static bool PathsEqual(string a, string b)
+        {
+            try { return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase); }
+            catch { return string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase); }
+        }
+
+        private static string FindDefaultImage()
+        {
+            string name = "shuyuan-install-usb.img";
+            List<string> cands = new List<string>();
+            try { cands.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name)); } catch { }
+            string cwd = Environment.CurrentDirectory;
+            try
+            {
+                cands.Add(Path.Combine(cwd, name));
+                cands.Add(Path.Combine(cwd, "release", "installer", name));
+                cands.Add(Path.Combine(cwd, "downloads", "usb-maker", name));
+                string p = cwd;
+                for (int i = 0; i < 4 && !string.IsNullOrEmpty(p); i++)
+                {
+                    p = Path.GetDirectoryName(p.TrimEnd('\\'));
+                    if (string.IsNullOrEmpty(p)) break;
+                    cands.Add(Path.Combine(p, "release", "installer", name));
+                    cands.Add(Path.Combine(p, name));
+                }
+            }
+            catch { }
+            try { cands.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", name)); } catch { }
+            foreach (string c in cands)
+            {
+                try { if (File.Exists(c)) return c; } catch { }
+            }
+            return "";
+        }
+
+        private static string FriendlyImageError(string err)
+        {
+            string e = err ?? "";
+            if (e.Contains("不存在") || e.Contains("找不到") || e.Contains("未找到") || e.IndexOf("not found", StringComparison.OrdinalIgnoreCase) >= 0)
+                return "找不到镜像文件，请重新选择";
+            return "请重新下载安装包";
+        }
+
+        // 把工程异常翻译成白话；诊断码留给客服/工程。
+        private static string TranslateWriteError(string message)
+        {
+            string m = message ?? "";
+            if (m.Contains("管理员")) return "需要管理员权限来写入 U 盘，请允许后重试。";
+            if (m.Contains("拒绝访问") || m.Contains("占用") || m.Contains("共享冲突") || m.Contains("Access") || m.Contains("(5)"))
+                return "U 盘正被其他程序使用，请关闭文件窗口后重试。";
+            if (m.Contains("容量") || m.Contains("太小") || m.Contains("too small") || m.Contains("不足"))
+                return "U 盘容量小于安装镜像，请换一个更大的 U 盘。";
+            if (m.Contains("枚举") || m.Contains("WMI") || m.Contains("U 盘已不存在") || m.Contains("已拔出"))
+                return "无法读取 U 盘，请重新插拔 U 盘后重试。";
+            if (m.Contains("镜像") || m.Contains("SHA") || m.Contains("校验") || m.Contains("读回"))
+                return "读回校验没有通过，请先【重试】；多次失败请换一个 USB 口或换一个 U 盘。";
+            return "写入未完成，请重试；多次失败请换一个 USB 口或换一个 U 盘。";
+        }
+
+        private static string ClassifyDiag(string message)
+        {
+            string m = message ?? "";
+            if (m.Contains("管理员")) return "E01";
+            if (m.Contains("拒绝访问") || m.Contains("占用") || m.Contains("共享冲突") || m.Contains("Access") || m.Contains("(5)")) return "E02";
+            if (m.Contains("容量") || m.Contains("太小") || m.Contains("too small") || m.Contains("不足")) return "E03";
+            if (m.Contains("枚举") || m.Contains("WMI")) return "E04";
+            if (m.Contains("镜像") || m.Contains("SHA") || m.Contains("校验") || m.Contains("读回")) return "E05";
+            return "E09";
+        }
+
+        // ---------------- 状态 ----------------
+        private DiskInfo GetSelectedDisk()
+        {
+            foreach (DiskInfo d in disks) if (d.Index == selectedIndex) return d;
+            return null;
+        }
+
+        private bool IsDiskEligible(DiskInfo d)
+        {
+            if (d == null) return false;
+            if (d.Size < UsbWriter.MinDiskBytes) return false;
+            if (imageInfo != null && d.Size < imageInfo.Size) return false;
+            return true;
+        }
+
+        private bool ButtonEnabled(int id)
+        {
+            switch (id)
+            {
+                case B_NEXT:
+                    if (view == VIEW_DISK) return IsDiskEligible(GetSelectedDisk());
+                    if (view == VIEW_IMAGE) return imageInfo != null && !validating;
+                    return true;
+                case B_BROWSE: return !validating;
+                case B_REFRESH: return !scanning;
+                case B_BACK: return view == VIEW_IMAGE;
+                case B_CANCEL: return view == VIEW_CONFIRM;
+                case B_START: return view == VIEW_CONFIRM;
+                default: return true;
+            }
+        }
+
+        private int StepOf(int v)
+        {
+            if (v == VIEW_DISK) return 0;
+            if (v == VIEW_IMAGE) return 1;
+            if (v == VIEW_DONE) return 3;
+            return 2;
+        }
+
+        private void Fail(string message, string diag)
+        {
+            failMessage = message;
+            failDiag = diag;
+            view = VIEW_FAILED;
+            Invalidate();
+        }
+
+        // ---------------- 后台动作 ----------------
+        private void ScanDisks()
+        {
+            if (previewMode || scanning || writing) return;
+            scanning = true;
+            diskError = "";
+            Invalidate();
+            scanWorker.RunWorkerAsync();
+        }
+
+        private void StartValidate()
+        {
+            if (previewMode || validating || writing) return;
+            if (string.IsNullOrEmpty(imagePath)) return;
+            validating = true;
+            imageInfo = null;
+            imageError = "";
+            Invalidate();
+            validateWorker.RunWorkerAsync(imagePath);
+        }
+
+        private void StartWrite()
+        {
+            if (previewMode || writing) return;
+            DiskInfo d = GetSelectedDisk();
+            if (d == null || imageInfo == null || !IsDiskEligible(d)) return;
+            if (!Program.IsAdministrator()) { Fail("需要管理员权限来写入 U 盘，请允许后重试。", "E01"); return; }
+            if (d.Size < imageInfo.Size) { Fail("U 盘容量小于安装镜像，请换一个更大的 U 盘。", "E03"); return; }
+            WriteJob job = new WriteJob();
+            job.ImagePath = imagePath;
+            job.ImageSize = imageInfo.Size;
+            job.ExpectedSha256 = imageInfo.Sha256;
+            job.DiskIndex = d.Index;
+            job.ExpectedDiskSize = d.Size;
+            job.ExpectedSerialNumber = d.SerialNumber;
+            job.ExpectedPnpDeviceId = d.PnpDeviceId;
+            job.VerifyAfter = true;        // 写后读回校验：小白流程里强制开启
+            job.UpdateProperties = true;
+            job.Worker = writeWorker;
+            writing = true;
+            progress = 0;
+            failMessage = "";
+            failDiag = "";
+            view = VIEW_MAKING;
+            Invalidate();
+            writeWorker.RunWorkerAsync(job);
+        }
+
+        private void HandleButton(int id)
+        {
+            if (writing) return;
+            switch (id)
+            {
+                case B_REFRESH:
+                    ScanDisks();
+                    break;
+                case B_NEXT:
+                    if (view == VIEW_DISK)
+                    {
+                        view = VIEW_IMAGE;
+                        if (imagePath.Length == 0) imagePath = FindDefaultImage();
+                        if (imagePath.Length > 0 && imageInfo == null && !validating) StartValidate();
+                        Invalidate();
+                    }
+                    else if (view == VIEW_IMAGE)
+                    {
+                        view = VIEW_CONFIRM;
+                        Invalidate();
+                    }
+                    break;
+                case B_BACK:
+                    view = VIEW_IMAGE;
+                    Invalidate();
+                    break;
+                case B_BROWSE:
+                {
+                    using (OpenFileDialog dlg = new OpenFileDialog())
+                    {
+                        dlg.Title = "选择安装镜像";
+                        dlg.Filter = "安装镜像 (*.img)|*.img|所有文件 (*.*)|*.*";
+                        try { if (imagePath.Length > 0) dlg.InitialDirectory = Path.GetDirectoryName(imagePath); } catch { }
+                        if (dlg.ShowDialog(this) == DialogResult.OK)
+                        {
+                            imagePath = dlg.FileName;
+                            imageInfo = null;
+                            imageError = "";
+                            StartValidate();
+                        }
+                    }
+                    break;
+                }
+                case B_CANCEL:
+                    view = VIEW_IMAGE;
+                    Invalidate();
+                    break;
+                case B_START:
+                    StartWrite();
+                    break;
+                case B_RETRY:
+                    view = VIEW_CONFIRM;
+                    failMessage = "";
+                    failDiag = "";
+                    Invalidate();
+                    break;
+                case B_SWAP:
+                    view = VIEW_DISK;
+                    selectedIndex = -1;
+                    progress = 0;
+                    ScanDisks();
+                    Invalidate();
+                    break;
+                case B_EXIT:
+                case B_DONE:
+                    Close();
+                    break;
+                case B_AGAIN:
+                    view = VIEW_DISK;
+                    selectedIndex = -1;
+                    progress = 0;
+                    failMessage = "";
+                    failDiag = "";
+                    ScanDisks();
+                    Invalidate();
+                    break;
+            }
+        }
+
+        // ---------------- 事件 ----------------
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (previewMode) return;
+            if (imagePath.Length > 0) StartValidate();
+            ScanDisks();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (writing && !previewMode) { e.Cancel = true; return; }   // 写入中不允许关闭
+            base.OnFormClosing(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int hb = -1, hc = -1;
+            for (int i = 0; i < buttons.Count; i++) if (buttons[i].Rect.Contains(e.Location)) hb = buttons[i].Id;
+            if (view == VIEW_DISK)
+                for (int i = 0; i < cardRects.Count && i < disks.Count; i++)
+                    if (cardRects[i].Contains(e.Location)) hc = i;
+            if (hb != hoverBtn || hc != hoverCard)
+            {
+                hoverBtn = hb; hoverCard = hc;
+                Invalidate();
+            }
+            bool hand = hb >= 0 && ButtonEnabled(hb);
+            if (hc >= 0 && hc < disks.Count && IsDiskEligible(disks[hc]) && disks[hc].Index != selectedIndex) hand = true;
+            Cursor = hand ? Cursors.Hand : Cursors.Default;
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hoverBtn != -1 || hoverCard != -1) { hoverBtn = -1; hoverCard = -1; Invalidate(); }
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (writing) return;
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                if (buttons[i].Rect.Contains(e.Location))
+                {
+                    if (ButtonEnabled(buttons[i].Id)) HandleButton(buttons[i].Id);
+                    return;
+                }
+            }
+            if (view == VIEW_DISK && !scanning && diskError.Length == 0)
+            {
+                for (int i = 0; i < cardRects.Count && i < disks.Count; i++)
+                {
+                    if (cardRects[i].Contains(e.Location))
+                    {
+                        if (IsDiskEligible(disks[i])) { selectedIndex = disks[i].Index; Invalidate(); }
+                        break;
+                    }
+                }
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape)
+            {
+                if (view == VIEW_CONFIRM) { view = VIEW_IMAGE; Invalidate(); }
+                else if (view == VIEW_IMAGE) { view = VIEW_DISK; Invalidate(); }
+                else if (view == VIEW_DISK) Close();
+                return true;
+            }
+            if (keyData == Keys.Enter)
+            {
+                // 朱砂确认幕：回车 = 【止 · 取消】；要开始必须鼠标点【准 · 开始制作】。
+                if (view == VIEW_CONFIRM) { view = VIEW_IMAGE; Invalidate(); }
+                else if (view == VIEW_DISK || view == VIEW_IMAGE) { if (ButtonEnabled(B_NEXT)) HandleButton(B_NEXT); }
+                else if (view == VIEW_DONE) Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            DrawScene(e.Graphics, ClientSize.Width, ClientSize.Height, previewMode);
+            base.OnPaint(e);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Invalidate();
+        }
+
+        // ---------------- 绘制 ----------------
+        private static GraphicsPath RoundRectPath(RectangleF r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            float d = rad * 2f;
+            if (d > r.Width) d = r.Width;
+            if (d > r.Height) d = r.Height;
+            if (d <= 0) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        private static void FillRound(Graphics g, RectangleF r, float rad, Color c)
+        {
+            using (GraphicsPath p = RoundRectPath(r, rad))
+            using (SolidBrush b = new SolidBrush(c))
+                g.FillPath(b, p);
+        }
+
+        private static void StrokeRound(Graphics g, RectangleF r, float rad, Color c, float width)
+        {
+            using (GraphicsPath p = RoundRectPath(r, rad))
+            using (Pen pen = new Pen(c, width))
+                g.DrawPath(pen, p);
+        }
+
+        private static void DrawText(Graphics g, string s, Font f, Color c, float x, float y)
+        {
+            using (SolidBrush b = new SolidBrush(c)) g.DrawString(s, f, b, x, y);
+        }
+
+        private static void DrawTextIn(Graphics g, string s, Font f, Color c, RectangleF r, StringAlignment align, StringAlignment line)
+        {
+            using (StringFormat sf = new StringFormat())
+            using (SolidBrush b = new SolidBrush(c))
+            {
+                sf.Alignment = align;
+                sf.LineAlignment = line;
+                g.DrawString(s, f, b, r, sf);
+            }
+        }
+
+        private static void DrawTextCenter(Graphics g, string s, Font f, Color c, RectangleF r)
+        {
+            DrawTextIn(g, s, f, c, r, StringAlignment.Center, StringAlignment.Center);
+        }
+
+        private static void DrawTextRight(Graphics g, string s, Font f, Color c, RectangleF r)
+        {
+            DrawTextIn(g, s, f, c, r, StringAlignment.Far, StringAlignment.Center);
+        }
+
+        private void DrawScene(Graphics g, int w, int h, bool preview)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.Clear(ColBg);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(16, 14, 46, 48))) g.FillEllipse(b, -140, -170, 430, 430);
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(14, 10, 52, 50))) g.FillEllipse(b, w - 380, h - 300, 470, 470);
+
+            DrawHeader(g, w, StepOf(view));
+
+            cardRects = new List<Rectangle>();
+            if (view == VIEW_DISK) DrawDiskView(g, w, h);
+            else if (view == VIEW_IMAGE) DrawImageView(g, w, h);
+            else if (view == VIEW_CONFIRM) DrawConfirmView(g, w, h);
+            else if (view == VIEW_MAKING) DrawMakingView(g, w, h);
+            else if (view == VIEW_FAILED) DrawFailedView(g, w, h);
+            else if (view == VIEW_DONE) DrawDoneView(g, w, h);
+
+            buttons = BuildButtons(w, h);
+            for (int i = 0; i < buttons.Count; i++)
+            {
+                YingshiButton b = buttons[i];
+                bool hover = !preview && hoverBtn == b.Id;
+                bool focused = view == VIEW_CONFIRM && b.Id == B_CANCEL;
+                DrawButton(g, b, hover, focused);
+            }
+
+            // footer
+            using (Pen p = new Pen(Color.FromArgb(70, 216, 181, 106), 1f)) g.DrawLine(p, 40, h - 84, w - 40, h - 84);
+            DrawText(g, "古典叙事 · 现代工程", F(11, false), ColDim, 40, h - 36);
+        }
+
+        private void DrawHeader(Graphics g, int w, int step)
+        {
+            RectangleF seal = new RectangleF(40, 20, 46, 46);
+            FillRound(g, seal, 10, Color.FromArgb(164, 58, 44));
+            StrokeRound(g, seal, 10, ColPaleGold, 1.5f);
+            DrawTextCenter(g, "枢元", F(17, true), Color.FromArgb(248, 236, 213), new RectangleF(40, 18, 46, 46));
+            DrawText(g, "铸简台 · 启动盘制作", F(19, true), ColGold, 100, 24);
+            DrawText(g, "为枢元营室铸造一枚启动玉简", F(12, false), ColMuted, 100, 50);
+
+            string[] names = { "选玉", "验卷", "铭刻", "封验" };
+            int x0 = w - 40 - 4 * 76;
+            for (int i = 0; i < 4; i++)
+            {
+                bool cur = i == step, done = i < step;
+                RectangleF c = new RectangleF(x0 + i * 76, 32, 24, 24);
+                if (cur)
+                {
+                    FillRound(g, c, 12, ColGold);
+                    DrawTextCenter(g, (i + 1).ToString(), F(13, true), Color.FromArgb(20, 30, 30), c);
+                }
+                else
+                {
+                    using (Pen p = new Pen(done ? ColGold : Color.FromArgb(86, 104, 102), 1.5f))
+                        g.DrawEllipse(p, c);
+                    DrawTextCenter(g, (i + 1).ToString(), F(12, false), done ? ColGold : ColMuted, c);
+                }
+                Color tc = cur ? ColPaleGold : (done ? ColGold : ColMuted);
+                DrawTextIn(g, names[i], F(13, cur), tc, new RectangleF(x0 + i * 76 + 28, 32, 44, 24), StringAlignment.Near, StringAlignment.Center);
+            }
+            using (Pen p = new Pen(Color.FromArgb(90, 216, 181, 106), 1f)) g.DrawLine(p, 40, 84, w - 40, 84);
+        }
+
+        private void DrawTitle(Graphics g, string title, string sub)
+        {
+            DrawText(g, title, F(30, true), ColJade, 38, 100);
+            DrawText(g, sub, F(14, false), ColMuted, 40, 146);
+        }
+
+        private void DrawDiskView(Graphics g, int w, int h)
+        {
+            DrawTitle(g, "选择 U 盘", "选玉 · 挑选要用来制作启动盘的 U 盘");
+            int y = 186;
+            if (scanning)
+            {
+                DrawText(g, "正在查找可用的 U 盘…", F(17, false), ColMuted, 40, y + 20);
+                return;
+            }
+            if (diskError.Length > 0)
+            {
+                DrawText(g, diskError, F(15, false), ColCinnabar, 40, y + 4);
+                using (SolidBrush b = new SolidBrush(ColMuted))
+                    g.DrawString("请重新插拔 U 盘后点【刷新】。", F(14, false), b, 40, y + 34);
+                return;
+            }
+            if (disks.Count == 0)
+            {
+                DrawText(g, "未发现可用的 U 盘，请插入 U 盘后点【刷新】。", F(17, false), ColJade, 40, y + 12);
+                DrawText(g, "系统盘和非 U 盘设备已锁定不可选，也不会出现在可选列表里。", F(13, false), ColMuted, 40, y + 46);
+                return;
+            }
+            foreach (DiskInfo d in disks)
+            {
+                bool sel = d.Index == selectedIndex;
+                bool eligible = IsDiskEligible(d);
+                Rectangle r = new Rectangle(40, y, w - 80, 76);
+                if (!eligible)
+                {
+                    FillRound(g, r, 12, Color.FromArgb(20, 32, 35));
+                    StrokeRound(g, r, 12, Color.FromArgb(58, 76, 74), 1f);
+                    DrawText(g, d.Model, F(17, false), ColDim, 62, y + 14);
+                    DrawText(g, "约 " + FormatGb(d.Size) + (imageInfo != null && d.Size < imageInfo.Size ? " · 小于安装镜像" : " · 容量偏小"), F(12, false), ColDim, 62, y + 44);
+                    DrawTextRight(g, "容量不足 · 不可选", F(13, false), ColDim, new RectangleF(r.X, r.Y, r.Width - 24, r.Height));
+                }
+                else
+                {
+                    cardRects.Add(r);
+                    bool hover = hoverCard >= 0 && hoverCard < disks.Count && disks[hoverCard].Index == d.Index;
+                    FillRound(g, r, 12, sel ? Color.FromArgb(26, 70, 67) : (hover ? Color.FromArgb(22, 60, 62) : Color.FromArgb(18, 50, 53)));
+                    StrokeRound(g, r, 12, sel ? ColGold : (hover ? ColPaleGold : Color.FromArgb(88, 118, 112)), sel ? 2f : 1f);
+                    DrawText(g, d.Model, F(18, true), sel ? ColJade : ColJadeDim, 62, y + 12);
+                    DrawText(g, "约 " + FormatGb(d.Size) + (string.IsNullOrEmpty(d.Letters) ? "" : " · 盘符 " + d.Letters), F(13, false), ColMuted, 62, y + 44);
+                    DrawTextRight(g, sel ? "已选择" : "点击选择", F(14, sel), sel ? ColPaleGold : ColMuted, new RectangleF(r.X, r.Y, r.Width - 24, r.Height));
+                }
+                y += 88;
+            }
+            foreach (DiskInfo d in lockedDisks)
+            {
+                if (y + 62 > h - 100) break;
+                Rectangle r = new Rectangle(40, y, w - 80, 58);
+                FillRound(g, r, 12, Color.FromArgb(19, 30, 33));
+                StrokeRound(g, r, 12, Color.FromArgb(54, 72, 70), 1f);
+                DrawTextIn(g, d.Model, F(15, false), ColDim, new RectangleF(62, y, 420, 58), StringAlignment.Near, StringAlignment.Center);
+                DrawTextRight(g, "约 " + FormatGb(d.Size), F(12, false), ColDim, new RectangleF(r.X, r.Y, r.Width - 320, r.Height));
+                DrawTextRight(g, d.IsSystemDisk ? "系统盘 · 已锁定不可选" : "非 U 盘 · 不可选", F(13, false), ColDim, new RectangleF(r.X, r.Y, r.Width - 24, r.Height));
+                y += 68;
+            }
+        }
+
+        private void DrawImageView(Graphics g, int w, int h)
+        {
+            DrawTitle(g, "选择安装镜像", "验卷 · 确认安装镜像完整可用");
+            int y = 186;
+            Rectangle card = new Rectangle(40, y, w - 80, 124);
+            FillRound(g, card, 12, Color.FromArgb(18, 50, 53));
+            StrokeRound(g, card, 12, Color.FromArgb(88, 118, 112), 1f);
+            if (imagePath.Length == 0)
+            {
+                DrawText(g, "尚未选择安装镜像", F(19, true), ColJade, 62, y + 16);
+                DrawText(g, "请点【选择其他镜像…】，选择 shuyuan-install-usb.img。", F(14, false), ColMuted, 62, y + 56);
+            }
+            else
+            {
+                DrawText(g, Path.GetFileName(imagePath), F(19, true), ColJade, 62, y + 14);
+                DrawText(g, imagePath, F(12, false), ColMuted, 62, y + 48);
+                string status; Color sc;
+                if (validating) { status = "正在校验安装镜像…"; sc = ColGold; }
+                else if (imageInfo != null) { status = "镜像正常 · 大小约 " + FormatGb(imageInfo.Size); sc = ColOk; }
+                else if (imageError.Length > 0) { status = "镜像损坏 · " + imageError; sc = Color.FromArgb(232, 132, 112); }
+                else { status = "等待校验"; sc = ColMuted; }
+                DrawText(g, status, F(15, true), sc, 62, y + 82);
+            }
+            int ny = y + 150;
+            if (validating)
+            {
+                DrawText(g, "正在核对镜像的完整性与启动分区，请稍候…", F(15, false), ColJadeDim, 40, ny);
+                DrawText(g, "校验通过前不能进入下一步。", F(13, false), ColMuted, 40, ny + 30);
+            }
+            else if (imageInfo != null)
+            {
+                DrawText(g, "镜像可以用于制作启动盘，点【下一步】继续。", F(15, false), ColJadeDim, 40, ny);
+            }
+            else if (imageError.Length > 0)
+            {
+                DrawText(g, "安装镜像不完整或损坏，请重新下载安装包。", F(15, false), ColJadeDim, 40, ny);
+                DrawText(g, "也可点【选择其他镜像…】重新挑选；镜像就绪前不能进入下一步。", F(13, false), ColMuted, 40, ny + 30);
+            }
+            else if (imagePath.Length > 0)
+            {
+                DrawText(g, "点【选择其他镜像…】更换镜像，或等待校验完成。", F(14, false), ColMuted, 40, ny);
+            }
+        }
+
+        private void DrawConfirmView(Graphics g, int w, int h)
+        {
+            DrawTitle(g, "开始制作", "铭刻 · 铸下启动玉简");
+            int x0 = 40, y0 = 186, ww = w - 80, hh = 296;
+            RectangleF r = new RectangleF(x0, y0, ww, hh);
+            FillRound(g, r, 14, Color.FromArgb(27, 22, 21));
+            StrokeRound(g, r, 14, ColCinnabar, 2f);
+            DrawText(g, "将清空该 U 盘所有数据，是否继续？", F(26, true), Color.FromArgb(244, 216, 196), x0 + 30, y0 + 22);
+
+            DiskInfo d = GetSelectedDisk();
+            string diskLine = d != null ? ("所选 U 盘：" + d.Model + "（约 " + FormatGb(d.Size) + "）") : "所选 U 盘：-";
+            string imgLine = "安装镜像：" + Path.GetFileName(imagePath) + (imageInfo != null ? "（约 " + FormatGb(imageInfo.Size) + "）" : "");
+            DrawText(g, diskLine, F(16, false), ColJade, x0 + 30, y0 + 84);
+            DrawText(g, imgLine, F(16, false), ColJade, x0 + 30, y0 + 116);
+            DrawText(g, "此操作不可撤销。写入完成后会自动读回校验，成功才显示“制作完成”。", F(16, false), ColJadeDim, x0 + 30, y0 + 152);
+            using (Pen p = new Pen(Color.FromArgb(80, 193, 74, 54), 1f)) g.DrawLine(p, x0 + 30, y0 + 196, x0 + ww - 30, y0 + 196);
+            DrawText(g, "默认选中【止 · 取消】。如确要继续，请用鼠标点击【准 · 开始制作】。", F(14, true), ColPaleGold, x0 + 30, y0 + 212);
+            DrawText(g, "键盘回车或 Esc 等同【止 · 取消】——不会因为误触而清空 U 盘。", F(13, false), ColMuted, x0 + 30, y0 + 242);
+        }
+
+        private void DrawMakingView(Graphics g, int w, int h)
+        {
+            DrawTitle(g, "正在制作启动盘", "铭刻 · 请稍候");
+            int bw = 520, bh = 20;
+            int bx = (w - bw) / 2, by = 290;
+            bool verify = progress > 100;
+            int pct = verify ? Math.Min(100, progress - 100) : Math.Max(0, Math.Min(100, progress));
+            string label = verify ? ("正在读回校验…  " + pct + "%") : ("正在写入…  " + pct + "%");
+            DrawTextCenter(g, label, F(21, true), ColJade, new RectangleF(0, 236, w, 40));
+            FillRound(g, new RectangleF(bx, by, bw, bh), bh / 2f, Color.FromArgb(28, 52, 53));
+            int fw = Math.Max(bh, bw * pct / 100);
+            if (pct > 0) FillRound(g, new RectangleF(bx, by, fw, bh), bh / 2f, ColGold);
+            StrokeRound(g, new RectangleF(bx, by, bw, bh), bh / 2f, Color.FromArgb(181, 143, 78), 1f);
+            DrawTextCenter(g, verify ? "写入已完成，正在核对 U 盘内容" : "正在把安装镜像写到 U 盘", F(14, false), ColJadeDim, new RectangleF(0, 326, w, 26));
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(244, 216, 196)))
+                g.DrawString("请勿拔出 U 盘或关闭程序", F(16, true), b, w / 2 - 96, 390);
+            DrawTextCenter(g, "制作全程可能持续数分钟，请耐心等待。", F(13, false), ColMuted, new RectangleF(0, 424, w, 24));
+        }
+
+        private void DrawFailedView(Graphics g, int w, int h)
+        {
+            DrawTitle(g, "未能完成制作", "铭刻 · 出了点问题");
+            int cx = w / 2;
+            int r = 44;
+            RectangleF disc = new RectangleF(cx - r, 186, r * 2, r * 2);
+            FillRound(g, disc, 16, Color.FromArgb(60, 26, 22));
+            StrokeRound(g, disc, 16, ColCinnabar, 2f);
+            DrawTextCenter(g, "未", F(46, true), Color.FromArgb(240, 190, 170), new RectangleF(cx - r, 182, r * 2, r * 2));
+            DrawTextCenter(g, failMessage, F(19, false), ColJade, new RectangleF(80, 304, w - 160, 80));
+            DrawTextCenter(g, "诊断码：" + failDiag, F(12, false), ColMuted, new RectangleF(0, 404, w, 24));
+            DrawTextCenter(g, "可按下面三个按钮处理；不确定时点【安全退出】不会改动系统。", F(13, false), ColMuted, new RectangleF(0, 430, w, 24));
+        }
+
+        private void DrawDoneView(Graphics g, int w, int h)
+        {
+            int cx = w / 2;
+            int r = 56;
+            RectangleF seal = new RectangleF(cx - r, 170, r * 2, r * 2);
+            FillRound(g, seal, 16, Color.FromArgb(164, 58, 44));
+            StrokeRound(g, seal, 16, ColPaleGold, 2f);
+            DrawTextCenter(g, "准", F(58, true), Color.FromArgb(248, 236, 213), new RectangleF(cx - r, 166, r * 2, r * 2));
+            DrawTextCenter(g, "制作完成", F(40, true), ColJade, new RectangleF(0, 300, w, 60));
+            DrawTextCenter(g, "启动盘已就绪", F(18, true), ColGold, new RectangleF(0, 362, w, 30));
+            DrawTextCenter(g, "请拔出 U 盘，在目标设备上从 U 盘启动（需关闭安全启动与兼容模式）。", F(15, false), ColJadeDim, new RectangleF(0, 402, w, 26));
+            DrawTextCenter(g, "提示：真机启动以目标设备实测为准，请按说明完成测试。", F(12, false), ColMuted, new RectangleF(0, 430, w, 24));
+        }
+
+        private List<YingshiButton> BuildButtons(int w, int h)
+        {
+            List<int> ids = new List<int>();
+            List<string> texts = new List<string>();
+            List<bool> prim = new List<bool>();
+            if (view == VIEW_DISK)
+            {
+                ids.Add(B_REFRESH); texts.Add("刷新"); prim.Add(false);
+                ids.Add(B_NEXT); texts.Add("下一步 · 选好了"); prim.Add(true);
+            }
+            else if (view == VIEW_IMAGE)
+            {
+                ids.Add(B_BACK); texts.Add("上一步"); prim.Add(false);
+                ids.Add(B_BROWSE); texts.Add("选择其他镜像…"); prim.Add(false);
+                ids.Add(B_NEXT); texts.Add("下一步"); prim.Add(true);
+            }
+            else if (view == VIEW_CONFIRM)
+            {
+                ids.Add(B_CANCEL); texts.Add("止 · 取消"); prim.Add(false);
+                ids.Add(B_START); texts.Add("准 · 开始制作"); prim.Add(true);
+            }
+            else if (view == VIEW_FAILED)
+            {
+                ids.Add(B_EXIT); texts.Add("安全退出"); prim.Add(false);
+                ids.Add(B_SWAP); texts.Add("换个 U 盘"); prim.Add(false);
+                ids.Add(B_RETRY); texts.Add("重试"); prim.Add(true);
+            }
+            else if (view == VIEW_DONE)
+            {
+                ids.Add(B_AGAIN); texts.Add("再做一个"); prim.Add(false);
+                ids.Add(B_DONE); texts.Add("完成"); prim.Add(true);
+            }
+            List<YingshiButton> list = new List<YingshiButton>();
+            int top = h - 62, bh = 42;
+            int right = w - 40;
+            for (int i = ids.Count - 1; i >= 0; i--)
+            {
+                int tw = TextRenderer.MeasureText(texts[i], F(15, prim[i])).Width;
+                int bw = Math.Max(96, tw + 42);
+                YingshiButton b = new YingshiButton();
+                b.Id = ids[i]; b.Text = texts[i]; b.Primary = prim[i];
+                b.Rect = new Rectangle(right - bw, top, bw, bh);
+                list.Insert(0, b);
+                right -= bw + 14;
+            }
+            return list;
+        }
+
+        private void DrawButton(Graphics g, YingshiButton b, bool hover, bool focused)
+        {
+            Rectangle r = b.Rect;
+            bool en = ButtonEnabled(b.Id);
+            Color textColor;
+            if (b.Primary)
+            {
+                Color fill = en ? (hover ? Color.FromArgb(232, 194, 120) : ColGold) : Color.FromArgb(84, 80, 66);
+                FillRound(g, r, 10, fill);
+                if (focused) StrokeRound(g, r, 10, ColPaleGold, 2.5f);
+                textColor = en ? Color.FromArgb(20, 30, 30) : Color.FromArgb(140, 136, 120);
+            }
+            else
+            {
+                FillRound(g, r, 10, hover && en ? Color.FromArgb(22, 58, 60) : Color.FromArgb(14, 44, 47));
+                StrokeRound(g, r, 10, en ? (focused ? ColPaleGold : ColGold) : Color.FromArgb(70, 82, 80), focused ? 2.5f : 1f);
+                textColor = en ? ColGold : Color.FromArgb(110, 122, 118);
+            }
+            DrawTextCenter(g, b.Text, F(15, b.Primary), textColor, r);
+        }
+
+        // ---------------- 离屏预览（CI/人工核图用，不需要管理员） ----------------
+        internal static int RunPreview(string outDir)
+        {
+            try { Directory.CreateDirectory(outDir); } catch { }
+            YingshiForm f = new YingshiForm("");
+            f.previewMode = true;
+            DiskInfo a = new DiskInfo(); a.Index = 1; a.Model = "SanDisk Ultra USB 3.0"; a.Size = 30000000000L; a.Letters = "E:"; a.InterfaceType = "USB";
+            DiskInfo b2 = new DiskInfo(); b2.Index = 2; b2.Model = "Kingston DataTraveler 3.0"; b2.Size = 15000000000L; b2.Letters = "F:"; b2.InterfaceType = "USB";
+            DiskInfo sys = new DiskInfo(); sys.Index = 0; sys.Model = "Samsung SSD 980 PRO 500GB"; sys.Size = 500107862016L; sys.InterfaceType = "IDE"; sys.IsSystemDisk = true;
+            DiskInfo hdd = new DiskInfo(); hdd.Index = 3; hdd.Model = "WDC WD10EZEX-08WN4A0"; hdd.Size = 1000204886016L; hdd.InterfaceType = "IDE";
+            f.disks = new List<DiskInfo>(new DiskInfo[] { a, b2 });
+            f.lockedDisks = new List<DiskInfo>(new DiskInfo[] { sys, hdd });
+            f.selectedIndex = 1;
+            f.imagePath = @"C:\Users\demo\Downloads\shuyuan-install-usb.img";
+            ImageInfo info = new ImageInfo();
+            info.Path = f.imagePath; info.Size = 2949661184L; info.Sha256 = new string('a', 64); info.HasSidecar = true; info.TotalSectors = 5761056;
+            string[] names = { "01-select-disk.png", "02-verify-image.png", "03-verify-image-bad.png", "04-make-confirm.png", "05-making.png", "06-done.png", "07-failed.png" };
+            for (int shot = 0; shot < names.Length; shot++)
+            {
+                f.imageInfo = info; f.imageError = ""; f.progress = 0; f.failMessage = ""; f.failDiag = ""; f.selectedIndex = 1;
+                if (shot == 0) { f.view = VIEW_DISK; f.imageInfo = null; }
+                else if (shot == 1) f.view = VIEW_IMAGE;
+                else if (shot == 2) { f.view = VIEW_IMAGE; f.imageInfo = null; f.imageError = "请重新下载安装包"; }
+                else if (shot == 3) f.view = VIEW_CONFIRM;
+                else if (shot == 4) { f.view = VIEW_MAKING; f.progress = 62; }
+                else if (shot == 5) { f.view = VIEW_DONE; f.progress = 200; }
+                else if (shot == 6) { f.view = VIEW_FAILED; f.failMessage = "U 盘正被其他程序使用，请关闭文件窗口后重试。"; f.failDiag = "E02"; }
+                using (Bitmap bmp = new Bitmap(980, 660))
+                using (Graphics gg = Graphics.FromImage(bmp))
+                {
+                    f.DrawScene(gg, 980, 660, true);
+                    bmp.Save(Path.Combine(outDir, names[shot]), System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+            try { File.WriteAllText(Path.Combine(outDir, "preview.txt"), "zhuojian preview ok\r\n"); } catch { }
+            return 0;
+        }
+    }
+
     internal static class Program
     {
         internal static bool IsAdministrator()
@@ -1811,18 +2814,23 @@ namespace ShuyuanUsbMaker
             bool check = false;
             bool silent = false;
             bool showVersion = false;
+            bool zhuojian = false;
+            string previewDir = null;
             string checkPath = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--image" && i + 1 < args.Length) { imageArg = args[i + 1]; i++; }
                 else if (args[i] == "--check-image" && i + 1 < args.Length) { check = true; checkPath = args[i + 1]; i++; }
+                else if (args[i] == "--zhuojian") zhuojian = true;
+                else if (args[i] == "--zhuojian-preview" && i + 1 < args.Length) { previewDir = args[i + 1]; i++; }
                 else if (args[i] == "--silent") silent = true;
                 else if (args[i] == "--version") showVersion = true;
                 else if (!args[i].StartsWith("--") && imageArg == null && File.Exists(args[i])) imageArg = args[i];
             }
+            if (previewDir != null) return YingshiForm.RunPreview(previewDir);   // 离屏预览：不写盘、不提权
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.0.5";
+                string v = "shuyuan-usb-maker 2.1.0";
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
@@ -1849,8 +2857,10 @@ namespace ShuyuanUsbMaker
                     ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
                     psi.UseShellExecute = true;
                     psi.Verb = "runas";
+                    string extra = zhuojian ? "--zhuojian" : "";
                     if (!string.IsNullOrEmpty(imageArg))
-                        psi.Arguments = "--image \"" + imageArg.Replace("\"", "") + "\"";
+                        extra += (extra.Length > 0 ? " " : "") + "--image \"" + imageArg.Replace("\"", "") + "\"";
+                    psi.Arguments = extra;
                     Process.Start(psi);
                     return 0;
                 }
@@ -1863,7 +2873,8 @@ namespace ShuyuanUsbMaker
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm(imageArg));
+            if (zhuojian) Application.Run(new YingshiForm(imageArg));
+            else Application.Run(new MainForm(imageArg));
             return 0;
         }
     }

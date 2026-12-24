@@ -4,25 +4,25 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
-> **源码已加固、下载物尚未重打包（2026-12-21）**：本目录当前下载的 Windows exe 仍为 v2.0.5、三端仍为 v2.1.1。仓库源码已补齐四端 GPT 备份头/备份分区表项校验（备份 `alternateLBA == 1`、备份头与主头一致、备份分区表项 CRC32 且字节等于主表项）以及 Windows 磁盘枚举/卷锁定/写入长度与写中源哈希 fail-closed；需重新打包并发布 Release 后下载物才会带上这些修复。临时验证 exe 哈希见 `CHANGELOG.md`，不替代本目录下载物。
+> **2026-12-25 重打包**：Windows exe 升 **v2.1.0**（新增 `--zhuojian`「铸简台」四幕小白向导，旧版 v2.0.6 加固全部保留）、Linux / macOS 包升 v2.1.2，已把 2026-12-21 源码加固（四端 GPT 备份头/备份分区表项校验、Windows 磁盘枚举/卷锁定/写入长度与写中源哈希 fail-closed）带进下载物；macOS 打包脚本同时修复 Windows 上 `os.open` 缺 `O_BINARY` 导致 zip 内 `.icns` 被 0x1A 截断（93 B）的问题。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
 
 ## 下载
 
 | 平台 | 文件 | 版本 / 大小 | 说明 |
 | :--- | :--- | :--- | :--- |
-| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.0.5 · 68,096 B | WinForms 主程序，嵌入枢元主标图标，界面借鉴 Rufus 4.15 |
+| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.0 · 97,792 B | WinForms 主程序；`--zhuojian` 进入“铸简台”四幕小白向导（默认仍是原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
-| Linux | [`shuyuan-usb-maker-linux-v2.1.1.tar.gz`](shuyuan-usb-maker-linux-v2.1.1.tar.gz) | v2.1.1 · 28,592 B | Bash + zenity 图形界面 + `pkexec` 提权；含 `.desktop` 与安装脚本 |
-| macOS 11+ | [`shuyuan-usb-maker-macos-v2.1.1.zip`](shuyuan-usb-maker-macos-v2.1.1.zip) | v2.1.1 · 116,105 B | `ShuyuanUsbMaker.app`（Bash + osascript + Perl 校验器），未签名未公证 |
+| Linux | [`shuyuan-usb-maker-linux-v2.1.2.tar.gz`](shuyuan-usb-maker-linux-v2.1.2.tar.gz) | v2.1.2 · 38,653 B | Bash + zenity 图形界面 + `pkexec` 提权；含 `.desktop` 与安装脚本 |
+| macOS 11+ | [`shuyuan-usb-maker-macos-v2.1.2.zip`](shuyuan-usb-maker-macos-v2.1.2.zip) | v2.1.2 · 118,721 B | `ShuyuanUsbMaker.app`（Bash + osascript + Perl 校验器），未签名未公证 |
 | OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | v2.1.1 · 252,279 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
 
 每个下载包旁均有同名 `.sha256` 校验文件：
 
 | 文件 | SHA-256 |
 | :--- | :--- |
-| `shuyuan-usb-maker.exe`（v2.0.5） | `cfd8967d77e049f1cf7ea530204b88622b5110d9e941e3e3d03277b02ad5396a` |
-| `shuyuan-usb-maker-linux-v2.1.1.tar.gz` | `e10c5b728c206a80e1e8ce74a43239e71c4fe4fa68a909f47bd592099352efa2` |
-| `shuyuan-usb-maker-macos-v2.1.1.zip` | `3f1d32f7dc59e5883ac81f0bca055b8ae871bbf2875f1df3045c91d79a8a475d` |
+| `shuyuan-usb-maker.exe`（v2.1.0） | `3ff31adf5fd413785223d873fc5b667d4de77ee900f443a106e2f466237e6381` |
+| `shuyuan-usb-maker-linux-v2.1.2.tar.gz` | `c3cc9c4a6b54f9bf3323814e932ece5eb845c53786965ef82adf14f234683cd1` |
+| `shuyuan-usb-maker-macos-v2.1.2.zip` | `482d7d0914d4dd61c58afbbe00aa2afc32396542c75d72ea72377536863e92d3` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |
 
 校验下载是否完整：
@@ -34,17 +34,20 @@ Get-FileHash .\shuyuan-usb-maker.exe -Algorithm SHA256
 
 ```bash
 # Linux / macOS
-sha256sum -c shuyuan-usb-maker-linux-v2.1.1.tar.gz.sha256
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
+sha256sum -c shuyuan-usb-maker-linux-v2.1.2.tar.gz.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.2.zip.sha256
 ```
 
-- Windows 版 GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.0.5>
-- 跨平台三端 v2.1.1 GitHub Release：<https://github.com/cnbprd/Shuyuan-AgentOS/releases/tag/usb-maker-v2.1.1>
-- 旧版本归档：`usb-maker-v2.0.4`（Windows）、`usb-maker-v2.1.0`（Linux / macOS / OpenHarmony）。
+- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.1.0（Windows）/ v2.1.2 尚未创建 Release。
 
 ## 各平台用法
 
-### Windows（v2.0.5）
+### Windows（v2.1.0）
+
+两种界面，同一套校验与写入引擎：
+
+- **铸简台四幕向导（小白推荐）**：`shuyuan-usb-maker.exe --zhuojian`（自动查找 `shuyuan-install-usb.img`，也可 `--image <路径>` 指定）。白话主流程：**选择 U 盘 → 选择安装镜像 → 开始制作 → 制作完成**（小字副标 选玉 / 验卷 / 铭刻 / 封验）。系统盘与非 U 盘以灰置卡片锁定不可选；镜像四重校验（SHA-256、MBR/GPT、主/备头 CRC32、p1 EF00）不过则【下一步】置灰；朱砂警示页默认焦点【止 · 取消】（回车/Esc 都是取消），必须鼠标点【准 · 开始制作】；写后自动读回 SHA-256，成功才显示“制作完成”；失败给白话原因 + 诊断码 +【重试】【换个 U 盘】【安全退出】。预览图见 `release/installer/zhuojian-preview/`。真实窗口交互与物理 U 盘写入尚未实测（离屏渲染已核对 7 幕）。
+- **原表单（Rufus 风格）**：不带参数直接运行 exe，按下面步骤操作：
 
 1. 把 `shuyuan-usb-maker.exe` 放到 `shuyuan-install-usb.img` 所在目录，双击运行；首次立即弹出 UAC 管理员授权。
 2. 启动警告弹窗选择“我已了解，继续使用”；若遇 SmartScreen，点“更多信息 → 仍要运行”或先运行 `run-unblocked.cmd`。
@@ -54,14 +57,14 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
 6. 等待写入与读回 SHA-256 校验完成，提示“制作完成 ✓ 可安全弹出 U 盘”后安全弹出。
 7. 3A6000 开机进启动菜单，选带 `UEFI:` 前缀的 U 盘。
 
-v2.0.5 更新：启动警告弹窗与写入前提醒弹窗新增上机启动提示——在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘。v2.0.4：启动警告与写入前提醒均为显式选项弹窗，写入前提醒列出目标磁盘/镜像/模式/读回校验与刷新分区表选项。v2.0.3：启动图形界面即请求 UAC，点击“开始”不再重启。v2.0.2：嵌入枢元主标图标。v2.0.1：修复无盘符 U 盘写入被拒。
+v2.1.0 更新：新增 `--zhuojian`「铸简台」四幕向导（`YingshiForm` 自绘 980×660；`DiskEnumerator.GetLockedDisks` 灰置展示系统盘/非 U 盘；`--zhuojian-preview` 离屏预览）；写入强制读回校验、默认焦点【止】、失败白话化 + 诊断码；默认启动仍是原表单。v2.0.6：重打包 2026-12-21 源码加固——`ImageValidator` 补齐 GPT 备份头（`alternateLBA == 1`、备份可用区/分区项数量/大小/`entriesCrc` 与主头一致）与备份分区表项数组（CRC32 + 字节等于主分区表项）校验；`DiskEnumerator.GetSystemDiskIndex` 查询失败不再返回 `-1`，USB 枚举失败界面明示并禁用写入；`UsbWriter` 卷打开/锁定/卸载失败直接抛错，按源长度封顶写入并边写边校验源 SHA-256。v2.0.5：弹窗加入关闭 Secure Boot 与 CSM 提示。v2.0.4：启动警告与写入前提醒均为显式选项弹窗，写入前提醒列出目标磁盘/镜像/模式/读回校验与刷新分区表选项。v2.0.3：启动图形界面即请求 UAC，点击“开始”不再重启。v2.0.2：嵌入枢元主标图标。v2.0.1：修复无盘符 U 盘写入被拒。
 
-### Linux（v2.1.1）
+### Linux（v2.1.2）
 
 ```bash
-sha256sum -c shuyuan-usb-maker-linux-v2.1.1.tar.gz.sha256
-tar -xzf shuyuan-usb-maker-linux-v2.1.1.tar.gz
-cd shuyuan-usb-maker-linux-v2.1.1
+sha256sum -c shuyuan-usb-maker-linux-v2.1.2.tar.gz.sha256
+tar -xzf shuyuan-usb-maker-linux-v2.1.2.tar.gz
+cd shuyuan-usb-maker-linux-v2.1.2
 ./install.sh                 # 安装到 ~/.local，不需要 root
 shuyuan-usb-maker --gui      # 图形界面需要 zenity；无 zenity 自动回退终端
 ```
@@ -71,9 +74,9 @@ shuyuan-usb-maker --gui      # 图形界面需要 zenity；无 zenity 自动回�
 - 安全校验：整盘、拒绝 loop/ram/zram/sr/dm/md/nbd、默认仅 USB、拒绝已挂载/swap/LVM/LUKS/RAID/ZFS/BCache、排除 `/ /boot /boot/efi /home /usr /var` 根盘、容量 ≥ 4 GiB、镜像不在目标盘上；写入后 `partprobe`/`sgdisk` 检查 p1 `EF00`。
 - 详见 [`scripts/installer/linux/README.md`](../../scripts/installer/linux/README.md)。
 
-### macOS 11+（v2.1.1）
+### macOS 11+（v2.1.2）
 
-1. 解压 `shuyuan-usb-maker-macos-v2.1.1.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
+1. 解压 `shuyuan-usb-maker-macos-v2.1.2.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
 2. 首次打开未签名应用：右键 → 打开 → 确认打开；或执行 `xattr -dr com.apple.quarantine ShuyuanUsbMaker.app`。
 3. 应用流程：启动警告（含关闭 Secure Boot 与 CSM 提示）→ 选择 `.img` → 内置 Perl 校验器校验（SHA-256、GPT 主/备头 CRC32、分区表项 CRC32、p1 `EF00`）→ `diskutil list external physical` 枚举外接整盘 → 选择目标盘 → 写入前再次提醒（摘要含上机启动提示）→ 输入 `INSTALL` → 管理员授权（`osascript ... with administrator privileges`）→ `diskutil unmountDisk force` + `dd` 写 `/dev/rdiskN` → `shasum -a 256` 读回校验 → `diskutil list` 检查 `1: EFI EFI` → 成功后 `diskutil eject` 并提示“制作完成”。
 4. 未签名、未公证；尚未在真实 macOS + 真 U 盘上实测 GUI 写入（已在 WSL 做脚本语法与稀疏 fixture 校验测试）。
@@ -90,10 +93,10 @@ shuyuan-usb-maker --gui      # 图形界面需要 zenity；无 zenity 自动回�
 ## 通用注意
 
 - **写入会清空整个 U 盘**（含所有分区与数据），操作前先备份。
-- 本工具**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取。真实镜像参考：2,949,661,184 B，SHA-256 `5a758bbc614482caf4d8350387e9a3e5924a6cd3e82196a70b44871f294a50a7`。镜像 p1 的 FAT32 根目录已内置 `.VolumeIcon.ico` + `autorun.inf`（卷标 `SHUYUAN_OS`），用新版镜像写盘后 Windows 资源管理器会显示枢元主标；旧盘需重新写入才生效。
+- 本工具**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取，并以镜像旁路 `.sha256` 为准（写盘前工具会强制比对）。镜像 p1 的 FAT32 根目录已内置 `.VolumeIcon.ico` + `autorun.inf`（卷标 `SHUYUAN_OS`），用新版镜像写盘后 Windows 资源管理器会显示枢元主标；旧盘需重新写入才生效。
 - 写入必须保持 **GPT 分区表**、目标机 UEFI 选带 `UEFI:` 前缀的 U 盘；关闭 Secure Boot 与 CSM。镜像未签名，开启 Secure Boot 会拒绝启动。
 - Windows exe 与 macOS app 均未做代码签名；Linux 为脚本包；OpenHarmony 为未签名 HAP。
-- 三端 v2.1.1 的实现边界：Linux 未在真实桌面 + 真 U 盘实测 GUI/写入；macOS 未在真实 macOS 实测；OpenHarmony 未在真机 + 真 U 盘实测（模拟器无真实 USB 大容量设备）。
+- 实现边界：Linux 未在真实桌面 + 真 U 盘实测 GUI/写入；macOS 未在真实 macOS 实测；OpenHarmony 未在真机 + 真 U 盘实测（模拟器无真实 USB 大容量设备）。
 
 ## 更多
 

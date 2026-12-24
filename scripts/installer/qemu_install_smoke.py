@@ -66,8 +66,11 @@ def _read_at(f, offset, size, file_size):
     return data
 
 
-def inspect_target_image(target):
-    """Host-side verification of the installed target disk (GPT + p7 ext4 + target GRUB)."""
+def inspect_target_image(target, diskname="nvme0n1"):
+    """Host-side verification of the installed target disk (GPT + p7 ext4 + target GRUB).
+
+    diskname is the Linux block-device basename of the installed disk; the target
+    grub.cfg must reference <diskname>p2/p3/p7 (multi-disk installs retarget it)."""
     checks = {}
     try:
         with open(target, "rb") as f:
@@ -163,9 +166,16 @@ def inspect_target_image(target):
                 if p1_first <= p1_last:
                     length = min((p1_last - p1_first + 1) * 512, 128 * 1024 * 1024)
                     p1 = _read_at(f, p1_first * 512, length, file_size)
-                checks["target_p1_grub_nvme_cfg"] = (
-                    p1 is not None and b"nvme0n1p2" in p1 and b"vmlinux.efi" in p1
+                dn = diskname.encode("ascii")
+                grub_ok = (
+                    p1 is not None
+                    and all((dn + ("p%d" % n).encode()) in p1 for n in (2, 3, 7))
+                    and b"vmlinux.efi" in p1
                 )
+                if diskname != "nvme0n1":
+                    # 改写后不得残留旧盘名，否则可能挂到另一块盘的数据分区。
+                    grub_ok = grub_ok and (b"nvme0n1p" not in p1)
+                checks["target_p1_grub_nvme_cfg"] = grub_ok
         return checks
     except (OSError, ValueError, struct.error, OverflowError):
         checks.setdefault("target_gpt_primary", False)
@@ -618,6 +628,7 @@ def execute(args):
             "multi_disk_both_listed": ("candidate target: /dev/nvme0n1" in text and
                                        "candidate target: /dev/nvme1n1" in text),
             "multi_disk_selected_second": "selected target: /dev/nvme1n1" in text,
+            "multi_disk_grub_retargeted": ("sy-efi-grub: patched=6 p2=2 p3=2 p7=2 verify=ok" in text),
         }
         for k, v in md_checks.items():
             print("check %-32s %s" % (k, "PASS" if v else "FAIL"), flush=True)
@@ -649,7 +660,7 @@ def execute(args):
             return 1
         target = installed[0]
     print("== post-install host checks on target image ==", flush=True)
-    post_checks = inspect_target_image(target)
+    post_checks = inspect_target_image(target, "nvme1n1" if args.multi_disk else "nvme0n1")
     usb_checks = inspect_usb_logs(args.usb, "")
     if usb_checks.get("usb_log_tools_available") and usb_checks.get("usb_log_esp_found"):
         # 成功安装不写报告包：避免把日志塞进正式安装 U 盘。
@@ -660,19 +671,33 @@ def execute(args):
         return 1
 
     print("== stage 2: target-only NVMe boot ==", flush=True)
-    boot_args = base + [
-        "-drive", "if=none,id=nvme0,format=raw,file=" + target,
-        "-device", "nvme,drive=nvme0,serial=syos0001",
-    ]
+    # 多盘安装到 nvme1n1 且 grub.cfg 已按目标盘改写：二阶段启动保持同样的盘序
+    # （nvme0=诱饵，nvme1=目标），否则目标盘会枚举成 nvme0n1 与 grub.cfg 不符。
+    boot_disk = "nvme1n1" if args.multi_disk else "nvme0n1"
+    if args.multi_disk:
+        boot_args = base + [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + decoy,
+            "-device", "nvme,drive=nvme0,serial=syos0000",
+            "-drive", "if=none,id=nvme1,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme1,serial=syos0001",
+        ]
+    else:
+        boot_args = base + [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme0,serial=syos0001",
+        ]
     text2, rc2, timed_out2 = run_qemu(boot_args, boot_log, args.boot_timeout, [],
                                       stop_tokens=["Start init second stage"])
     print("stage2 rc=%s timed_out=%s log=%s" % (rc2, timed_out2, boot_log), flush=True)
     checks = {
         "kernel_6_6_76": "Linux version 6.6.76" in text2,
         "target_grub_or_kernel_loaded": ("Loading Linux" in text2) or ("Linux version 6.6.76" in text2),
-        "nvme_p2_usr_no_fail": ("nvme0n1p2" in text2) and ("Mount device /dev/block/nvme0n1p2 to /usr failed" not in text2),
-        "nvme_p3_vendor_no_fail": ("nvme0n1p3" in text2) and ("Mount device /dev/block/nvme0n1p3 to /vendor failed" not in text2),
-        "nvme_p7_data_no_fail": ("nvme0n1p7" in text2) and ("Mount device /dev/block/nvme0n1p7 to /data failed" not in text2),
+        "nvme_p2_usr_no_fail": ((boot_disk + "p2") in text2) and
+                                (("Mount device /dev/block/" + boot_disk + "p2 to /usr failed") not in text2),
+        "nvme_p3_vendor_no_fail": ((boot_disk + "p3") in text2) and
+                                  (("Mount device /dev/block/" + boot_disk + "p3 to /vendor failed") not in text2),
+        "nvme_p7_data_no_fail": ((boot_disk + "p7") in text2) and
+                                (("Mount device /dev/block/" + boot_disk + "p7 to /data failed") not in text2),
         "second_stage_reached": "Start init second stage" in text2,
     }
     for k, v in checks.items():

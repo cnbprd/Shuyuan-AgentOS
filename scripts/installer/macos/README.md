@@ -1,18 +1,18 @@
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.1）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.2）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + AppleScript 弹窗 + `diskutil` + `dd`），与 Windows v2.0.5 的交互流程对齐。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + AppleScript 弹窗 + `diskutil` + `dd`），与 Windows v2.0.6 的交互流程对齐。
 
 ## 下载与首次打开
 
 从仓库 `downloads/usb-maker/` 获取：
 
-- `shuyuan-usb-maker-macos-v2.1.1.zip`
-- `shuyuan-usb-maker-macos-v2.1.1.zip.sha256`
+- `shuyuan-usb-maker-macos-v2.1.2.zip`
+- `shuyuan-usb-maker-macos-v2.1.2.zip.sha256`
 
 校验（macOS 自带 `shasum`）：
 
 ```bash
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.2.zip.sha256
 ```
 
 解压后把 `ShuyuanUsbMaker.app` 拖到“应用程序”（或任意目录）。本应用**未做 Apple 开发者签名和公证**，首次打开时 Gatekeeper 可能提示“无法验证开发者”：
@@ -57,7 +57,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.1.zip.sha256
 
 ```bash
 python3 scripts/installer/macos/build-macos-package.py
-# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.1.zip 及 .sha256
+# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.2.zip 及 .sha256
 ```
 
 脚本会从品牌 Logo 生成 `.icns`、同步内置校验器，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位。

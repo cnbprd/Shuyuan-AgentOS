@@ -102,10 +102,18 @@ if [[ -L "$FLASH_TOOL_DIR" || ! -d "$FLASH_TOOL_DIR" ]]; then
 fi
 INIT_SRC="$SCRIPT_DIR/init.sh"
 SYGPT_SRC="$SCRIPT_DIR/sy-gpt.c"
+SYREBOOT_SRC="$SCRIPT_DIR/sy-reboot.c"
+SYEFI_SRC="$SCRIPT_DIR/sy-efi-grub.c"
+SYUI_SRC="$SCRIPT_DIR/ui/sy-yingshi-ui.c"
+SYUI_FONT_H="$SCRIPT_DIR/ui/sy-yingshi-font.h"
 require_regular_nonempty "$RAMDISK" "基础 ramdisk"
 require_regular_nonempty "$PART_CFG" "partition_config.json"
 require_regular_nonempty "$INIT_SRC" "init.sh"
 require_regular_nonempty "$SYGPT_SRC" "sy-gpt.c"
+require_regular_nonempty "$SYREBOOT_SRC" "sy-reboot.c"
+require_regular_nonempty "$SYEFI_SRC" "sy-efi-grub.c"
+require_regular_nonempty "$SYUI_SRC" "sy-yingshi-ui.c"
+require_regular_nonempty "$SYUI_FONT_H" "sy-yingshi-font.h（请先运行 ui/gen_font_atlas.py 生成）"
 
 GCC="${CROSS_COMPILE:-$OH_ROOT/prebuilts/gcc/linux-x86/loongarch64/gcc-loongarch64-linux-gnu/bin/loongarch64-unknown-linux-gnu-}gcc"
 if has_newline "$GCC"; then
@@ -144,7 +152,7 @@ MODULE_SPECS=(
   "fs/fat/fat.ko"
   "fs/fat/vfat.ko"
 )
-PROTECTED_INPUTS=("$RAMDISK" "$PART_CFG" "$INIT_SRC" "$SYGPT_SRC" "$TOOL_A" "$TOOL_B")
+PROTECTED_INPUTS=("$RAMDISK" "$PART_CFG" "$INIT_SRC" "$SYGPT_SRC" "$SYREBOOT_SRC" "$SYUI_SRC" "$SYUI_FONT_H" "$TOOL_A" "$TOOL_B")
 for item in "${LIB_SRC_DIRS[@]}"; do
   PROTECTED_INPUTS+=("${item#*|}")
 done
@@ -335,19 +343,26 @@ for spec in "${MODULE_SPECS[@]}"; do
 done
 ls -l "$MODDIR"
 
-echo "[4/7] sy-gpt (freestanding LoongArch64)"
+echo "[4/7] sy-gpt + sy-yingshi-ui + sy-reboot + sy-efi-grub (freestanding LoongArch64)"
 ensure_rootfs_dir "$ROOTFS/bin"
-SYGPT_DST="$ROOTFS/bin/sy-gpt"
-ensure_rootfs_slot "$SYGPT_DST"
-rm -f -- "$SYGPT_DST"
-if ! "$GCC" -O2 -fno-builtin -ffreestanding -fno-stack-protector -fno-pie -no-pie \
-    -nostdlib -static -Wl,-e,_start -o "$SYGPT_DST" "$SYGPT_SRC"; then
-  fail "编译 sy-gpt 失败"
-fi
-if [[ -L "$SYGPT_DST" || ! -f "$SYGPT_DST" || ! -s "$SYGPT_DST" ]]; then
-  fail "sy-gpt 编译输出异常（缺失/符号链接/空文件）"
-fi
-chmod 0755 -- "$SYGPT_DST"
+compile_freestanding() {
+  local src="$1" dst="$2" label="$3"
+  shift 3
+  ensure_rootfs_slot "$dst"
+  rm -f -- "$dst"
+  if ! "$GCC" -O2 -fno-builtin -ffreestanding -fno-stack-protector -fno-pie -no-pie \
+      -nostdlib -static -Wl,-e,_start "$@" -o "$dst" "$src"; then
+    fail "编译 $label 失败"
+  fi
+  if [[ -L "$dst" || ! -f "$dst" || ! -s "$dst" ]]; then
+    fail "$label 编译输出异常（缺失/符号链接/空文件）"
+  fi
+  chmod 0755 -- "$dst"
+}
+compile_freestanding "$SYGPT_SRC" "$ROOTFS/bin/sy-gpt" "sy-gpt"
+compile_freestanding "$SYREBOOT_SRC" "$ROOTFS/bin/sy-reboot" "sy-reboot"
+compile_freestanding "$SYEFI_SRC" "$ROOTFS/bin/sy-efi-grub" "sy-efi-grub"
+compile_freestanding "$SYUI_SRC" "$ROOTFS/bin/sy-yingshi-ui" "sy-yingshi-ui" -I"$SCRIPT_DIR/ui" -Wno-unused-function -Wno-unused-variable
 
 echo "[5/7] e2fsprogs from OH staging + musl libs"
 TOOL_A_DST="$ROOTFS/bin/mke2fs"
@@ -517,7 +532,7 @@ fi
 if ! ARCHIVE_LIST="$(gzip -dc "$STAGE_OUT" | cpio -t --quiet 2>/dev/null)"; then
   fail "校验 gzip cpio 打包结果失败，保留原有输出"
 fi
-for required_entry in init etc/sy-layout bin/sy-gpt; do
+for required_entry in init etc/sy-layout bin/sy-gpt bin/sy-yingshi-ui bin/sy-reboot bin/sy-efi-grub; do
   case $'\n'"$ARCHIVE_LIST"$'\n' in
     *$'\n'"$required_entry"$'\n'*) ;;
     *) fail "打包结果缺少关键文件 $required_entry，保留原有输出" ;;

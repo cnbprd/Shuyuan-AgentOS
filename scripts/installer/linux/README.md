@@ -1,15 +1,15 @@
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.1）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.2）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。界面逻辑与 Windows 版 `shuyuan-usb-maker.exe` v2.0.5 对齐，但使用 Bash + 系统自带工具实现，不依赖 .NET。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。界面逻辑与 Windows 版 `shuyuan-usb-maker.exe` v2.0.6 对齐，但使用 Bash + 系统自带工具实现，不依赖 .NET。
 
 ## 下载与安装
 
-从仓库 `downloads/usb-maker/` 获取 `shuyuan-usb-maker-linux-v2.1.1.tar.gz` 和 `.sha256`：
+从仓库 `downloads/usb-maker/` 获取 `shuyuan-usb-maker-linux-v2.1.2.tar.gz` 和 `.sha256`：
 
 ```bash
-sha256sum -c shuyuan-usb-maker-linux-v2.1.1.tar.gz.sha256
-tar -xzf shuyuan-usb-maker-linux-v2.1.1.tar.gz
-cd shuyuan-usb-maker-linux-v2.1.1
+sha256sum -c shuyuan-usb-maker-linux-v2.1.2.tar.gz.sha256
+tar -xzf shuyuan-usb-maker-linux-v2.1.2.tar.gz
+cd shuyuan-usb-maker-linux-v2.1.2
 ./install.sh                 # 安装到 ~/.local（不需要 root）
 ```
 

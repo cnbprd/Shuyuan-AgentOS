@@ -2,13 +2,13 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.1）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.2）
 # 双击 .app 启动：osascript 弹窗 + diskutil 枚举外接整盘 + raw DD 写入 + 读回 SHA-256 校验。
 # 镜像校验优先使用内置 Perl 校验器（macOS 自带 /usr/bin/perl），无 Perl 时降级为 shasum + GPT 签名检查。
 # 本脚本不使用任何第三方依赖；写入通过 osascript “以管理员身份运行” 提权。
 set -u
 
-VERSION="2.1.1"
+VERSION="2.1.2"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RES_DIR="$(cd "${HERE}/../Resources" 2>/dev/null && pwd || echo "${HERE}")"
 SELF="${HERE}/$(basename "$0")"

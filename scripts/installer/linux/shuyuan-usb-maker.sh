@@ -2,14 +2,14 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.1）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.2）
 # 默认把 shuyuan-install-usb.img 以 raw DD 模式写入整块 USB U 盘。
 # 功能：自动发现 USB 整盘并排除系统盘、镜像 SHA-256 + GPT CRC32 + p1 EF00 校验、
 #       启动警告、INSTALL 二次确认、写入进度、默认写后读回 SHA-256 校验、
 #       可选 zenity 图形界面（--gui）。
 set -euo pipefail
 
-VERSION="2.1.1"
+VERSION="2.1.2"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"

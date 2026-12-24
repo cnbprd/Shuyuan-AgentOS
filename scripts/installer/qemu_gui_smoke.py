@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+"""QEMU LoongArch graphical installer (营室) end-to-end smoke driver.
+
+Stage 1 boots the installer USB with a blank NVMe target disk, a bochs-display
+framebuffer, a USB keyboard and a USB tablet.  It drives the four-act graphical
+flow entirely through QMP injected input events (no serial typing):
+
+  1. 营室启卷 (boot)  -> waits until init hands over to the disk-select scene
+  2. 疆界勘定 (disks) -> Tab moves focus to 「一键立国」, Enter opens confirm;
+                         on confirm Enter must NOT confirm (default focus is 止),
+                         then a real pointer click on 「准 / 继续」 proceeds
+  3. 铸基 (install)    -> progress monotic, install log overlay opens/closes
+  4. 大政归位 (done)   -> Tab/Enter on 「立即重启」 requests reboot via sy-reboot
+
+Stage 2 boots ONLY the NVMe target disk and verifies the target GRUB reaches
+the second-stage init (p2/p3/p7 mounts).
+
+All writes go to regular image files in the work directory; no host block
+device is opened.  QEMU closed-loop evidence only: 3A6000 real-board USB boot
+and installation remain unverified.
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import qemu_install_smoke as smoke  # noqa: E402
+
+QEMU = os.environ.get("QEMU_BIN") or shutil.which("qemu-system-loongarch64") or "/usr/local/bin/qemu-system-loongarch64"
+EFI_FW = os.environ.get("EFI_FW") or "/usr/share/edk2/loongarch64/QEMU_EFI.fd"
+
+# 1280x800 layout constants mirrored from sy-yingshi-ui.c layout_build().
+SCREEN_W = 1280
+SCREEN_H = 800
+
+
+class GuiSmokeError(Exception):
+    pass
+
+
+def fail(msg):
+    raise GuiSmokeError(msg)
+
+
+class QemuSession:
+    """Run QEMU with a QMP socket, serial capture thread and helper waits."""
+
+    def __init__(self, args, log_path, sock_path):
+        self.log_path = log_path
+        self.sock_path = sock_path
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        self.p = subprocess.Popen([QEMU] + args, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  bufsize=0)
+        self.chunks = []
+        self.lock = threading.Lock()
+        self.logf = open(log_path, "wb")
+        self.reader = threading.Thread(target=self._read_loop, daemon=True)
+        self.reader.start()
+        self.qmp = None
+
+    def _read_loop(self):
+        while True:
+            try:
+                b = self.p.stdout.read(4096)
+            except Exception:
+                break
+            if not b:
+                break
+            with self.lock:
+                self.chunks.append(b)
+            self.logf.write(b)
+            self.logf.flush()
+
+    def text(self):
+        with self.lock:
+            return b"".join(self.chunks).decode("utf-8", "replace")
+
+    def mark(self):
+        with self.lock:
+            return len(self.chunks)
+
+    def text_since(self, mark):
+        with self.lock:
+            return b"".join(self.chunks[mark:]).decode("utf-8", "replace")
+
+    def wait_for(self, needle, timeout, mark=0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if needle in self.text_since(mark):
+                return True
+            if self.p.poll() is not None:
+                return needle in self.text_since(mark)
+            time.sleep(0.25)
+        return False
+
+    def wait_scene(self, scene, timeout, mark=0):
+        return self.wait_for("SY_UI_STATE scene=%s " % scene, timeout, mark)
+
+    def connect_qmp(self, timeout=15):
+        end = time.time() + timeout
+        while True:
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.connect(self.sock_path)
+                break
+            except OSError:
+                if time.time() > end:
+                    raise
+                time.sleep(0.2)
+        self.qmp = Qmp(s)
+
+    def screendump(self, path):
+        if os.path.exists(path):
+            os.unlink(path)
+        r = self.qmp.cmd("screendump", {"filename": path})
+        if "return" not in r:
+            fail("screendump failed: %r" % (r,))
+        return path
+
+    def stop(self, timeout=10):
+        if self.p.poll() is None:
+            self.p.terminate()
+            try:
+                self.p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                self.p.kill()
+                self.p.wait()
+        try:
+            self.logf.close()
+        except Exception:
+            pass
+
+    def serial_tail(self, n=40):
+        lines = [ln for ln in self.text().splitlines() if ln.strip()]
+        return "\n".join(lines[-n:])
+
+
+class Qmp:
+    def __init__(self, sock):
+        self.s = sock
+        self.f = sock.makefile("rwb")
+        self._readline()
+        self.cmd("qmp_capabilities")
+
+    def _readline(self):
+        line = self.f.readline()
+        if not line:
+            raise GuiSmokeError("QMP connection closed")
+        return json.loads(line.decode())
+
+    def cmd(self, execute, arguments=None):
+        msg = {"execute": execute}
+        if arguments is not None:
+            msg["arguments"] = arguments
+        self.f.write((json.dumps(msg) + "\n").encode())
+        self.f.flush()
+        while True:
+            r = self._readline()
+            if "return" in r or "error" in r:
+                return r
+
+    def events(self, events):
+        r = self.cmd("input-send-event", {"events": events})
+        if "return" not in r:
+            fail("input-send-event failed: %r" % (r,))
+        return r
+
+    def key(self, qcode, hold=0.12):
+        self.events([{"type": "key", "data": {"down": True, "key": {"type": "qcode", "data": qcode}}}])
+        time.sleep(hold)
+        self.events([{"type": "key", "data": {"down": False, "key": {"type": "qcode", "data": qcode}}}])
+
+    def _abs(self, px, py):
+        self.events([
+            {"type": "abs", "data": {"axis": "x", "value": 0}},
+            {"type": "abs", "data": {"axis": "y", "value": 0}},
+        ])
+        time.sleep(0.05)
+        self.events([
+            {"type": "abs", "data": {"axis": "x", "value": px}},
+            {"type": "abs", "data": {"axis": "y", "value": py}},
+        ])
+
+    def move_mouse(self, x, y, w=SCREEN_W, h=SCREEN_H):
+        px = max(1, min(32766, int(round((x - 0.5) * 32767.0 / (w - 1)))))
+        py = max(1, min(32766, int(round((y - 0.5) * 32767.0 / (h - 1)))))
+        self._abs(px, py)
+        time.sleep(0.35)
+
+    def click(self, x, y, w=SCREEN_W, h=SCREEN_H, settle=0.5):
+        self.move_mouse(x, y, w, h)
+        self.events([{"type": "btn", "data": {"down": True, "button": "left"}}])
+        time.sleep(0.12)
+        self.events([{"type": "btn", "data": {"down": False, "button": "left"}}])
+        time.sleep(settle)
+
+
+def convert_ppm(ppm, png):
+    try:
+        from PIL import Image
+    except Exception:
+        return False
+    if not os.path.exists(ppm):
+        return False
+    Image.open(ppm).save(png)
+    return True
+
+
+def frame_bright_score(ppm_path):
+    """Rank a screendump by how many near-white glyph pixels it contains.
+
+    Animated scenes (rotating taiji) rewrite the whole framebuffer every ~110 ms,
+    so two consecutive screendumps are never identical; the old "wait until two
+    captures match" loop always timed out and could keep a torn half-frame
+    (missing header/title/buttons). A torn frame is missing elements drawn later
+    in the frame, so it has fewer bright pixels than a complete one."""
+    with open(ppm_path, "rb") as f:
+        data = f.read()
+    if not data.startswith(b"P6"):
+        return -1
+    idx = 0
+    for _ in range(3):
+        nl = data.find(b"\n", idx)
+        if nl < 0:
+            return -1
+        idx = nl + 1
+    px = data[idx:]
+    table = bytes(1 if v >= 0xC0 else 0 for v in range(256))
+    return px[0::3].translate(table).count(1)
+
+
+def snapshot(sess, out_dir, name, prefix):
+    ppm = os.path.join(out_dir, name + ".ppm")
+    png = os.path.join(out_dir, name + ".png")
+    # 连抓 5 帧，取亮像素最多（最完整）的一帧：对静态场景是幂等的，
+    # 对动画场景可以避免直接落到半帧/撕裂帧上。
+    best = None
+    best_score = -1
+    for _ in range(5):
+        sess.screendump(ppm)
+        time.sleep(0.18)
+        score = frame_bright_score(ppm)
+        if score > best_score:
+            with open(ppm, "rb") as f:
+                best = f.read()
+            best_score = score
+    if best is not None:
+        with open(ppm, "wb") as f:
+            f.write(best)
+    if not convert_ppm(ppm, png):
+        png = ppm
+    print("%s screenshot=%s size=%d score=%d" % (prefix, png, os.path.getsize(ppm), best_score), flush=True)
+    return png
+
+
+def confirm_button_center(w=SCREEN_W, h=SCREEN_H):
+    """Mirror sy-yingshi-ui.c layout_build() confirm-scene button geometry."""
+    mw = min(w * 7 // 10, 980)
+    mx0 = (w - mw) // 2
+    my1 = h * 82 // 100
+    gap = w // 40
+    bw = (mw - gap * 3 - 12) // 2
+    bh = max(18, min(28, h // 30)) + h // 22
+    by = my1 - bh - h // 18
+    x0 = mx0 + mw - gap - bw
+    return x0 + bw // 2, by + bh // 2, (x0, by, x0 + bw, by + bh)
+
+
+def log_button_center(w=SCREEN_W, h=SCREEN_H):
+    """「查看详情」 button under the install progress."""
+    px = max(13, min(21, h // 44))
+    text_w = 4 * (px + 2)  # approximate text width; click region is generous
+    lw = text_w + 20
+    x0 = (w - lw) // 2
+    y0 = h * 86 // 100
+    return x0 + lw // 2, y0 + (px + 10) // 2
+
+
+def build_stage1_args(usb, target, sock_path):
+    return [
+        "-M", "virt", "-smp", "2", "-m", "1024", "-cpu", "la464-loongarch-cpu",
+        "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
+        "-qmp", "unix:%s,server=on,wait=off" % sock_path,
+        "-device", "qemu-xhci,id=xhci",
+        "-drive", "if=none,id=usbstick,format=raw,file=" + usb,
+        "-device", "usb-storage,drive=usbstick,bus=xhci.0",
+        "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+        "-device", "nvme,drive=nvme0,serial=syos0001",
+        "-device", "bochs-display",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-device", "usb-tablet,bus=xhci.0",
+    ]
+
+
+def build_stage2_args(target):
+    return [
+        "-M", "virt", "-smp", "3", "-m", "1024", "-cpu", "la464-loongarch-cpu",
+        "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
+        "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+        "-device", "nvme,drive=nvme0,serial=syos0001",
+    ]
+
+
+def run_stage2(target, work_dir, timeout):
+    log_path = os.path.join(work_dir, "stage2.log")
+    args = build_stage2_args(target)
+    sess = QemuSession(args, log_path, os.path.join(work_dir, "stage2-unused.sock"))
+    try:
+        reached = sess.wait_for("Start init second stage", timeout)
+    finally:
+        sess.stop()
+    text = sess.text()
+    checks = {
+        "kernel_6_6_76": "Linux version 6.6.76" in text,
+        "target_grub_or_kernel_loaded": ("Loading Linux" in text) or ("Linux version 6.6.76" in text),
+        "nvme_p2_usr_no_fail": ("nvme0n1p2" in text) and ("Mount device /dev/block/nvme0n1p2 to /usr failed" not in text),
+        "nvme_p3_vendor_no_fail": ("nvme0n1p3" in text) and ("Mount device /dev/block/nvme0n1p3 to /vendor failed" not in text),
+        "nvme_p7_data_no_fail": ("nvme0n1p7" in text) and ("Mount device /dev/block/nvme0n1p7 to /data failed" not in text),
+        "second_stage_reached": reached,
+    }
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        print("---- stage2 serial tail ----\n" + sess.serial_tail(60), flush=True)
+    return all(checks.values())
+
+
+def execute(args):
+    usb = smoke.validate_regular_file(args.usb, "--usb")
+    work = smoke.validate_work_dir(args.work_dir)
+    os.makedirs(work, exist_ok=True)
+    if args.screens_dir:
+        os.makedirs(args.screens_dir, exist_ok=True)
+    shots = os.path.abspath(args.screens_dir) if args.screens_dir else work
+    target = os.path.join(work, "target.img")
+    target_bytes = int(args.target_gib * 1024 * 1024 * 1024)
+    if args.recreate_target and os.path.exists(target):
+        os.unlink(target)
+    if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
+        # New sparse file: never reuse a stale installed image for the GUI flow.
+        with open(target, "wb") as f:
+            f.truncate(target_bytes)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    args_dict = {"usb_bytes": usb, "target_bytes": target_bytes}
+    print("GUI smoke: usb=%s (%d bytes) target=%s (%s GiB)" % (args.usb, usb, target, args.target_gib), flush=True)
+
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path), log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 -> 幕二 疆界勘定 (payload SHA-256 verification under TCG is slow)
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-disks", "ACT2")
+
+        # Tab: 刷新 -> 一键立国 ; Enter triggers install request -> confirm scene
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        snapshot(sess, shots, "02-disks-focus-install", "ACT2")
+        sess.qmp.key("ret")
+        if not sess.wait_scene("confirm", 20, mark):
+            fail("Tab+Enter on disks did not reach confirm scene; serial tail:\n" + sess.serial_tail(30))
+        print("scene confirm reached via keyboard Tab+Enter", flush=True)
+        time.sleep(0.6)
+        snapshot(sess, shots, "03-confirm", "ACT3")
+
+        # Safety: on confirm the default focus is 「止 / 返回」; keyboard Enter must
+        # never confirm.  It should trigger 止 and return to disks scene.
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        returned = sess.wait_scene("disks", 15, mark)
+        time.sleep(0.8)
+        snapshot(sess, shots, "04-confirm-enter-returned-disks", "ACT3")
+        checks["confirm_keyboard_enter_cannot_confirm"] = returned
+        checks["confirm_scene_after_enter_not_install"] = "scene=install" not in sess.text_since(mark)
+        print("confirm Enter -> returned to disks: %s" % returned, flush=True)
+        if not returned:
+            fail("keyboard Enter on confirm did not return to disks (safety check); serial tail:\n" + sess.serial_tail(30))
+
+        # Re-open confirm with keyboard and physically click 「准 / 继续」.
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("confirm", 20, mark):
+            fail("second Tab+Enter did not reach confirm scene")
+        time.sleep(0.6)
+        cx, cy, rect = confirm_button_center()
+        print("clicking confirm button center=(%d,%d) rect=%s" % (cx, cy, rect), flush=True)
+        mark = sess.mark()
+        sess.qmp.click(cx, cy)
+        if not sess.wait_scene("install", 25, mark):
+            fail("pointer click on 准 / 继续 did not enter install scene; serial tail:\n" + sess.serial_tail(30))
+        checks["confirm_mouse_click_starts_install"] = True
+        print("scene install reached via physical pointer click", flush=True)
+        time.sleep(1.0)
+        snapshot(sess, shots, "05-install-start", "ACT3")
+
+        # Log detail overlay: open, screenshot, close via Enter (keyboard_key closes when shown).
+        time.sleep(3.0)
+        lx, ly = log_button_center()
+        sess.qmp.click(lx, ly, settle=0.8)
+        snapshot(sess, shots, "06-install-log-overlay", "ACT3")
+        sess.qmp.key("ret")
+        time.sleep(0.4)
+        snapshot(sess, shots, "07-install-after-log-close", "ACT3")
+
+        # Progress monotonic check while install runs.
+        prog_seen = []
+        deadline = time.time() + args.install_timeout
+        last_state_len = 0
+        done = False
+        shot_mid = False
+        while time.time() < deadline:
+            txt = sess.text()
+            lines = [ln for ln in txt.splitlines() if ln.startswith("SY_UI_STATE scene=install ")]
+            for ln in lines[last_state_len:]:
+                try:
+                    prog_seen.append(int(ln.split("progress=")[1].split()[0]))
+                except Exception:
+                    pass
+            last_state_len = len(lines)
+            if "SY_UI_STATE scene=done " in txt:
+                done = True
+                break
+            if "SY_UI_STATE scene=fail " in txt:
+                fail("installer entered fail scene; serial tail:\n" + sess.serial_tail(50))
+            if not shot_mid and prog_seen and max(prog_seen) >= 30:
+                time.sleep(0.3)
+                snapshot(sess, shots, "08-install-mid", "ACT3")
+                shot_mid = True
+            if sess.p.poll() is not None:
+                break
+            time.sleep(0.5)
+        checks["install_reached_done_scene"] = done
+        checks["install_progress_monotonic"] = bool(prog_seen) and all(
+            b >= a for a, b in zip(prog_seen, prog_seen[1:]))
+        checks["install_progress_advanced"] = bool(prog_seen) and max(prog_seen) >= 90
+        print("install progress samples: %s" % prog_seen, flush=True)
+        if not done:
+            fail("install did not reach done scene within %ss; serial tail:\n%s" % (args.install_timeout, sess.serial_tail(50)))
+        time.sleep(0.8)
+        snapshot(sess, shots, "09-done", "ACT4")
+        done_state = sess.text()
+        checks["done_state_progress_100"] = "SY_UI_STATE scene=done target=1 progress=100" in done_state
+
+        # Tab: 暂不重启 -> 立即重启 ; Enter requests reboot -> sy-reboot -> QEMU exits (-no-reboot)
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        snapshot(sess, shots, "10-done-focus-reboot", "ACT4")
+        sess.qmp.key("ret")
+        reboot_req = sess.wait_for("SY_REBOOT_REQUESTED", 20, mark)
+        checks["done_enter_requests_reboot"] = reboot_req
+        print("reboot requested: %s" % reboot_req, flush=True)
+        time.sleep(2.0)
+        if sess.p.poll() is None:
+            # Give the kernel reset a moment, then stop the VM ourselves.
+            try:
+                sess.p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        checks["qemu_reset_or_exit_after_sy_reboot"] = sess.p.poll() is not None
+        print("qemu exited after reboot request: %s (rc=%s)" % (sess.p.poll() is not None, sess.p.poll()), flush=True)
+        snapshot_text = sess.text()
+        checks["serial_no_install_fail"] = "SY_INSTALL_FAIL" not in snapshot_text
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(60), flush=True)
+        return 1
+
+    print("== post-install host checks on target image ==", flush=True)
+    post = smoke.inspect_target_image(target)
+    checks.update(post)
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+
+    if args.skip_stage2:
+        print("GUI_SMOKE_STAGE1_OK (stage2 skipped; QEMU flow only, 3A6000 real-board boot unverified)", flush=True)
+        return 0
+
+    print("== stage 2: target-only NVMe boot ==", flush=True)
+    if not run_stage2(target, work, args.boot_timeout):
+        return 1
+    print("QEMU_GUI_SMOKE_OK (four-act GUI flow + target-only stage2; QEMU closed loop only; "
+          "3A6000 real-board USB boot/install remains unverified)", flush=True)
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--usb", required=True)
+    ap.add_argument("--work-dir", required=True)
+    ap.add_argument("--screens-dir", default=None)
+    ap.add_argument("--target-gib", type=float, default=12.0)
+    ap.add_argument("--recreate-target", action="store_true")
+    ap.add_argument("--select-timeout", type=int, default=480)
+    ap.add_argument("--install-timeout", type=int, default=2400)
+    ap.add_argument("--boot-timeout", type=int, default=180)
+    ap.add_argument("--skip-stage2", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        return execute(args)
+    except (GuiSmokeError, smoke.SmokeError) as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print("ERROR: %s" % (exc.strerror or exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

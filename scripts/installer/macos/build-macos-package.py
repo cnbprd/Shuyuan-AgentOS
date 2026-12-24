@@ -5,7 +5,7 @@
 
 - 从 assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png 生成 .icns；
 - 同步 common/shuyuan-verify-image.pl 到 app Resources；
-- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.1.zip（并在 zip 中保留可执行位），
+- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.2.zip（并在 zip 中保留可执行位），
   同时写入 .sha256 与 release/installer/macos/ 副本。
 """
 from __future__ import annotations
@@ -25,11 +25,11 @@ REPO_ROOT = HERE.parents[2]
 APP_SRC = HERE / "ShuyuanUsbMaker.app"
 COMMON_PL = REPO_ROOT / "scripts" / "installer" / "common" / "shuyuan-verify-image.pl"
 LOGO = REPO_ROOT / "assets" / "brand" / "logo" / "shuyuan-logo-primary-hero-dark-1024.png"
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 OUT_DIR = REPO_ROOT / "downloads" / "usb-maker"
 RELEASE_DIR = REPO_ROOT / "release" / "installer" / "macos"
 
-README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.1.1
+README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.1.2
 
 首次打开（未签名/未公证，Gatekeeper 可能拦截）：
   方法 A：在访达中右键点击 ShuyuanUsbMaker.app → 打开 → 在弹窗中再点“打开”。
@@ -163,7 +163,9 @@ def validate_target_file(path: Path, label: str, protected: list[tuple[Path, str
 
 
 def read_regular_file(path: Path, label: str) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    # Windows 上 os.open 默认文本模式会把 0x1A 当 EOF、把 CRLF 折叠，必须显式 O_BINARY。
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+             | getattr(os, "O_BINARY", 0))
     try:
         fd = os.open(str(path), flags)
     except OSError as exc:
