@@ -1,6 +1,6 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.1.0（Windows WinForms，.NET Framework 4.x，C# 5；另含 --zhuojian 铸简台四幕向导）
+// 枢元 OS 安装 U 盘制作工具 v2.1.1（Windows WinForms，.NET Framework 4.x，C# 5；默认进入「铸简台」四幕向导，--classic 用原表单）
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -27,8 +27,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.1.1.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -1008,7 +1008,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.1.0";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.1.1";
             this.ClientSize = new Size(900, 768);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -1020,7 +1020,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.1.0";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.1.1";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -1267,7 +1267,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.1.0 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.1.1 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -1850,7 +1850,8 @@ namespace ShuyuanUsbMaker
     // 铭刻（开始制作）→ 封验（制作完成）。古典叙事、现代工程：
     // 主文案全白话，不出现 /dev/sdX、PhysicalDrive、DD、ISO、GPT、EF00 等术语；
     // 底层仍走 ImageValidator（四重校验）+ UsbWriter（raw 写入 + 读回校验，失败 fail-closed）。
-    // 用 --zhuojian 启动；--zhuojian-preview <dir> 离屏导出四幕预览图（不需要管理员）。
+    // 默认启动即进入本向导（--classic 回原表单）；--zhuojian 保留为兼容参数；
+    // --zhuojian-preview <dir> 离屏导出预览图（不需要管理员）。--no-elevate 仅用于界面冒烟。
     // =====================================================================
     internal sealed class YingshiButton
     {
@@ -1864,7 +1865,7 @@ namespace ShuyuanUsbMaker
     {
         private const int VIEW_DISK = 0, VIEW_IMAGE = 1, VIEW_CONFIRM = 2, VIEW_MAKING = 3, VIEW_FAILED = 4, VIEW_DONE = 5;
         private const int B_REFRESH = 1, B_NEXT = 2, B_BACK = 3, B_BROWSE = 4, B_CANCEL = 5, B_START = 6,
-            B_RETRY = 7, B_SWAP = 8, B_EXIT = 9, B_AGAIN = 10, B_DONE = 11;
+            B_RETRY = 7, B_SWAP = 8, B_EXIT = 9, B_AGAIN = 10, B_DONE = 11, B_SAVE = 12;
 
         private static readonly Color ColBg = Color.FromArgb(11, 34, 36);
         private static readonly Color ColGold = Color.FromArgb(216, 181, 106);
@@ -1898,6 +1899,9 @@ namespace ShuyuanUsbMaker
         private int progress;
         private string failMessage = "";
         private string failDiag = "";
+        private string diagSaved = "";
+        private int taijiAngle = 0;
+        private System.Windows.Forms.Timer taijiTimer;
         private BackgroundWorker scanWorker, validateWorker, writeWorker;
 
         public YingshiForm(string initialImage)
@@ -2010,6 +2014,18 @@ namespace ShuyuanUsbMaker
                 {
                     progress = 200;
                     view = VIEW_DONE;
+                    Invalidate();
+                }
+            };
+
+            // 太极微动：只在“正在制作”幕推进角度，其余幕空转（每 120ms 一次，开销可忽略）
+            taijiTimer = new System.Windows.Forms.Timer();
+            taijiTimer.Interval = 120;
+            taijiTimer.Tick += delegate(object s, EventArgs e)
+            {
+                if (view == VIEW_MAKING)
+                {
+                    taijiAngle = (taijiAngle + 15) % 360;
                     Invalidate();
                 }
             };
@@ -2159,7 +2175,38 @@ namespace ShuyuanUsbMaker
         {
             failMessage = message;
             failDiag = diag;
+            diagSaved = "";
             view = VIEW_FAILED;
+            Invalidate();
+        }
+
+        // 保存诊断摘要到 %LOCALAPPDATA%\ShuyuanUsbMaker\diag\（用户主动点击才写，不上传）
+        private void SaveDiag()
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShuyuanUsbMaker", "diag");
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, "zhuojian-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("枢元启动盘制作 · 铸简台 诊断摘要");
+                sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                sb.AppendLine("程序版本: " + Program.AppVersion);
+                sb.AppendLine("诊断码: " + failDiag);
+                sb.AppendLine("白话原因: " + failMessage);
+                DiskInfo d = GetSelectedDisk();
+                if (d != null) sb.AppendLine("U 盘: #" + d.Index + " " + d.Model + " " + d.Size + " bytes" + (string.IsNullOrEmpty(d.Letters) ? "" : " (" + d.Letters + ")"));
+                else sb.AppendLine("U 盘: -");
+                sb.AppendLine("镜像: " + (imagePath.Length > 0 ? imagePath : "-"));
+                if (imageInfo != null) sb.AppendLine("镜像信息: " + imageInfo.Size + " bytes / sha256 " + imageInfo.Sha256);
+                sb.AppendLine("写入进度: " + progress + " / 200");
+                File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+                diagSaved = file;
+            }
+            catch (Exception ex)
+            {
+                diagSaved = "保存失败：" + ex.Message;
+            }
             Invalidate();
         }
 
@@ -2206,6 +2253,7 @@ namespace ShuyuanUsbMaker
             progress = 0;
             failMessage = "";
             failDiag = "";
+            diagSaved = "";
             view = VIEW_MAKING;
             Invalidate();
             writeWorker.RunWorkerAsync(job);
@@ -2265,14 +2313,19 @@ namespace ShuyuanUsbMaker
                     view = VIEW_CONFIRM;
                     failMessage = "";
                     failDiag = "";
+                    diagSaved = "";
                     Invalidate();
                     break;
                 case B_SWAP:
                     view = VIEW_DISK;
                     selectedIndex = -1;
                     progress = 0;
+                    diagSaved = "";
                     ScanDisks();
                     Invalidate();
+                    break;
+                case B_SAVE:
+                    SaveDiag();
                     break;
                 case B_EXIT:
                 case B_DONE:
@@ -2284,6 +2337,7 @@ namespace ShuyuanUsbMaker
                     progress = 0;
                     failMessage = "";
                     failDiag = "";
+                    diagSaved = "";
                     ScanDisks();
                     Invalidate();
                     break;
@@ -2295,6 +2349,7 @@ namespace ShuyuanUsbMaker
         {
             base.OnShown(e);
             if (previewMode) return;
+            taijiTimer.Start();
             if (imagePath.Length > 0) StartValidate();
             ScanDisks();
         }
@@ -2639,6 +2694,7 @@ namespace ShuyuanUsbMaker
         private void DrawMakingView(Graphics g, int w, int h)
         {
             DrawTitle(g, "正在制作启动盘", "铭刻 · 请稍候");
+            DrawTaiji(g, w / 2f, 206f, 25f, taijiAngle);
             int bw = 520, bh = 20;
             int bx = (w - bw) / 2, by = 290;
             bool verify = progress > 100;
@@ -2655,6 +2711,27 @@ namespace ShuyuanUsbMaker
             DrawTextCenter(g, "制作全程可能持续数分钟，请耐心等待。", F(13, false), ColMuted, new RectangleF(0, 424, w, 24));
         }
 
+        // 太极微动图：白（鎏金）底 + 左侧阴鱼 + 两枚鱼眼，按 angle 旋转（双缓冲由窗体样式保证）
+        private static void DrawTaiji(Graphics g, float cx, float cy, float r, int angle)
+        {
+            using (SolidBrush dark = new SolidBrush(Color.FromArgb(18, 44, 46)))
+            using (SolidBrush light = new SolidBrush(ColGold))
+            using (Pen ring = new Pen(Color.FromArgb(214, 200, 160), 1.6f))
+            {
+                GraphicsState st = g.Save();
+                g.TranslateTransform(cx, cy);
+                g.RotateTransform(angle);
+                g.FillEllipse(light, -r, -r, 2f * r, 2f * r);
+                g.FillPie(dark, -r, -r, 2f * r, 2f * r, 90f, 180f);          // 左半阴鱼
+                g.FillEllipse(dark, -r / 2f, -r, r, r);                       // 上侧阴入阳
+                g.FillEllipse(light, -r / 2f, 0f, r, r);                      // 下侧阳入阴
+                g.FillEllipse(light, -r / 6f, -r * 2f / 3f, r / 3f, r / 3f);  // 上鱼眼（阳）
+                g.FillEllipse(dark, -r / 6f, r / 3f, r / 3f, r / 3f);         // 下鱼眼（阴）
+                g.DrawEllipse(ring, -r, -r, 2f * r, 2f * r);
+                g.Restore(st);
+            }
+        }
+
         private void DrawFailedView(Graphics g, int w, int h)
         {
             DrawTitle(g, "未能完成制作", "铭刻 · 出了点问题");
@@ -2666,7 +2743,9 @@ namespace ShuyuanUsbMaker
             DrawTextCenter(g, "未", F(46, true), Color.FromArgb(240, 190, 170), new RectangleF(cx - r, 182, r * 2, r * 2));
             DrawTextCenter(g, failMessage, F(19, false), ColJade, new RectangleF(80, 304, w - 160, 80));
             DrawTextCenter(g, "诊断码：" + failDiag, F(12, false), ColMuted, new RectangleF(0, 404, w, 24));
-            DrawTextCenter(g, "可按下面三个按钮处理；不确定时点【安全退出】不会改动系统。", F(13, false), ColMuted, new RectangleF(0, 430, w, 24));
+            DrawTextCenter(g, "可按下面几个按钮处理；不确定时点【安全退出】不会改动系统。", F(13, false), ColMuted, new RectangleF(0, 430, w, 24));
+            if (diagSaved.Length > 0)
+                DrawTextCenter(g, "诊断信息已保存：" + diagSaved, F(12, false), ColOk, new RectangleF(30, 458, w - 60, 24));
         }
 
         private void DrawDoneView(Graphics g, int w, int h)
@@ -2708,6 +2787,7 @@ namespace ShuyuanUsbMaker
             {
                 ids.Add(B_EXIT); texts.Add("安全退出"); prim.Add(false);
                 ids.Add(B_SWAP); texts.Add("换个 U 盘"); prim.Add(false);
+                ids.Add(B_SAVE); texts.Add("保存诊断"); prim.Add(false);
                 ids.Add(B_RETRY); texts.Add("重试"); prim.Add(true);
             }
             else if (view == VIEW_DONE)
@@ -2768,10 +2848,10 @@ namespace ShuyuanUsbMaker
             f.imagePath = @"C:\Users\demo\Downloads\shuyuan-install-usb.img";
             ImageInfo info = new ImageInfo();
             info.Path = f.imagePath; info.Size = 2949661184L; info.Sha256 = new string('a', 64); info.HasSidecar = true; info.TotalSectors = 5761056;
-            string[] names = { "01-select-disk.png", "02-verify-image.png", "03-verify-image-bad.png", "04-make-confirm.png", "05-making.png", "06-done.png", "07-failed.png" };
+            string[] names = { "01-select-disk.png", "02-verify-image.png", "03-verify-image-bad.png", "04-make-confirm.png", "05-making.png", "06-done.png", "07-failed.png", "08-failed-diag-saved.png" };
             for (int shot = 0; shot < names.Length; shot++)
             {
-                f.imageInfo = info; f.imageError = ""; f.progress = 0; f.failMessage = ""; f.failDiag = ""; f.selectedIndex = 1;
+                f.imageInfo = info; f.imageError = ""; f.progress = 0; f.failMessage = ""; f.failDiag = ""; f.diagSaved = ""; f.selectedIndex = 1; f.taijiAngle = 24;
                 if (shot == 0) { f.view = VIEW_DISK; f.imageInfo = null; }
                 else if (shot == 1) f.view = VIEW_IMAGE;
                 else if (shot == 2) { f.view = VIEW_IMAGE; f.imageInfo = null; f.imageError = "请重新下载安装包"; }
@@ -2779,6 +2859,7 @@ namespace ShuyuanUsbMaker
                 else if (shot == 4) { f.view = VIEW_MAKING; f.progress = 62; }
                 else if (shot == 5) { f.view = VIEW_DONE; f.progress = 200; }
                 else if (shot == 6) { f.view = VIEW_FAILED; f.failMessage = "U 盘正被其他程序使用，请关闭文件窗口后重试。"; f.failDiag = "E02"; }
+                else if (shot == 7) { f.view = VIEW_FAILED; f.failMessage = "读回校验没有通过，请先【重试】；多次失败请换一个 USB 口或换一个 U 盘。"; f.failDiag = "E05"; f.diagSaved = @"C:\Users\demo\AppData\Local\ShuyuanUsbMaker\diag\zhuojian-20261225-233000.txt"; }
                 using (Bitmap bmp = new Bitmap(980, 660))
                 using (Graphics gg = Graphics.FromImage(bmp))
                 {
@@ -2793,6 +2874,8 @@ namespace ShuyuanUsbMaker
 
     internal static class Program
     {
+        internal const string AppVersion = "2.1.1";
+
         internal static bool IsAdministrator()
         {
             try
@@ -2814,14 +2897,17 @@ namespace ShuyuanUsbMaker
             bool check = false;
             bool silent = false;
             bool showVersion = false;
-            bool zhuojian = false;
+            bool classic = false;       // --classic 回到原表单界面（默认是铸简台）
+            bool noElevate = false;     // --no-elevate：跳过启动自提权（仅界面冒烟/截图用，写入仍被 StartWrite 的管理员检查拦下）
             string previewDir = null;
             string checkPath = null;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--image" && i + 1 < args.Length) { imageArg = args[i + 1]; i++; }
                 else if (args[i] == "--check-image" && i + 1 < args.Length) { check = true; checkPath = args[i + 1]; i++; }
-                else if (args[i] == "--zhuojian") zhuojian = true;
+                else if (args[i] == "--zhuojian") { /* 兼容旧参数：默认即铸简台 */ }
+                else if (args[i] == "--classic") classic = true;
+                else if (args[i] == "--no-elevate") noElevate = true;
                 else if (args[i] == "--zhuojian-preview" && i + 1 < args.Length) { previewDir = args[i + 1]; i++; }
                 else if (args[i] == "--silent") silent = true;
                 else if (args[i] == "--version") showVersion = true;
@@ -2830,7 +2916,7 @@ namespace ShuyuanUsbMaker
             if (previewDir != null) return YingshiForm.RunPreview(previewDir);   // 离屏预览：不写盘、不提权
             if (showVersion)
             {
-                string v = "shuyuan-usb-maker 2.1.0";
+                string v = "shuyuan-usb-maker " + AppVersion;
                 if (silent) Console.WriteLine(v);
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
@@ -2849,15 +2935,15 @@ namespace ShuyuanUsbMaker
                 return info != null ? 0 : 1;
             }
             // 图形界面启动时即请求管理员权限（UAC 一次完成，不在“开始”时关闭重启）。
-            // --version / --check-image 等命令行校验不需要提权。
-            if (!IsAdministrator())
+            // --version / --check-image 等命令行校验不需要提权；--no-elevate 仅用于界面冒烟。
+            if (!IsAdministrator() && !noElevate)
             {
                 try
                 {
                     ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
                     psi.UseShellExecute = true;
                     psi.Verb = "runas";
-                    string extra = zhuojian ? "--zhuojian" : "";
+                    string extra = classic ? "--classic" : "";
                     if (!string.IsNullOrEmpty(imageArg))
                         extra += (extra.Length > 0 ? " " : "") + "--image \"" + imageArg.Replace("\"", "") + "\"";
                     psi.Arguments = extra;
@@ -2873,8 +2959,8 @@ namespace ShuyuanUsbMaker
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if (zhuojian) Application.Run(new YingshiForm(imageArg));
-            else Application.Run(new MainForm(imageArg));
+            if (classic) Application.Run(new MainForm(imageArg));
+            else Application.Run(new YingshiForm(imageArg));
             return 0;
         }
     }
