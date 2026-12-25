@@ -50,3 +50,5 @@ Desktop.ini
 wsl/
 *.vhdx
 *.tar.gz
+# 安装 U 盘制作工具的 Linux 下载包是正式下载物，必须入库（覆盖上面的 *.tar.gz；只放行这一个目录）
+!downloads/usb-maker/*.tar.gz

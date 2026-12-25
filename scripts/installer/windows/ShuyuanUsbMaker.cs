@@ -1,7 +1,10 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.3.0（Windows WinForms，.NET Framework 4.x，C# 5；默认进入「铸简台」四幕向导，--classic 用原表单）
+// 枢元 OS 安装 U 盘制作工具 v2.3.1（Windows WinForms，.NET Framework 4.x，C# 5；默认进入「铸简台」四幕向导，--classic 用原表单）
 // v2.3.0：版本号与 Linux/macOS 的 v2.3.0 对齐（功能同 v2.1.1，另含 CR-029/CR-031/CR-037 安全加固）；三端同一版本口径
+// v2.3.1（D1082）：铸简台界面口径与 Linux/macOS 对齐——四幕标题「第N步 · 动作（古典副标）」、选盘只列可用 U 盘
+//   （不显示盘符与系统盘/非 U 盘锁定卡）、验卷【用这个镜像】【选择其他镜像…】、确认/完成文案同三端口径、
+//   失败页【换一个 U 盘】+ 诊断码 E10 + 默认焦点【安全退出】
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -28,8 +31,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.3.1.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.3.1.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -51,7 +54,7 @@ namespace ShuyuanUsbMaker
         public string Letters;
         public string SerialNumber;
         public string PnpDeviceId;
-        public bool IsSystemDisk;   // 仅铸简台灰置卡片使用：标记“系统盘 · 已锁定不可选”
+        public bool IsSystemDisk;   // 仅 DiskEnumerator.GetLockedDisks 使用：标记系统盘（铸简台 v2.3.1 起界面不再展示）
 
         public override string ToString()
         {
@@ -762,8 +765,9 @@ namespace ShuyuanUsbMaker
             return list;
         }
 
-        // 铸简台：列出“不可选的盘”（系统盘、非 USB 盘），仅用于在界面上灰置展示，绝不会进入可写列表。
-        // 任何失败都只影响“展示”，不影响 GetUsbDisks 的写盘白名单。
+        // 列出“不可选的盘”（系统盘、非 USB 盘）。v2.1.0–v2.3.0 的铸简台曾用它画灰置锁定卡；
+        // v2.3.1（D1082）起铸简台与 Linux（enum_usb_disks 只列 USB 整盘）/macOS（diskutil external physical）同口径，
+        // 界面不再出现系统盘与非 U 盘，本函数保留给后续命令行/诊断复用，绝不影响 GetUsbDisks 的写盘白名单。
         public static List<DiskInfo> GetLockedDisks(out string error)
         {
             error = null;
@@ -1300,7 +1304,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.3.0";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.3.1";
             this.ClientSize = new Size(900, 768);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -1312,7 +1316,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.3.0";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.3.1";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -1559,7 +1563,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.3.0 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.3.1 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -2145,6 +2149,15 @@ namespace ShuyuanUsbMaker
     // 底层仍走 ImageValidator（四重校验）+ UsbWriter（raw 写入 + 读回校验，失败 fail-closed）。
     // 默认启动即进入本向导（--classic 回原表单）；--zhuojian 保留为兼容参数；
     // --zhuojian-preview <dir> 离屏导出预览图（不需要管理员）。--no-elevate 仅用于界面冒烟。
+    // v2.3.1（D1082）口径对齐：四幕标题与 Linux（zenity）/macOS（osascript）逐字同口径
+    //   「第一步 · 选择 U 盘（选玉）」「第二步 · 选择安装镜像（验卷）」「第三步 · 开始制作（铭刻）」
+    //   「第四步 · 制作完成（封验）」；选盘只列可用的 USB 整盘（不显示盘符、不显示系统盘/非 U 盘锁定卡，
+    //   与 Linux enum_usb_disks / macOS diskutil external physical 一致）；单盘自动选中、多盘必须亲自点选；
+    //   验卷【用这个镜像】【选择其他镜像…】（无「上一步」，与 Linux/macOS 弹窗一致）；
+    //   确认幕【止 · 取消】【准 · 开始制作】（默认焦点【止】）；完成幕【再做一个】【完成】；
+    //   失败页【重试】【换一个 U 盘】【保存诊断】【安全退出】（默认焦点【安全退出】，诊断码 E01–E10）。
+    //   本窗体是常驻单窗自绘（玄青鎏金），故比 Linux/macOS 的一次性弹窗多两处承载：常驻【刷新】按钮、
+    //   「正在制作」实时进度幕（Linux 为脉冲进度条、macOS 无进度）；其余文案与按钮口径三端一致。
     // =====================================================================
     internal sealed class YingshiButton
     {
@@ -2157,8 +2170,8 @@ namespace ShuyuanUsbMaker
     internal sealed class YingshiForm : Form
     {
         private const int VIEW_DISK = 0, VIEW_IMAGE = 1, VIEW_CONFIRM = 2, VIEW_MAKING = 3, VIEW_FAILED = 4, VIEW_DONE = 5;
-        private const int B_REFRESH = 1, B_NEXT = 2, B_BACK = 3, B_BROWSE = 4, B_CANCEL = 5, B_START = 6,
-            B_RETRY = 7, B_SWAP = 8, B_EXIT = 9, B_AGAIN = 10, B_DONE = 11, B_SAVE = 12;
+        private const int B_REFRESH = 1, B_NEXT = 2, B_BROWSE = 4, B_CANCEL = 5, B_START = 6,
+            B_RETRY = 7, B_SWAP = 8, B_EXIT = 9, B_AGAIN = 10, B_DONE = 11, B_SAVE = 12, B_USE = 13;
 
         private static readonly Color ColBg = Color.FromArgb(11, 34, 36);
         private static readonly Color ColGold = Color.FromArgb(216, 181, 106);
@@ -2180,14 +2193,14 @@ namespace ShuyuanUsbMaker
         private string imageError = "";
         private bool validating;
         private List<DiskInfo> disks = new List<DiskInfo>();
-        private List<DiskInfo> lockedDisks = new List<DiskInfo>();
         private string diskError = "";
         private bool scanning;
         private int selectedIndex = -1;
         private int hoverBtn = -1;
-        private int hoverCard = -1;
+        private int hoverCard = -1;   // 当前悬停卡片对应的 DiskInfo.Index（不是列表下标）
         private List<YingshiButton> buttons = new List<YingshiButton>();
         private List<Rectangle> cardRects = new List<Rectangle>();
+        private List<int> cardDiskIds = new List<int>();
         private bool writing;
         private int progress;
         private string failMessage = "";
@@ -2214,8 +2227,7 @@ namespace ShuyuanUsbMaker
             scanWorker.DoWork += delegate(object s, DoWorkEventArgs e)
             {
                 string e1; List<DiskInfo> list = DiskEnumerator.GetUsbDisks(out e1);
-                string e2; List<DiskInfo> locked = DiskEnumerator.GetLockedDisks(out e2);
-                e.Result = new object[] { list, e1 ?? "", locked, e2 ?? "" };
+                e.Result = new object[] { list, e1 ?? "" };
             };
             scanWorker.RunWorkerCompleted += delegate(object s, RunWorkerCompletedEventArgs e)
             {
@@ -2225,7 +2237,6 @@ namespace ShuyuanUsbMaker
                     object[] r = (object[])e.Result;
                     disks = (List<DiskInfo>)r[0];
                     diskError = (string)r[1];
-                    lockedDisks = (List<DiskInfo>)r[2];
                     DiskInfo kept = GetSelectedDisk();
                     if (kept == null || !IsDiskEligible(kept))
                     {
@@ -2401,6 +2412,8 @@ namespace ShuyuanUsbMaker
         private static string TranslateWriteError(string message)
         {
             string m = message ?? "";
+            if (m.Contains("工具文件") || m.Contains("位置不安全") || m.Contains("完整性无法确认") || m.Contains("摘要不符"))
+                return "工具文件可能被替换，或所在位置不安全，为安全起见已停止写入；请从官方下载处重新解压整个工具包后再试。";
             if (m.Contains("管理员")) return "需要管理员权限来写入 U 盘，请允许后重试。";
             if (m.Contains("拒绝访问") || m.Contains("占用") || m.Contains("共享冲突") || m.Contains("Access") || m.Contains("(5)"))
                 return "U 盘正被其他程序使用，请关闭文件窗口后重试。";
@@ -2416,6 +2429,8 @@ namespace ShuyuanUsbMaker
         private static string ClassifyDiag(string message)
         {
             string m = message ?? "";
+            // E10：工具文件可能被替换/所在位置不安全（与 Linux/macOS 诊断码表对齐）
+            if (m.Contains("工具文件") || m.Contains("位置不安全") || m.Contains("完整性无法确认") || m.Contains("摘要不符")) return "E10";
             if (m.Contains("管理员")) return "E01";
             if (m.Contains("拒绝访问") || m.Contains("占用") || m.Contains("共享冲突") || m.Contains("Access") || m.Contains("(5)")) return "E02";
             if (m.Contains("容量") || m.Contains("太小") || m.Contains("too small") || m.Contains("不足")) return "E03";
@@ -2428,6 +2443,12 @@ namespace ShuyuanUsbMaker
         private DiskInfo GetSelectedDisk()
         {
             foreach (DiskInfo d in disks) if (d.Index == selectedIndex) return d;
+            return null;
+        }
+
+        private DiskInfo GetDiskByIndex(int index)
+        {
+            foreach (DiskInfo d in disks) if (d.Index == index) return d;
             return null;
         }
 
@@ -2444,12 +2465,11 @@ namespace ShuyuanUsbMaker
             switch (id)
             {
                 case B_NEXT:
-                    if (view == VIEW_DISK) return IsDiskEligible(GetSelectedDisk());
-                    if (view == VIEW_IMAGE) return imageInfo != null && !validating;
-                    return true;
+                    return view == VIEW_DISK && IsDiskEligible(GetSelectedDisk());
+                case B_USE:
+                    return view == VIEW_IMAGE && imageInfo != null && !validating;
                 case B_BROWSE: return !validating;
                 case B_REFRESH: return !scanning;
-                case B_BACK: return view == VIEW_IMAGE;
                 case B_CANCEL: return view == VIEW_CONFIRM;
                 case B_START: return view == VIEW_CONFIRM;
                 default: return true;
@@ -2633,15 +2653,13 @@ namespace ShuyuanUsbMaker
                         if (imagePath.Length > 0 && imageInfo == null && !validating) StartValidate();
                         Invalidate();
                     }
-                    else if (view == VIEW_IMAGE)
+                    break;
+                case B_USE:
+                    if (view == VIEW_IMAGE && imageInfo != null && !validating)
                     {
                         view = VIEW_CONFIRM;
                         Invalidate();
                     }
-                    break;
-                case B_BACK:
-                    view = VIEW_IMAGE;
-                    Invalidate();
                     break;
                 case B_BROWSE:
                 {
@@ -2724,15 +2742,15 @@ namespace ShuyuanUsbMaker
             int hb = -1, hc = -1;
             for (int i = 0; i < buttons.Count; i++) if (buttons[i].Rect.Contains(e.Location)) hb = buttons[i].Id;
             if (view == VIEW_DISK)
-                for (int i = 0; i < cardRects.Count && i < disks.Count; i++)
-                    if (cardRects[i].Contains(e.Location)) hc = i;
+                for (int i = 0; i < cardRects.Count && i < cardDiskIds.Count; i++)
+                    if (cardRects[i].Contains(e.Location)) hc = cardDiskIds[i];
             if (hb != hoverBtn || hc != hoverCard)
             {
                 hoverBtn = hb; hoverCard = hc;
                 Invalidate();
             }
             bool hand = hb >= 0 && ButtonEnabled(hb);
-            if (hc >= 0 && hc < disks.Count && IsDiskEligible(disks[hc]) && disks[hc].Index != selectedIndex) hand = true;
+            if (hc >= 0 && IsDiskEligible(GetDiskByIndex(hc)) && hc != selectedIndex) hand = true;
             Cursor = hand ? Cursors.Hand : Cursors.Default;
         }
 
@@ -2756,11 +2774,12 @@ namespace ShuyuanUsbMaker
             }
             if (view == VIEW_DISK && !scanning && diskError.Length == 0)
             {
-                for (int i = 0; i < cardRects.Count && i < disks.Count; i++)
+                for (int i = 0; i < cardRects.Count && i < cardDiskIds.Count; i++)
                 {
                     if (cardRects[i].Contains(e.Location))
                     {
-                        if (IsDiskEligible(disks[i])) { selectedIndex = disks[i].Index; Invalidate(); }
+                        DiskInfo clicked = GetDiskByIndex(cardDiskIds[i]);
+                        if (clicked != null && IsDiskEligible(clicked)) { selectedIndex = clicked.Index; Invalidate(); }
                         break;
                     }
                 }
@@ -2771,17 +2790,20 @@ namespace ShuyuanUsbMaker
         {
             if (keyData == Keys.Escape)
             {
+                // 与 Linux/macOS 弹窗同口径：确认幕 Esc/回车 =【止 · 取消】回验卷幕；幕一/幕二 Esc = 安全退出（关窗不写盘）
                 if (view == VIEW_CONFIRM) { view = VIEW_IMAGE; Invalidate(); }
-                else if (view == VIEW_IMAGE) { view = VIEW_DISK; Invalidate(); }
-                else if (view == VIEW_DISK) Close();
+                else if (view == VIEW_DISK || view == VIEW_IMAGE) Close();
                 return true;
             }
             if (keyData == Keys.Enter)
             {
                 // 朱砂确认幕：回车 = 【止 · 取消】；要开始必须鼠标点【准 · 开始制作】。
                 if (view == VIEW_CONFIRM) { view = VIEW_IMAGE; Invalidate(); }
-                else if (view == VIEW_DISK || view == VIEW_IMAGE) { if (ButtonEnabled(B_NEXT)) HandleButton(B_NEXT); }
+                else if (view == VIEW_DISK) { if (ButtonEnabled(B_NEXT)) HandleButton(B_NEXT); }
+                else if (view == VIEW_IMAGE) { if (ButtonEnabled(B_USE)) HandleButton(B_USE); }
                 else if (view == VIEW_DONE) Close();
+                // 失败页默认焦点在【安全退出】（与 macOS 失败页默认预选【安全退出】同口径）：回车即安全退出
+                else if (view == VIEW_FAILED) Close();
                 return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
@@ -2866,6 +2888,7 @@ namespace ShuyuanUsbMaker
             DrawHeader(g, w, StepOf(view));
 
             cardRects = new List<Rectangle>();
+            cardDiskIds = new List<int>();
             if (view == VIEW_DISK) DrawDiskView(g, w, h);
             else if (view == VIEW_IMAGE) DrawImageView(g, w, h);
             else if (view == VIEW_CONFIRM) DrawConfirmView(g, w, h);
@@ -2878,7 +2901,8 @@ namespace ShuyuanUsbMaker
             {
                 YingshiButton b = buttons[i];
                 bool hover = !preview && hoverBtn == b.Id;
-                bool focused = view == VIEW_CONFIRM && b.Id == B_CANCEL;
+                // 默认焦点描边：确认幕【止 · 取消】；失败页【安全退出】（与 macOS 失败页默认预选【安全退出】同口径）
+                bool focused = (view == VIEW_CONFIRM && b.Id == B_CANCEL) || (view == VIEW_FAILED && b.Id == B_EXIT);
                 DrawButton(g, b, hover, focused);
             }
 
@@ -2893,7 +2917,8 @@ namespace ShuyuanUsbMaker
             FillRound(g, seal, 10, Color.FromArgb(164, 58, 44));
             StrokeRound(g, seal, 10, ColPaleGold, 1.5f);
             DrawTextCenter(g, "枢元", F(17, true), Color.FromArgb(248, 236, 213), new RectangleF(40, 18, 46, 46));
-            DrawText(g, "铸简台 · 启动盘制作", F(19, true), ColGold, 100, 24);
+            // 与窗口标题、Linux/macOS 弹窗标题（ZJ_TITLE='枢元启动盘制作 · 铸简台'）同一词序
+            DrawText(g, "枢元启动盘制作 · 铸简台", F(19, true), ColGold, 100, 24);
             DrawText(g, "为枢元营室铸造一枚启动玉简", F(12, false), ColMuted, 100, 50);
 
             string[] names = { "选玉", "验卷", "铭刻", "封验" };
@@ -2922,12 +2947,15 @@ namespace ShuyuanUsbMaker
         private void DrawTitle(Graphics g, string title, string sub)
         {
             DrawText(g, title, F(30, true), ColJade, 38, 100);
-            DrawText(g, sub, F(14, false), ColMuted, 40, 146);
+            if (!string.IsNullOrEmpty(sub)) DrawText(g, sub, F(14, false), ColMuted, 40, 146);
         }
 
+        // 第一步 · 选择 U 盘（选玉）——与 Linux（zenity radiolist）/ macOS（choose from list）同口径：
+        // 只列可用的 USB 整盘（型号 + 容量，含序列号）；不显示盘符、不显示系统盘/非 U 盘（它们已被自动排除）；
+        // 只有一只可用 U 盘时自动选中，多只时必须由用户亲自点选。
         private void DrawDiskView(Graphics g, int w, int h)
         {
-            DrawTitle(g, "选择 U 盘", "选玉 · 挑选要用来制作启动盘的 U 盘");
+            DrawTitle(g, "第一步 · 选择 U 盘（选玉）", "请选择要制作成启动盘的那只 U 盘。");
             int y = 186;
             if (scanning)
             {
@@ -2943,12 +2971,14 @@ namespace ShuyuanUsbMaker
             }
             if (disks.Count == 0)
             {
-                DrawText(g, "未发现可用的 U 盘，请插入 U 盘后点【刷新】。", F(17, false), ColJade, 40, y + 12);
-                DrawText(g, "系统盘和非 U 盘设备已锁定不可选，也不会出现在可选列表里。", F(13, false), ColMuted, 40, y + 46);
+                DrawText(g, "未发现可用的 U 盘。", F(19, false), ColJade, 40, y + 12);
+                DrawText(g, "请插入 U 盘后点【刷新】。", F(15, false), ColJadeDim, 40, y + 50);
+                DrawText(g, "（系统盘和其他非 U 盘设备已自动排除：不会显示，也不会被写入。）", F(13, false), ColMuted, 40, y + 84);
                 return;
             }
             foreach (DiskInfo d in disks)
             {
+                if (y + 76 > h - 100) break;
                 bool sel = d.Index == selectedIndex;
                 bool eligible = IsDiskEligible(d);
                 Rectangle r = new Rectangle(40, y, w - 80, 76);
@@ -2963,31 +2993,33 @@ namespace ShuyuanUsbMaker
                 else
                 {
                     cardRects.Add(r);
-                    bool hover = hoverCard >= 0 && hoverCard < disks.Count && disks[hoverCard].Index == d.Index;
+                    cardDiskIds.Add(d.Index);
+                    bool hover = hoverCard == d.Index;
                     FillRound(g, r, 12, sel ? Color.FromArgb(26, 70, 67) : (hover ? Color.FromArgb(22, 60, 62) : Color.FromArgb(18, 50, 53)));
                     StrokeRound(g, r, 12, sel ? ColGold : (hover ? ColPaleGold : Color.FromArgb(88, 118, 112)), sel ? 2f : 1f);
                     DrawText(g, d.Model, F(18, true), sel ? ColJade : ColJadeDim, 62, y + 12);
-                    DrawText(g, "约 " + FormatGb(d.Size) + (string.IsNullOrEmpty(d.Letters) ? "" : " · 盘符 " + d.Letters), F(13, false), ColMuted, 62, y + 44);
+                    string sub = "约 " + FormatGb(d.Size);
+                    if (!string.IsNullOrEmpty(d.SerialNumber)) sub += " · 序列号 " + d.SerialNumber;
+                    DrawText(g, sub, F(13, false), ColMuted, 62, y + 44);
                     DrawTextRight(g, sel ? "已选择" : "点击选择", F(14, sel), sel ? ColPaleGold : ColMuted, new RectangleF(r.X, r.Y, r.Width - 24, r.Height));
                 }
                 y += 88;
             }
-            foreach (DiskInfo d in lockedDisks)
-            {
-                if (y + 62 > h - 100) break;
-                Rectangle r = new Rectangle(40, y, w - 80, 58);
-                FillRound(g, r, 12, Color.FromArgb(19, 30, 33));
-                StrokeRound(g, r, 12, Color.FromArgb(54, 72, 70), 1f);
-                DrawTextIn(g, d.Model, F(15, false), ColDim, new RectangleF(62, y, 420, 58), StringAlignment.Near, StringAlignment.Center);
-                DrawTextRight(g, "约 " + FormatGb(d.Size), F(12, false), ColDim, new RectangleF(r.X, r.Y, r.Width - 320, r.Height));
-                DrawTextRight(g, d.IsSystemDisk ? "系统盘 · 已锁定不可选" : "非 U 盘 · 不可选", F(13, false), ColDim, new RectangleF(r.X, r.Y, r.Width - 24, r.Height));
-                y += 68;
-            }
         }
 
+        // 第二步 · 选择安装镜像（验卷）——与 Linux/macOS 同口径：
+        // 通过：「第二步 · 选择安装镜像（验卷）」+「已找到安装镜像：<文件名>（约 X）」+「镜像检查通过，可以用于制作启动盘。」
+        // 损坏：「第二步 · 选择安装镜像（验卷）」+「这个安装镜像不完整或已损坏。请重新下载安装包，或选择另一个镜像文件。」+「（文件：<文件名>）」
         private void DrawImageView(Graphics g, int w, int h)
         {
-            DrawTitle(g, "选择安装镜像", "验卷 · 确认安装镜像完整可用");
+            string sub;
+            if (validating) sub = "正在核对安装镜像，请稍候…";
+            else if (imageInfo != null) sub = "";
+            else if (imageError.Length > 0) sub = "这个安装镜像不完整或已损坏。";
+            else if (imagePath.Length > 0) sub = "正在等待镜像校验。";
+            else sub = "请选择枢元 OS 安装镜像（shuyuan-install-usb.img）。";
+            DrawTitle(g, "第二步 · 选择安装镜像（验卷）", sub);
+
             int y = 186;
             Rectangle card = new Rectangle(40, y, w - 80, 124);
             FillRound(g, card, 12, Color.FromArgb(18, 50, 53));
@@ -2999,59 +3031,49 @@ namespace ShuyuanUsbMaker
             }
             else
             {
-                DrawText(g, Path.GetFileName(imagePath), F(19, true), ColJade, 62, y + 14);
-                DrawText(g, imagePath, F(12, false), ColMuted, 62, y + 48);
-                string status; Color sc;
-                if (validating) { status = "正在校验安装镜像…"; sc = ColGold; }
-                else if (imageInfo != null) { status = "镜像正常 · 大小约 " + FormatGb(imageInfo.Size); sc = ColOk; }
-                else if (imageError.Length > 0) { status = "镜像损坏 · " + imageError; sc = Color.FromArgb(232, 132, 112); }
-                else { status = "等待校验"; sc = ColMuted; }
-                DrawText(g, status, F(15, true), sc, 62, y + 82);
-            }
-            int ny = y + 150;
-            if (validating)
-            {
-                DrawText(g, "正在核对镜像的完整性与启动分区，请稍候…", F(15, false), ColJadeDim, 40, ny);
-                DrawText(g, "校验通过前不能进入下一步。", F(13, false), ColMuted, 40, ny + 30);
-            }
-            else if (imageInfo != null)
-            {
-                DrawText(g, "镜像可以用于制作启动盘，点【下一步】继续。", F(15, false), ColJadeDim, 40, ny);
-            }
-            else if (imageError.Length > 0)
-            {
-                DrawText(g, "安装镜像不完整或损坏，请重新下载安装包。", F(15, false), ColJadeDim, 40, ny);
-                DrawText(g, "也可点【选择其他镜像…】重新挑选；镜像就绪前不能进入下一步。", F(13, false), ColMuted, 40, ny + 30);
-            }
-            else if (imagePath.Length > 0)
-            {
-                DrawText(g, "点【选择其他镜像…】更换镜像，或等待校验完成。", F(14, false), ColMuted, 40, ny);
+                string name = Path.GetFileName(imagePath);
+                if (imageError.Length > 0 && imageInfo == null && !validating)
+                {
+                    DrawText(g, "（文件：" + name + "）", F(19, true), ColJade, 62, y + 20);
+                    DrawText(g, "请重新下载安装包，或选择另一个镜像文件。", F(15, false), Color.FromArgb(232, 132, 112), 62, y + 64);
+                }
+                else
+                {
+                    DrawText(g, "已找到安装镜像：", F(14, false), ColMuted, 62, y + 14);
+                    DrawText(g, imageInfo != null ? (name + "（约 " + FormatGb(imageInfo.Size) + "）") : name, F(21, true), ColJade, 62, y + 40);
+                    string status; Color sc;
+                    if (validating) { status = "正在校验安装镜像…"; sc = ColGold; }
+                    else if (imageInfo != null) { status = "镜像检查通过，可以用于制作启动盘。"; sc = ColOk; }
+                    else { status = "等待校验"; sc = ColMuted; }
+                    DrawText(g, status, F(15, true), sc, 62, y + 88);
+                }
             }
         }
 
+        // 第三步 · 开始制作（铭刻）——朱砂警示文案与 Linux/macOS 同口径；Windows 常驻窗口多一行键盘说明（回车/Esc = 止）。
         private void DrawConfirmView(Graphics g, int w, int h)
         {
-            DrawTitle(g, "开始制作", "铭刻 · 铸下启动玉简");
+            DrawTitle(g, "第三步 · 开始制作（铭刻）", "");
             int x0 = 40, y0 = 186, ww = w - 80, hh = 296;
             RectangleF r = new RectangleF(x0, y0, ww, hh);
             FillRound(g, r, 14, Color.FromArgb(27, 22, 21));
             StrokeRound(g, r, 14, ColCinnabar, 2f);
-            DrawText(g, "将清空该 U 盘所有数据，是否继续？", F(26, true), Color.FromArgb(244, 216, 196), x0 + 30, y0 + 22);
+            DrawText(g, "将清空这只 U 盘的全部数据，而且无法恢复：", F(26, true), Color.FromArgb(244, 216, 196), x0 + 30, y0 + 22);
 
             DiskInfo d = GetSelectedDisk();
-            string diskLine = d != null ? ("所选 U 盘：" + d.Model + "（约 " + FormatGb(d.Size) + "）") : "所选 U 盘：-";
-            string imgLine = "安装镜像：" + Path.GetFileName(imagePath) + (imageInfo != null ? "（约 " + FormatGb(imageInfo.Size) + "）" : "");
-            DrawText(g, diskLine, F(16, false), ColJade, x0 + 30, y0 + 84);
-            DrawText(g, imgLine, F(16, false), ColJade, x0 + 30, y0 + 116);
-            DrawText(g, "此操作不可撤销。写入完成后会自动读回校验，成功才显示“制作完成”。", F(16, false), ColJadeDim, x0 + 30, y0 + 152);
-            using (Pen p = new Pen(Color.FromArgb(80, 193, 74, 54), 1f)) g.DrawLine(p, x0 + 30, y0 + 196, x0 + ww - 30, y0 + 196);
-            DrawText(g, "默认选中【止 · 取消】。如确要继续，请用鼠标点击【准 · 开始制作】。", F(14, true), ColPaleGold, x0 + 30, y0 + 212);
-            DrawText(g, "键盘回车或 Esc 等同【止 · 取消】——不会因为误触而清空 U 盘。", F(13, false), ColMuted, x0 + 30, y0 + 242);
+            string diskLine = "  U 盘：" + (d != null ? (d.Model + "（约 " + FormatGb(d.Size) + "）") : "-");
+            string imgLine = "  镜像：" + Path.GetFileName(imagePath) + (imageInfo != null ? "（约 " + FormatGb(imageInfo.Size) + "）" : "");
+            DrawText(g, diskLine, F(17, false), ColJade, x0 + 30, y0 + 84);
+            DrawText(g, imgLine, F(17, false), ColJade, x0 + 30, y0 + 118);
+            DrawText(g, "点【止 · 取消】不会写入任何数据。确定开始制作吗？", F(17, false), ColJadeDim, x0 + 30, y0 + 158);
+            using (Pen p = new Pen(Color.FromArgb(80, 193, 74, 54), 1f)) g.DrawLine(p, x0 + 30, y0 + 204, x0 + ww - 30, y0 + 204);
+            DrawText(g, "默认选中【止 · 取消】；回车或 Esc 等同【止 · 取消】，不会因为误触而清空 U 盘。", F(14, true), ColPaleGold, x0 + 30, y0 + 220);
+            DrawText(g, "要开始制作，请用鼠标点击【准 · 开始制作】。", F(13, false), ColMuted, x0 + 30, y0 + 250);
         }
 
         private void DrawMakingView(Graphics g, int w, int h)
         {
-            DrawTitle(g, "正在制作启动盘", "铭刻 · 请稍候");
+            DrawTitle(g, "正在制作启动盘", "铭刻 · 正在写入并校验，通常需要几分钟。");
             DrawTaiji(g, w / 2f, 206f, 25f, taijiAngle);
             int bw = 520, bh = 20;
             int bx = (w - bw) / 2, by = 290;
@@ -3064,9 +3086,8 @@ namespace ShuyuanUsbMaker
             if (pct > 0) FillRound(g, new RectangleF(bx, by, fw, bh), bh / 2f, ColGold);
             StrokeRound(g, new RectangleF(bx, by, bw, bh), bh / 2f, Color.FromArgb(181, 143, 78), 1f);
             DrawTextCenter(g, verify ? "写入已完成，正在核对 U 盘内容" : "正在把安装镜像写到 U 盘", F(14, false), ColJadeDim, new RectangleF(0, 326, w, 26));
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(244, 216, 196)))
-                g.DrawString("请勿拔出 U 盘或关闭程序", F(16, true), b, w / 2 - 96, 390);
-            DrawTextCenter(g, "制作全程可能持续数分钟，请耐心等待。", F(13, false), ColMuted, new RectangleF(0, 424, w, 24));
+            DrawTextCenter(g, "请勿拔出 U 盘，也不要关闭本窗口……", F(16, true), Color.FromArgb(244, 216, 196), new RectangleF(0, 386, w, 30));
+            DrawTextCenter(g, "写完后会自动读回校验，请耐心等待。", F(13, false), ColMuted, new RectangleF(0, 424, w, 24));
         }
 
         // 太极微动图：白（鎏金）底 + 左侧阴鱼 + 两枚鱼眼，按 angle 旋转（双缓冲由窗体样式保证）
@@ -3100,24 +3121,24 @@ namespace ShuyuanUsbMaker
             StrokeRound(g, disc, 16, ColCinnabar, 2f);
             DrawTextCenter(g, "未", F(46, true), Color.FromArgb(240, 190, 170), new RectangleF(cx - r, 182, r * 2, r * 2));
             DrawTextCenter(g, failMessage, F(19, false), ColJade, new RectangleF(80, 304, w - 160, 80));
-            DrawTextCenter(g, "诊断码：" + failDiag, F(12, false), ColMuted, new RectangleF(0, 404, w, 24));
+            DrawTextCenter(g, "诊断码：" + failDiag + "（可交客服查看）", F(12, false), ColMuted, new RectangleF(0, 404, w, 24));
             DrawTextCenter(g, "可按下面几个按钮处理；不确定时点【安全退出】不会改动系统。", F(13, false), ColMuted, new RectangleF(0, 430, w, 24));
             if (diagSaved.Length > 0)
                 DrawTextCenter(g, "诊断信息已保存：" + diagSaved, F(12, false), ColOk, new RectangleF(30, 458, w - 60, 24));
         }
 
+        // 第四步 · 制作完成（封验）——文案与 Linux/macOS 同口径。
         private void DrawDoneView(Graphics g, int w, int h)
         {
+            DrawTitle(g, "第四步 · 制作完成（封验）", "启动盘已就绪，请拔出 U 盘。");
             int cx = w / 2;
-            int r = 56;
-            RectangleF seal = new RectangleF(cx - r, 170, r * 2, r * 2);
+            int r = 46;
+            RectangleF seal = new RectangleF(cx - r, 196, r * 2, r * 2);
             FillRound(g, seal, 16, Color.FromArgb(164, 58, 44));
             StrokeRound(g, seal, 16, ColPaleGold, 2f);
-            DrawTextCenter(g, "准", F(58, true), Color.FromArgb(248, 236, 213), new RectangleF(cx - r, 166, r * 2, r * 2));
-            DrawTextCenter(g, "制作完成", F(40, true), ColJade, new RectangleF(0, 300, w, 60));
-            DrawTextCenter(g, "启动盘已就绪", F(18, true), ColGold, new RectangleF(0, 362, w, 30));
-            DrawTextCenter(g, "请拔出 U 盘，在目标设备上从 U 盘启动（需关闭安全启动与兼容模式）。", F(15, false), ColJadeDim, new RectangleF(0, 402, w, 26));
-            DrawTextCenter(g, "提示：真机启动以目标设备实测为准，请按说明完成测试。", F(12, false), ColMuted, new RectangleF(0, 430, w, 24));
+            DrawTextCenter(g, "准", F(48, true), Color.FromArgb(248, 236, 213), new RectangleF(cx - r, 192, r * 2, r * 2));
+            DrawTextCenter(g, "下一步：把 U 盘插到 3A6000 上，开机时选择从 U 盘启动，就能进入枢元安装程序。", F(16, false), ColJadeDim, new RectangleF(0, 336, w, 30));
+            DrawTextCenter(g, "（若主板设置里开着“安全启动”，请先把它关掉。）", F(14, false), ColMuted, new RectangleF(0, 374, w, 26));
         }
 
         private List<YingshiButton> BuildButtons(int w, int h)
@@ -3127,14 +3148,15 @@ namespace ShuyuanUsbMaker
             List<bool> prim = new List<bool>();
             if (view == VIEW_DISK)
             {
+                ids.Add(B_EXIT); texts.Add("安全退出"); prim.Add(false);
                 ids.Add(B_REFRESH); texts.Add("刷新"); prim.Add(false);
                 ids.Add(B_NEXT); texts.Add("下一步 · 选好了"); prim.Add(true);
             }
             else if (view == VIEW_IMAGE)
             {
-                ids.Add(B_BACK); texts.Add("上一步"); prim.Add(false);
+                ids.Add(B_EXIT); texts.Add("安全退出"); prim.Add(false);
                 ids.Add(B_BROWSE); texts.Add("选择其他镜像…"); prim.Add(false);
-                ids.Add(B_NEXT); texts.Add("下一步"); prim.Add(true);
+                ids.Add(B_USE); texts.Add("用这个镜像"); prim.Add(true);
             }
             else if (view == VIEW_CONFIRM)
             {
@@ -3144,7 +3166,7 @@ namespace ShuyuanUsbMaker
             else if (view == VIEW_FAILED)
             {
                 ids.Add(B_EXIT); texts.Add("安全退出"); prim.Add(false);
-                ids.Add(B_SWAP); texts.Add("换个 U 盘"); prim.Add(false);
+                ids.Add(B_SWAP); texts.Add("换一个 U 盘"); prim.Add(false);
                 ids.Add(B_SAVE); texts.Add("保存诊断"); prim.Add(false);
                 ids.Add(B_RETRY); texts.Add("重试"); prim.Add(true);
             }
@@ -3191,18 +3213,17 @@ namespace ShuyuanUsbMaker
         }
 
         // ---------------- 离屏预览（CI/人工核图用，不需要管理员） ----------------
+        // v2.3.1 起与 Linux/macOS 同口径：选盘幕只列 2 只可用 U 盘、多盘不预选（都显示「点击选择」），
+        // 不再有盘符与系统盘/非 U 盘锁定卡；其余各幕文案见对应 Draw*View。
         internal static int RunPreview(string outDir)
         {
             try { Directory.CreateDirectory(outDir); } catch { }
             YingshiForm f = new YingshiForm("");
             f.previewMode = true;
-            DiskInfo a = new DiskInfo(); a.Index = 1; a.Model = "SanDisk Ultra USB 3.0"; a.Size = 30000000000L; a.Letters = "E:"; a.InterfaceType = "USB";
-            DiskInfo b2 = new DiskInfo(); b2.Index = 2; b2.Model = "Kingston DataTraveler 3.0"; b2.Size = 15000000000L; b2.Letters = "F:"; b2.InterfaceType = "USB";
-            DiskInfo sys = new DiskInfo(); sys.Index = 0; sys.Model = "Samsung SSD 980 PRO 500GB"; sys.Size = 500107862016L; sys.InterfaceType = "IDE"; sys.IsSystemDisk = true;
-            DiskInfo hdd = new DiskInfo(); hdd.Index = 3; hdd.Model = "WDC WD10EZEX-08WN4A0"; hdd.Size = 1000204886016L; hdd.InterfaceType = "IDE";
+            DiskInfo a = new DiskInfo(); a.Index = 1; a.Model = "SanDisk Ultra USB 3.0"; a.Size = 30000000000L; a.Letters = "E:"; a.SerialNumber = "4C530001231215116395"; a.InterfaceType = "USB";
+            DiskInfo b2 = new DiskInfo(); b2.Index = 2; b2.Model = "Kingston DataTraveler 3.0"; b2.Size = 15000000000L; b2.Letters = "F:"; b2.SerialNumber = "E0D55EA5740DF291"; b2.InterfaceType = "USB";
             f.disks = new List<DiskInfo>(new DiskInfo[] { a, b2 });
-            f.lockedDisks = new List<DiskInfo>(new DiskInfo[] { sys, hdd });
-            f.selectedIndex = 1;
+            f.selectedIndex = -1;
             f.imagePath = @"C:\Users\demo\Downloads\shuyuan-install-usb.img";
             ImageInfo info = new ImageInfo();
             info.Path = f.imagePath; info.Size = 2949661184L; info.Sha256 = new string('a', 64); info.HasSidecar = true; info.TotalSectors = 5761056;
@@ -3210,7 +3231,8 @@ namespace ShuyuanUsbMaker
             for (int shot = 0; shot < names.Length; shot++)
             {
                 f.imageInfo = info; f.imageError = ""; f.progress = 0; f.failMessage = ""; f.failDiag = ""; f.diagSaved = ""; f.selectedIndex = 1; f.taijiAngle = 24;
-                if (shot == 0) { f.view = VIEW_DISK; f.imageInfo = null; }
+                f.hoverBtn = -1; f.hoverCard = -1;
+                if (shot == 0) { f.view = VIEW_DISK; f.imageInfo = null; f.selectedIndex = -1; }
                 else if (shot == 1) f.view = VIEW_IMAGE;
                 else if (shot == 2) { f.view = VIEW_IMAGE; f.imageInfo = null; f.imageError = "请重新下载安装包"; }
                 else if (shot == 3) f.view = VIEW_CONFIRM;
@@ -3232,7 +3254,7 @@ namespace ShuyuanUsbMaker
 
     internal static class Program
     {
-        internal const string AppVersion = "2.3.0";
+        internal const string AppVersion = "2.3.1";
 
         internal static bool IsAdministrator()
         {
