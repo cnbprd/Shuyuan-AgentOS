@@ -25,11 +25,98 @@ CHECK_IMAGE=0
 GUI=0
 ALLOW_NON_USB=0
 LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/shuyuan-usb-maker/usb-maker.log}"
-# pkexec 提权子进程钉住的日志 fd（"9"）：通过 stat -L /proc/self/fd/9 复核过属主/类型后，
-# 后续所有日志只写这个 fd，不再按路径重开（CR-035，防校验后换符号链接的 TOCTOU）。
+# pkexec 提权子进程的文件日志（CR-035 + CR-041）：bash 自己不按路径 open 日志文件 ——
+# bash 重定向无法 O_NOFOLLOW，预检与 open 之间被同 uid 换成悬空符号链接时 root 会以 O_CREAT 在
+# 任意路径新建空文件（CWE-59/CWE-367）；bash 打开的 fd 也没有 O_CLOEXEC，会被所有子进程继承。
+# 改为启动 python3 日志接收器子进程（LOG_SINK_PY）：O_WRONLY|O_APPEND|O_NOFOLLOW（不 O_CREAT）打开
+# 一次 → fstat 复核（普通文件且属主 == PKEXEC_UID）→ fchmod 600 → 日志文件 fd 设 FD_CLOEXEC，再从
+# 管道读日志落盘。bash 只持有指向接收器的管道写端（LOG_FD，动态分配、不再固定 9）；EXIT 时
+# log_sink_close() 关管道并等接收器落盘完再退出。
 LOG_FD=""
+LOG_SINK_PID=""
 GUI_ACTIVE=0
 GUI_ZENITY=""
+
+# python3 日志接收器（CR-041）。只用标准库、只含双引号（整体放在 bash 单引号串里，不做展开）。
+# 用法：python3 -c "${LOG_SINK_PY}" <日志路径> <调用者uid>
+#  - 打开：O_WRONLY|O_APPEND|O_NOFOLLOW，不带 O_CREAT —— 悬空符号链接 → ELOOP 且不新建任何文件；
+#    不存在 → ENOENT；都得丢弃文件日志（只留 stderr），并打印与旧版同前缀的白话警告。
+#  - 复核：fstat 打开对象，非普通文件或属主 != 调用者 uid → 关闭丢弃。
+#  - 加固：fchmod 0600、fcntl(F_SETFD, FD_CLOEXEC)（日志文件 fd 不再被任何 exec 继承）。
+#  - 落盘：从 stdin 管道读日志（65536 B 一块、write 循环写全）；写失败则丢弃余下内容但不提前退出。
+#  - 收尾：无论接受还是拒绝，都把 stdin 读到 EOF 才退出（退出 0）—— 让 root 侧 bash 的 log() 写管道
+#    永远不会撞上 EPIPE/SIGPIPE（bash 对已关闭的进程替换管道写一行就会整脚本被 SIGPIPE 杀掉）。
+LOG_SINK_PY='
+import os, sys, stat, fcntl
+
+def _warn(msg):
+    try:
+        sys.stderr.write("忽略不安全的日志路径（%s）\n" % (msg,))
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+def _drain():
+    try:
+        while os.read(0, 65536):
+            pass
+    except Exception:
+        pass
+
+def _sink(path, uid):
+    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        _warn("无法以 O_NOFOLLOW 打开调用者的日志文件: %s" % (e.strerror,))
+        return
+    out = fd
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            _warn("打开对象不是调用者所有的普通文件")
+            return
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        try:
+            fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+        except OSError:
+            pass
+        while True:
+            try:
+                buf = os.read(0, 65536)
+            except InterruptedError:
+                continue
+            except OSError:
+                break
+            if not buf:
+                break
+            while out >= 0 and buf:
+                try:
+                    n = os.write(out, buf)
+                except OSError:
+                    out = -1
+                    break
+                buf = buf[n:]
+    finally:
+        if out >= 0:
+            try:
+                os.close(out)
+            except OSError:
+                pass
+
+try:
+    if len(sys.argv) >= 3:
+        _sink(sys.argv[1], int(sys.argv[2]))
+    else:
+        _warn("日志接收器参数缺失")
+except Exception:
+    _warn("日志接收器异常，已丢弃文件日志")
+_drain()
+sys.exit(0)
+'
 
 IMAGE_SIZE=0
 IMAGE_SHA=""
@@ -85,9 +172,15 @@ log_file_setup() {
   #
   # CR-035：路径级校验只做一次是不够的 —— 同 uid 进程在 root 校验通过之后把日志路径换成
   # 指向任意文件的符号链接，旧的 log() 再按路径 `>>` 重开/`chmod 600` 就会跟着写到 root 属主文件。
-  # 所以这里校验通过后立刻把文件打开成 fd 9 钉住，并以 /proc/self/fd/9 复核真正打开的对象
-  # （属主 == PKEXEC_UID、普通文件；不信任路径名）；chmod 与后续日志都只针对该 fd。
+  # 所以校验通过后立即把日志对象钉成 fd，chmod 与后续日志都只针对该 fd。
+  #
+  # CR-041（收口 CR-035 残留）：钉 fd 不再由 bash `exec 9>>"${LOG_FILE}"` 完成 —— 那一步仍是按路径
+  # open 且带 O_CREAT：预检 stat 通过后、open 之前被换成悬空符号链接，root 会先在攻击者指定路径
+  # 新建一个空文件（之后才因属主复核不过丢弃）；而且 fd 9 没有 O_CLOEXEC，root 侧所有子进程都继承它。
+  # 现在改由 python3 接收器子进程一次 open(O_NOFOLLOW，不 O_CREAT) + fstat 复核 + fchmod + FD_CLOEXEC，
+  # bash 拿到的只是管道写端（不指向日志文件），并在 log_sink_close() 里等接收器落盘完再退出。
   if [[ -n "${LOG_FILE}" && "${EUID}" -eq 0 && "${PKEXEC_UID:-}" =~ ^[1-9][0-9]*$ ]]; then
+    # 第一道门：路径级预检（快速拒绝；启动时已是符号链接/非普通文件/非调用者属主 → 直接丢弃）。
     if [[ -L "${LOG_FILE}" || ! -f "${LOG_FILE}" || "$(stat -c '%u' -- "${LOG_FILE}" 2>/dev/null)" != "${PKEXEC_UID}" ]]; then
       local bad_log="${LOG_FILE}"
       LOG_FILE=""
@@ -95,30 +188,46 @@ log_file_setup() {
       warn "忽略不安全的日志路径（须为调用者所有的普通文件）: ${bad_log}"
       return 0
     fi
-    if ! { exec 9>>"${LOG_FILE}"; } 2>/dev/null; then
+    # 第二道门（权威判定）：open 与复核在接收器里一次完成，只认 O_NOFOLLOW 真正打开的对象。
+    local py_bin=""
+    py_bin="/usr/bin/python3"
+    [[ -x "${py_bin}" ]] || py_bin="$(command -v python3 2>/dev/null || true)"
+    if [[ -z "${py_bin}" || ! -x "${py_bin}" ]]; then
+      LOG_FILE=""
+      LOG_FD=""
+      warn "无法安全打开日志文件（缺少 python3；已丢弃文件日志）"
+      return 0
+    fi
+    # 这里不能给 exec 加 2>/dev/null：exec 的重定向会永久作用于当前 shell（把整段 stderr 日志吞掉），
+    # 而 `{ exec ...; } 2>/dev/null` 又会让进程替换 fork 出的接收器继承 /dev/null（拒绝警告上不了屏）。
+    # 不加重定向：接收器继承 bash 原本的 stderr（O_NOFOLLOW/fstat 拒绝的白话警告直接上屏）；
+    # 万一进程替换创建失败，bash 自身报错后走下面的降级分支。
+    if ! exec {LOG_FD}> >("${py_bin}" -c "${LOG_SINK_PY}" "${LOG_FILE}" "${PKEXEC_UID}"); then
       LOG_FILE=""
       LOG_FD=""
       warn "无法打开日志文件（已丢弃文件日志）"
       return 0
     fi
-    local fd_uid="" fd_type=""
-    fd_uid="$(stat -L -c '%u' /proc/self/fd/9 2>/dev/null || true)"
-    fd_type="$(stat -L -c '%F' /proc/self/fd/9 2>/dev/null || true)"
-    if [[ "${fd_uid}" != "${PKEXEC_UID}" || ( "${fd_type}" != "regular file" && "${fd_type}" != "regular empty file" ) ]]; then
-      exec 9>&-
-      LOG_FILE=""
-      LOG_FD=""
-      warn "忽略不安全的日志路径（打开对象不是调用者所有的普通文件）"
-      return 0
-    fi
-    chmod 600 /proc/self/fd/9 2>/dev/null || true
-    LOG_FD="9"
+    LOG_SINK_PID="$!"
     return 0
   fi
   if [[ -n "${LOG_FILE}" ]]; then
     mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
     touch "${LOG_FILE}" 2>/dev/null || true
     chmod 600 "${LOG_FILE}" 2>/dev/null || true
+  fi
+}
+
+# 关闭日志接收管道并等接收器把管道里的日志落盘完（EXIT trap 调用；没启动接收器时是空操作）。
+log_sink_close() {
+  local fd="${LOG_FD}" pid="${LOG_SINK_PID}"
+  LOG_FD=""
+  LOG_SINK_PID=""
+  if [[ -n "${fd}" ]]; then
+    eval "exec ${fd}>&-" 2>/dev/null || true
+  fi
+  if [[ -n "${pid}" ]]; then
+    wait "${pid}" 2>/dev/null || true
   fi
 }
 
@@ -1304,8 +1413,10 @@ parse_args() {
 main() {
   parse_args "$@"
   # 以提权启动器快照副本运行（SCRIPT_DIR 形如 sy-elev.XXXXXX）：退出时清掉快照目录（root 所有、0700）。
+  # 两种情况都在 EXIT 时先 log_sink_close（关日志管道、等接收器落盘完，CR-041），再清快照目录。
   case "$(basename -- "${SCRIPT_DIR}")" in
-    sy-elev.*) trap 'rm -rf -- "${SCRIPT_DIR}" 2>/dev/null || true' EXIT ;;
+    sy-elev.*) trap 'log_sink_close; rm -rf -- "${SCRIPT_DIR}" 2>/dev/null || true' EXIT ;;
+    *)         trap 'log_sink_close' EXIT ;;
   esac
   log_file_setup
 

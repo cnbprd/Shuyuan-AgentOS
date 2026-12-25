@@ -390,30 +390,31 @@ has   "T12 启动器拒 world-writable 与文件组/其它写" '[ $((m & 022)) -
 has   "T12 启动器取 PKEXEC_UID 优先" 'caller="${PKEXEC_UID:-$5}"' "${T}/launcher.sh"
 
 # ---------------------------------------------------------------------------
-# T13 提权子进程日志 fd 钉死（CR-035）：--log 路径校验通过后，同 uid 换符号链接也不能让
-# root 按路径追加/改权限（校验后不再按路径重开，只写 fd 9）
+# T13 提权子进程日志 fd 钉死（CR-035）→ O_NOFOLLOW 接收器（CR-041 收口残留）：
+# --log 路径校验通过后，同 uid 换符号链接也不能让 root 按路径追加/改权限；打开对象改由
+# python3 接收器 O_NOFOLLOW 一次定音（不 O_CREAT），bash 只拿管道写端，EXIT 时等接收器落盘。
 # ---------------------------------------------------------------------------
 T="${WORK}/t13"
 mkdir -p "${T}"
-has   "T13 pkexec 子进程把日志文件打开成 fd 9" '{ exec 9>>"${LOG_FILE}"; } 2>/dev/null' "${SCRIPT}"
-has   "T13 以 /proc/self/fd/9 复核打开对象属主" "stat -L -c '%u' /proc/self/fd/9" "${SCRIPT}"
-has   "T13 以 /proc/self/fd/9 复核打开对象类型" "stat -L -c '%F' /proc/self/fd/9" "${SCRIPT}"
-has   "T13 chmod 改走 fd 不再按路径" 'chmod 600 /proc/self/fd/9' "${SCRIPT}"
+has   "T13 root 侧日志改由 python3 接收器 O_NOFOLLOW 打开（不 O_CREAT）" 'flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)' "${SCRIPT}"
+has   "T13 接收器 fstat 复核打开对象属主与普通文件" 'if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:' "${SCRIPT}"
+has   "T13 接收器对日志 fd fchmod 0600" 'os.fchmod(fd, 0o600)' "${SCRIPT}"
+has   "T13 接收器给日志 fd 设 FD_CLOEXEC" 'fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)' "${SCRIPT}"
+eq    "T13 旧 bash 按路径 exec 9>> 打开已移除（0 处）" "$(grep -cF '{ exec 9>>"${LOG_FILE}"; }' "${SCRIPT}")" "0"
 has   "T13 log() 写钉住的 fd" 'printf '\''%s\n'\'' "${line}" >&"${LOG_FD}"' "${SCRIPT}"
-has   "T13 打开对象复核不过即关 fd 丢弃日志" 'exec 9>&-' "${SCRIPT}"
-eq    "T13 LOG_FD 分支在 LOG_FILE 路径分支之前" "$(awk '/printf .%s\\n. "\$\{line\}" >&"\$\{LOG_FD\}"/{a=NR} /printf .%s\\n. "\$\{line\}" >> "\$\{LOG_FILE\}"/{b=NR} END{print (a && b && a < b) ? 1 : 0}' "${SCRIPT}")" "1"
+has   "T13 EXIT trap 先 log_sink_close 再清快照目录" 'log_sink_close; rm -rf -- "${SCRIPT_DIR}"' "${SCRIPT}"
 if [[ "$(id -u)" -eq 0 ]]; then
   # 属主不是 PKEXEC_UID 的日志路径 → 丢弃（stderr-only）
   ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/bad.log"; : > "${LOG_FILE}"; PKEXEC_UID=99999; log_file_setup >/dev/null 2>&1; printf '%s|%s\n' "${LOG_FILE}" "${LOG_FD}" ) > "${T}/out_bad" 2>/dev/null
   eq  "T13 属主不是 PKEXEC_UID 的日志路径被丢弃（行为级）" "$(cat "${T}/out_bad")" "|"
-  # 调用者自己的普通文件 → 接受、钉 fd 9、chmod 600、日志走 fd
-  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/ok.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; PKEXEC_UID=1000; log_file_setup >/dev/null 2>&1; log "probe-line" 2>/dev/null; printf '%s|%s|%s\n' "${LOG_FILE}" "${LOG_FD}" "$(stat -c %a "${LOG_FILE}")" ) > "${T}/out_ok" 2>/dev/null
-  eq  "T13 调用者属主日志被接受并钉 fd 9 / chmod 600（行为级）" "$(cat "${T}/out_ok")" "${T}/ok.log|9|600"
-  has "T13 日志写入 fd 9 后文件可见（行为级）" "probe-line" "${T}/ok.log"
-  # 校验后把路径换成指向 victim 的符号链接：fd 已钉住 → root 不再跟路径写
+  # 调用者自己的普通文件 → 接受、动态 LOG_FD（≥10，不再是固定 9）、接收器 chmod 600、日志经管道落盘
+  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/ok.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; PKEXEC_UID=1000; log_file_setup >/dev/null 2>&1; FDV="${LOG_FD}"; log "probe-line" 2>/dev/null; log_sink_close; printf '%s|%s|%s\n' "${LOG_FILE}" "$([ -n "${FDV}" ] && [ "${FDV}" -ge 10 ] 2>/dev/null && echo dynamic || echo bad)" "$(stat -c %a "${LOG_FILE}")" ) > "${T}/out_ok" 2>/dev/null
+  eq  "T13 调用者属主日志被接受并拿到动态管道 fd（≥10）/ 接收器 chmod 600（行为级）" "$(cat "${T}/out_ok")" "${T}/ok.log|dynamic|600"
+  has "T13 日志经接收器落盘后文件可见（行为级）" "probe-line" "${T}/ok.log"
+  # 校验后把路径换成指向 victim 的符号链接：管道/接收器不跟路径 → root 不再写 victim
   mkdir -p "${T}/victimdir"; printf 'ORIG\n' > "${T}/victimdir/victim.txt"; chmod 644 "${T}/victimdir/victim.txt"
   ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/sw.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; PKEXEC_UID=1000; log_file_setup >/dev/null 2>&1
-    rm -f "${LOG_FILE}"; ln -s "${T}/victimdir/victim.txt" "${LOG_FILE}"; log "after-swap-line" 2>/dev/null ) >/dev/null 2>&1
+    rm -f "${LOG_FILE}"; ln -s "${T}/victimdir/victim.txt" "${LOG_FILE}"; log "after-swap-line" 2>/dev/null; log_sink_close ) >/dev/null 2>&1
   eq  "T13 校验后换符号链接：victim 未被追加（行为级）" "$(cat "${T}/victimdir/victim.txt")" "ORIG"
   eq  "T13 校验后换符号链接：victim 权限未变（行为级）" "$(stat -c %a "${T}/victimdir/victim.txt")" "644"
 else
