@@ -21,10 +21,13 @@ All writes go to regular image files in the work directory; no host block
 device is opened.  QEMU closed-loop evidence only: 3A6000 real-board USB boot
 and installation remain unverified.
 
-可选 --ui-kill-test disks,done：仅用于验证营室 init.sh 的“图形前端存活看门狗”
+可选 --ui-kill-test disks,confirm,done：仅用于验证营室 init.sh 的“图形前端存活看门狗”
 （GUI 进程崩溃/被杀后自动重启并重绘当前幕）。该开关只加断言，不修改镜像：
 被引导的安装盘 grub.cfg 内核命令行需带同名参数 sy.ui-kill-test=<同样列表>，
 init.sh 到达对应幕的等待点时自行 kill -9 图形前端一次（测试钩子，正常启动不出现）。
+disks 与 confirm 幕的重启会等 SY_UI_RESTARTED scene=<幕> 出现后再继续注入输入：
+confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍必须返回（默认焦点【止】），
+随后第二次 Tab+Enter 后鼠标点【准】才进入 install 幕。
 
 可选 --ui-kill-done-fatal：仅用于验证看门狗兜底 ui_dead_fatal 的 done 分支
 （安装已写后校验通过：记 SY_INSTALL_OK_UI_DEAD、不写失败报告、不自动重启、安全关机）。
@@ -403,6 +406,12 @@ def execute(args):
         if not sess.wait_scene("confirm", 20, mark):
             fail("Tab+Enter on disks did not reach confirm scene; serial tail:\n" + sess.serial_tail(30))
         print("scene confirm reached via keyboard Tab+Enter", flush=True)
+        if "confirm" in kill_list:
+            # 自测钩子在 confirm 幕等待点 kill -9 了图形前端：等看门狗重启并按状态文件重绘确认页，
+            # 再截图/按 Enter——验证确认页（默认焦点【止】）重启后语义不变。
+            if not sess.wait_for("SY_UI_RESTARTED scene=confirm ", 30):
+                fail("watchdog did not restart the graphical UI in confirm scene; serial tail:\n" + sess.serial_tail(40))
+            print("watchdog restarted UI in confirm scene", flush=True)
         time.sleep(0.6)
         snapshot(sess, shots, "03-confirm", "ACT3")
 
