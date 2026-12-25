@@ -78,6 +78,87 @@ struct ExpectedLegacyApproval {
     std::string argsDigest;   // 申请者 subject + 规范化动作算出的精确摘要
 };
 
+// D1071 / CR-044：期望清单的「任务表」只能从 root 自己的 stdout 交回：
+//   --create-root-task 打印一行 ROOT_TASKS_MARKER + T1,T2,T3,T4
+//   → shuyuan_approver_delay.sh 用 `root_tasks=$(...)` 收进 root 的 shell 变量
+//   → --approve-cross-owner --expect-tasks "$root_tasks" 传回。
+// 审批时不再读 /data/local/tmp/shuyuan_root_task.txt：该目录属主 2000 可写，
+// 替换任务表就能整张替换期望清单（2000 换表 + 1000 按换后的表申请）。
+inline constexpr const char *ROOT_TASKS_MARKER = "shuyuan_root_tasks=";
+
+inline bool IsSafeTaskIdToken(const std::string& s)
+{
+    if (s.empty() || s.size() > 128) {
+        return false;
+    }
+    for (char c : s) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+            (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.' || c == ':';
+        if (!ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 从 --create-root-task 的 stdout（可夹带其他行）里找 ROOT_TASKS_MARKER 行，
+// 解析逗号分隔的 4 个任务 id。要求：标记行恰好一条、恰好 4 个 token、
+// 每个 token 合法且互不相同；否则 out 清空并返回 false（fail-closed）。
+inline bool ParseRootTaskList(const std::string& text, std::vector<std::string>& out)
+{
+    out.clear();
+    const std::string marker(ROOT_TASKS_MARKER);
+    bool seen = false;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        const size_t eol = text.find('\n', pos);
+        std::string line = text.substr(pos,
+            eol == std::string::npos ? std::string::npos : eol - pos);
+        pos = (eol == std::string::npos) ? text.size() + 1 : eol + 1;
+        while (!line.empty() &&
+            (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) {
+            line.pop_back();
+        }
+        if (line.rfind(marker, 0) != 0) {
+            continue;
+        }
+        if (seen) {
+            out.clear();
+            return false; // 两条标记行：不可信。
+        }
+        seen = true;
+        const std::string body = line.substr(marker.size());
+        size_t start = 0;
+        while (start <= body.size()) {
+            const size_t comma = body.find(',', start);
+            const std::string token = body.substr(start,
+                comma == std::string::npos ? std::string::npos : comma - start);
+            if (!IsSafeTaskIdToken(token)) {
+                out.clear();
+                return false;
+            }
+            out.push_back(token);
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        if (out.size() != 4) {
+            out.clear();
+            return false;
+        }
+        for (size_t i = 0; i < out.size(); ++i) {
+            for (size_t j = i + 1; j < out.size(); ++j) {
+                if (out[i] == out[j]) {
+                    out.clear();
+                    return false;
+                }
+            }
+        }
+    }
+    return seen;
+}
+
 // root 在 --create-root-task 里自己建的四张任务（顺序同 shuyuan_root_task.txt）。
 // 只认这张清单上、由 system(1000) 以 "uid:1000" 名义发起的 6 张预期申请。
 inline std::vector<ExpectedLegacyApproval> ExpectedCrossOwnerApprovals(

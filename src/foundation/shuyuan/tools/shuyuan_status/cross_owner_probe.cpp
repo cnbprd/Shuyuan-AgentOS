@@ -192,6 +192,13 @@ int RunCreateRootTask()
     std::fclose(file);
     CrossLog("[shuyuan-cross-owner] wrote root tasks T1=%s T2=%s T3=%s T4=%s",
         crossTask.c_str(), ownTask.c_str(), attachTask.c_str(), ttlTask.c_str());
+    // D1071 / CR-044：把 4 个任务 id 打到 stdout，由 root 的 shuyuan_approver_delay.sh
+    // 用 `root_tasks=$(...)` 收进 shell 变量、再经 --expect-tasks 传回
+    // --approve-cross-owner。审批时的期望清单只认 root 自己带过来的值，不再读
+    // /data/local/tmp/shuyuan_root_task.txt（属主 2000 可写，换表即换期望清单）。
+    std::printf("%s%s,%s,%s,%s\n", ROOT_TASKS_MARKER, crossTask.c_str(), ownTask.c_str(),
+        attachTask.c_str(), ttlTask.c_str());
+    std::fflush(stdout);
 
     CrossLog("[shuyuan-cross-owner] result=%s", g_crossFailed == 0 ? "PASS" : "FAIL");
     return g_crossFailed == 0 ? 0 : 75;
@@ -378,21 +385,27 @@ int RunRequestApprovals()
  *
  * D1070 / CR-043：申请单在 /data 根（属主 system，uid 1000 可写），旧实现见
  * `apr_` 前缀就 Approve —— 任何 system 进程都能让 root 给自己发起的任意申请盖章。
- * 现在：预期清单以 root 自己写的 ROOT_TASK_FILE 为准（6 张任务/动作），每张凭证
- * 先经 GetApprovalInfo 读回 requesterUid/subject/action/taskId/resource/argsDigest，
- * 只有精确命中清单的才 Approve；多出来的 apr_ 行只记拒批日志。6 张预期申请没有
- * 全部批到就不写 OK 标记（fail-closed）。
+ * 现在：每张凭证先经 GetApprovalInfo 读回 requesterUid/subject/action/taskId/
+ * resource/argsDigest，只有精确命中 6 张预期申请清单的才 Approve；多出来的 apr_ 行
+ * 只记拒批日志；6 张预期申请没有全部批到就不写 OK 标记（fail-closed）。
+ *
+ * D1071 / CR-044：预期清单的 4 个任务 id 不再在审批时读
+ * /data/local/tmp/shuyuan_root_task.txt（属主 2000 可写：换表 = 换整张期望清单）。
+ * 改由 root 的 delay 脚本在 `--create-root-task` 的 stdout 里 `$()` 捕获
+ * `shuyuan_root_tasks=<T1>,<T2>,<T3>,<T4>`，再经 `--expect-tasks` 传进来；
+ * 没有 / 解析不过一律不批（rc 86），不退回读文件。
  */
-int RunApproveApprovals()
+int RunApproveApprovals(const std::string& expectTasks)
 {
+    std::vector<std::string> rootTasks;
+    if (!ParseRootTaskList(expectTasks, rootTasks)) {
+        CrossLog("[shuyuan-v2] refuse approve: missing or invalid --expect-tasks "
+            "(root-captured task list required; %s is not a trust anchor)", ROOT_TASK_FILE);
+        return 86;
+    }
     std::vector<std::string> lines;
     if (!WaitLines(APPROVAL_IDS_FILE, 11, 40, lines)) {
         CrossLog("[shuyuan-v2] approval request file %s not ready", APPROVAL_IDS_FILE);
-        return 86;
-    }
-    std::vector<std::string> rootTasks;
-    if (!WaitLines(ROOT_TASK_FILE, 4, 10, rootTasks)) {
-        CrossLog("[shuyuan-v2] root task file %s not readable", ROOT_TASK_FILE);
         return 86;
     }
     const std::vector<ExpectedLegacyApproval> expected = ExpectedCrossOwnerApprovals(rootTasks);
@@ -940,6 +953,9 @@ int RunStructuredApproverConsume()
 int RunShuyuanCrossOwnerCli(int argc, char **argv)
 {
     std::string logPath = CROSS_OWNER_LOG;
+    // D1071 / CR-044：--approve-cross-owner 只认 --expect-tasks 传进来的任务表
+    // （root 的 delay 脚本从 --create-root-task 的 stdout 捕获）。
+    std::string expectTasks;
     bool create = false;
     bool probe = false;
     bool request = false;
@@ -971,6 +987,8 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
             structuredConsume = true;
         } else if (std::strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
             logPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--expect-tasks") == 0 && i + 1 < argc) {
+            expectTasks = argv[++i];
         }
     }
     const int modes = static_cast<int>(create) + static_cast<int>(probe) +
@@ -979,7 +997,7 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
         static_cast<int>(structuredApprove) + static_cast<int>(structuredConsume);
     if (modes != 1) {
         std::fprintf(stderr, "usage: shuyuan_status --create-root-task | --cross-owner-probe | "
-            "--request-cross-owner-approvals | --approve-cross-owner | "
+            "--request-cross-owner-approvals | --approve-cross-owner --expect-tasks <root stdout line> | "
             "--consume-cross-owner-approvals | --ttl-expiry-probe | "
             "--structured-approver-request | --structured-approver-approve | "
             "--structured-approver-consume [--log path]\n");
@@ -1010,7 +1028,7 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
     } else if (request) {
         rc = RunRequestApprovals();
     } else if (approve) {
-        rc = RunApproveApprovals();
+        rc = RunApproveApprovals(expectTasks);
     } else if (consume) {
         rc = RunConsumeApprovals();
     } else if (ttlExpiry) {
