@@ -30,11 +30,15 @@
 #include "iservice_registry.h"
 #include "iremote_object.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
+#include <vector>
+// D1073 / CR-046：复用 shuyuan_status 探针族的句柄级安全读写（O_NOFOLLOW + 属主 / 单链接复核）。
+#include "shuyuan_safe_file.h"
 
 using namespace OHOS;
 using namespace OHOS::Shuyuan;
@@ -93,6 +97,53 @@ bool WaitAllSAs(int timeoutSec)
     }
 }
 
+// D1073 / CR-046：验收镜像里本客户端会以 root 被拉起（scripts/loongarch/shuyuan_verify.sh 由
+// root 的 shuyuan_verify.cfg 启动后再跑 demo；scripts/loongarch/shuyuan_native.cfg 的
+// shuyuan_demo_native 也是 uid root）。/data 根为 system:system 0771（init：chown system
+// system /data; chmod 0771 /data），system(1000) 可在其中预建 /data/shuyuan_demo_*.txt 的
+// 符号链接。旧实现按路径 std::fopen(…, "w") 写三个标记、再 chmod(path, 0644)：
+//   - 符号链接被跟随 → root 把链接目标截断并写成任务标记，还被改成 0644；
+//   - 悬空链接 → root 在链接目标处新建文件；
+// 读侧 std::fopen("/data/local/tmp/shuyuan_guard_task.txt", "r") 的 /data/local/tmp 属主 2000
+// 可写，也可换成指向 root 可读文件的链接。改用 shuyuan_status 探针族同一套句柄级读写
+// （shuyuan_safe_file.h：O_NOFOLLOW + fstat 属主==euid + st_nlink==1 + 复核后 ftruncate /
+// 只认普通文件的有界读）。写失败 / 读不到只跳过该旁路标记，不改退出码（原语义）。
+bool WriteMarkerFile(const char* path, const std::string& text, bool worldReadable)
+{
+    std::FILE* fp = OpenOwnedRegularFile(path, true);
+    if (fp == nullptr) {
+        std::printf("[shuyuan-demo] marker %s not written (errno=%d)\n", path, errno);
+        return false;
+    }
+    const int wrote = std::fprintf(fp, "%s", text.c_str());
+    const bool ok = wrote >= 0 && std::fflush(fp) == 0;
+    if (worldReadable) {
+        (void)fchmod(fileno(fp), 0644);
+    }
+    std::fclose(fp);
+    return ok;
+}
+
+// 与旧 std::fscanf("%255s") 对齐：取首行第一个空白分隔 token（≤255 字节）；读不到返回 false。
+bool ReadGuardTaskFile(const char* path, std::string& taskId)
+{
+    const std::vector<std::string> lines = ReadOwnedLines(path);
+    if (lines.empty()) {
+        return false;
+    }
+    const std::string& line = lines.front();
+    const size_t begin = line.find_first_not_of(" \t");
+    if (begin == std::string::npos) {
+        return false;
+    }
+    const size_t end = line.find_first_of(" \t", begin);
+    taskId = line.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+    if (taskId.size() > 255) {
+        taskId.resize(255);
+    }
+    return !taskId.empty();
+}
+
 } // namespace
 
 int main()
@@ -140,11 +191,8 @@ int main()
     }
     std::printf("[shuyuan-demo] task created: %s\n", taskId.c_str());
     // 供非特权 guard 测试读取真实任务 ID；写失败不阻断主链路，只影响 guard。
-    std::FILE* taskFile = std::fopen("/data/shuyuan_demo_task.txt", "w");
-    if (taskFile != nullptr) {
-        std::fprintf(taskFile, "%s\n", taskId.c_str());
-        std::fclose(taskFile);
-    }
+    // D1073 / CR-046：句柄级写（O_NOFOLLOW + 属主 / 单链接复核），不再按路径 fopen("w")。
+    (void)WriteMarkerFile("/data/shuyuan_demo_task.txt", taskId + "\n", false);
 
     g_failCode = 16;
     // 4. 敬止：动作出口前授权校验，并写审计。
@@ -232,13 +280,10 @@ int main()
     // 为了让“牺牲任务已收口”仍可被独立观察，由属主自己写一份完成标记，内容包含
     // 任务 ID、属主 uid 与终态。guard 只把它当“受害者自报”，权威判定仍是服务端
     // 对跨属主读返回 -4（见 guard 的 read_owner_cross_denied / read_status_cross_denied）。
-    std::FILE* doneFile = std::fopen("/data/shuyuan_demo_done.txt", "w");
-    if (doneFile != nullptr) {
-        std::fprintf(doneFile, "%s uid:%d state:%s\n", taskId.c_str(),
-            static_cast<int>(getuid()), status.c_str());
-        std::fclose(doneFile);
-        (void)chmod("/data/shuyuan_demo_done.txt", 0644);
-    }
+    // D1073 / CR-046：句柄级写 + 只对同一已复核 fd 做 fchmod(0644)，不再按路径 chmod。
+    (void)WriteMarkerFile("/data/shuyuan_demo_done.txt",
+        taskId + " uid:" + std::to_string(static_cast<int>(getuid())) + " state:" + status + "\n",
+        true);
 
     g_failCode = 23;
     // 8. 就绪查询：五层 IsReady 必须全部为真；灵台另取启动汇总状态。
@@ -270,15 +315,9 @@ int main()
     std::string guardTask;
     const auto probeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (std::chrono::steady_clock::now() < probeDeadline) {
-        std::FILE* taskFile = std::fopen("/data/local/tmp/shuyuan_guard_task.txt", "r");
-        if (taskFile != nullptr) {
-            char taskBuf[256] = {0};
-            if (std::fscanf(taskFile, "%255s", taskBuf) == 1) {
-                guardTask = taskBuf;
-            }
-            std::fclose(taskFile);
-        }
-        if (!guardTask.empty()) {
+        // D1073 / CR-046：/data/local/tmp 属主 2000 可写，读侧改 ReadOwnedLines
+        // （O_NOFOLLOW + 只认普通文件 + 有界），不再按路径 fopen("r") / fscanf。
+        if (ReadGuardTaskFile("/data/local/tmp/shuyuan_guard_task.txt", guardTask)) {
             break;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
@@ -290,12 +329,10 @@ int main()
     }
     // 结果写成标记给 guard 断言。拿不到任务 ID 时写 ret=-5，guard 会判 FAIL——
     // “没测到”不能算通过。
-    std::FILE* probeFile = std::fopen("/data/shuyuan_demo_close_probe.txt", "w");
-    if (probeFile != nullptr) {
-        std::fprintf(probeFile, "ret=%d task=%s\n", static_cast<int>(closeRet), guardTask.c_str());
-        std::fclose(probeFile);
-        (void)chmod("/data/shuyuan_demo_close_probe.txt", 0644);
-    }
+    // D1073 / CR-046：句柄级写 + 同一已复核 fd 上 fchmod(0644)。
+    (void)WriteMarkerFile("/data/shuyuan_demo_close_probe.txt",
+        "ret=" + std::to_string(static_cast<int>(closeRet)) + " task=" + guardTask + "\n",
+        true);
     std::printf("[shuyuan-demo] system close probe ret=%d task=%s\n",
         static_cast<int>(closeRet), guardTask.c_str());
 

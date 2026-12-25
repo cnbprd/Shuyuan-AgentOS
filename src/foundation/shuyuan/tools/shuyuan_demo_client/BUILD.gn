@@ -14,6 +14,8 @@ ohos_executable("shuyuan_demo_client") {
         "//foundation/shuyuan/jingzhi/interfaces/innerkits/include",
         "//foundation/shuyuan/jianguan/interfaces/innerkits/include",
         "//foundation/shuyuan/heming/interfaces/innerkits/include",
+        # D1073 / CR-046：demo 客户端复用 shuyuan_status 的句柄级安全读写头。
+        "//foundation/shuyuan/tools/shuyuan_status",
         "//foundation/shuyuan/lingzhong/interfaces/innerkits/include",
         "//foundation/shuyuan/interfaces/innerkits/include",
         "//foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include",
