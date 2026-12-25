@@ -1,0 +1,425 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
+# SPDX-License-Identifier: Apache-2.0
+#
+# check-install-usb-image.sh — 核对「正式安装 U 盘镜像」与本机最新安装输入是否一致（新鲜度校验，只读）。
+#
+# 为什么要有它：安装 U 盘镜像 p1（ESP）内嵌一份营室 initramfs（install-yingshi.img）、安装器专用
+# grub.cfg、SY-INSTALL-TAG、autorun.inf/.VolumeIcon.ico；p2（ext4 载荷）内嵌 release 源 6 个镜像、
+# /SHA256SUMS 与 /policy/partition.json。共享校验器 common/shuyuan-verify-image.py 只查 GPT 结构与
+# .sha256 自洽，查不出「镜像内容比本机输入旧」（D1077 就出过正式镜像内嵌旧 initramfs、sidecar 还是
+# 更早版本的事故）。本脚本把「镜像里的内容 == 本机当前输入」逐项钉死：过期即 [FAIL]、rc=1，并打印
+# 镜像内与本机两边的大小/SHA-256，提示用 build-install-usb-image.sh 重建。只读镜像，不写任何输入。
+#
+# 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
+#   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
+#   INITRAMFS    本机最新营室 initramfs（默认 $REPO_ROOT/release/installer/install-yingshi.img；
+#                同名 .sha256 若存在必须与文件一致，否则直接判本地输入损坏）
+#   RELEASE_DIR  release 源目录（默认 $REPO_ROOT/release/7a2000-stage1-boot-20261216-p0fix）
+#   GRUB_CFG     安装器 grub 配置（默认 <script>/grub-installer.cfg）
+#   VOLUME_LABEL ESP 卷标 / autorun label，[A-Z0-9_]{1,11}（默认 SHUYUAN_OS）
+#   FSCK         1 = 额外对 p2 载荷跑 e2fsck -fn（慢，默认 0）
+#
+# 退出码：0 全部一致；1 有不一致/缺失或本地输入损坏（逐项已打印 [OK]/[FAIL]）；2 用法错误。
+# 依赖：bash、python3、mtools（mdir/mcopy）、e2fsprogs（dumpe2fs/debugfs；FSCK=1 另需 e2fsck）、
+#       sha256sum、cmp、mktemp、stat、realpath、tr、sed。
+set -euo pipefail
+
+die() {
+    printf '[FAIL] %s\n' "$*" >&2
+    exit 1
+}
+
+usage_error() {
+    printf 'ERROR: %s\n' "$*" >&2
+    printf 'usage: check-install-usb-image.sh (no arguments; configure via environment)\n' >&2
+    exit 2
+}
+
+has_control() {
+    local value=$1
+    local LC_ALL=C
+    [[ "$value" == *[[:cntrl:]]* ]]
+}
+
+canonicalize_path() {
+    local label=$1 raw=$2 varname=$3 kind=${4:-file}
+    [ -n "$raw" ] || die "$label must not be empty"
+    if has_control "$raw"; then
+        die "$label contains control characters"
+    fi
+    case "$raw" in
+        -*) die "$label must not start with '-'" ;;
+    esac
+    if [ "$kind" = file ]; then
+        case "$raw" in
+            */|*/.|*/..) die "$label must name a file: $raw" ;;
+        esac
+    else
+        case "$raw" in
+            */.|*/..) die "$label must name a directory: $raw" ;;
+        esac
+    fi
+    local resolved
+    if ! resolved=$(realpath -m -s -- "$raw"); then
+        die "$label cannot be resolved: $raw"
+    fi
+    [ -n "$resolved" ] || die "$label cannot be resolved: $raw"
+    printf -v "$varname" '%s' "$resolved"
+}
+
+read_env() {
+    local name=$1 default=$2 varname=$3
+    if [ "${!name+x}" = x ]; then
+        local value=${!name}
+        [ -n "$value" ] || die "$name must not be empty when set"
+        printf -v "$varname" '%s' "$value"
+    else
+        printf -v "$varname" '%s' "$default"
+    fi
+}
+
+require_regular_nonempty() {
+    local label=$1 path=$2
+    if [ -L "$path" ]; then
+        die "$label is a symlink: $path"
+    fi
+    if [ ! -e "$path" ]; then
+        die "missing $label: $path"
+    fi
+    if [ ! -f "$path" ]; then
+        die "$label is not a regular file: $path"
+    fi
+    if [ ! -s "$path" ]; then
+        die "$label is empty: $path"
+    fi
+    if [ ! -r "$path" ]; then
+        die "$label is not readable: $path"
+    fi
+}
+
+sha_of() {
+    local line
+    line=$(sha256sum -- "$1") || die "sha256sum failed: $1"
+    printf '%s' "${line%% *}"
+}
+
+short_sha() {
+    local s=$1
+    printf '%s…%s' "${s:0:8}" "${s: -8}"
+}
+
+OK_N=0
+FAIL_N=0
+ok() {
+    printf '[OK]   %s\n' "$*"
+    OK_N=$((OK_N + 1))
+}
+bad() {
+    printf '[FAIL] %s\n' "$*"
+    FAIL_N=$((FAIL_N + 1))
+}
+
+if [ "$#" -ne 0 ]; then
+    usage_error "unexpected argument(s): $*"
+fi
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+
+read_env IMAGE "$REPO_ROOT/release/installer/shuyuan-install-usb.img" RAW_IMAGE
+read_env INITRAMFS "$REPO_ROOT/release/installer/install-yingshi.img" RAW_INITRAMFS
+read_env RELEASE_DIR "$REPO_ROOT/release/7a2000-stage1-boot-20261216-p0fix" RAW_RELEASE_DIR
+read_env GRUB_CFG "$SCRIPT_DIR/grub-installer.cfg" RAW_GRUB_CFG
+read_env VOLUME_LABEL "SHUYUAN_OS" VOLUME_LABEL
+read_env FSCK "0" FSCK
+
+case "$FSCK" in
+    0|1) ;;
+    *) usage_error "FSCK must be 0 or 1: $FSCK" ;;
+esac
+
+canonicalize_path IMAGE "$RAW_IMAGE" IMAGE file
+canonicalize_path INITRAMFS "$RAW_INITRAMFS" INITRAMFS file
+canonicalize_path RELEASE_DIR "$RAW_RELEASE_DIR" RELEASE_DIR dir
+canonicalize_path GRUB_CFG "$RAW_GRUB_CFG" GRUB_CFG file
+
+validate_label() {
+    local value=$1
+    case "$value" in
+        *[!A-Z0-9_]*) die "VOLUME_LABEL must match [A-Z0-9_]{1,11}: $value" ;;
+    esac
+    if [ "${#value}" -lt 1 ] || [ "${#value}" -gt 11 ]; then
+        die "VOLUME_LABEL must match [A-Z0-9_]{1,11}: $value"
+    fi
+}
+validate_label "$VOLUME_LABEL"
+
+# ---- 本地输入先验（不读大镜像，坏输入快速失败）----
+for tool in python3 mcopy mdir sha256sum cmp mktemp stat realpath tr sed dumpe2fs debugfs; do
+    command -v "$tool" >/dev/null || die "missing host tool $tool"
+done
+if [ "$FSCK" = 1 ]; then
+    command -v e2fsck >/dev/null || die "missing host tool e2fsck (FSCK=1)"
+fi
+
+require_regular_nonempty "INITRAMFS" "$INITRAMFS"
+require_regular_nonempty "GRUB_CFG" "$GRUB_CFG"
+[ -d "$RELEASE_DIR" ] || die "RELEASE_DIR is not a directory: $RELEASE_DIR"
+
+LOCAL_INIT_SHA=$(sha_of "$INITRAMFS")
+LOCAL_INIT_SZ=$(stat -c '%s' -- "$INITRAMFS")
+if [ -e "$INITRAMFS.sha256" ] || [ -L "$INITRAMFS.sha256" ]; then
+    require_regular_nonempty "INITRAMFS.sha256" "$INITRAMFS.sha256"
+    LOCAL_INIT_SIDECAR=$(tr -d '\r' < "$INITRAMFS.sha256" | awk 'NR==1 {print $1}')
+    if [ "$LOCAL_INIT_SIDECAR" != "$LOCAL_INIT_SHA" ]; then
+        die "本机 INITRAMFS 与同名 .sha256 不一致（本地输入已过期）: $(short_sha "$LOCAL_INIT_SHA") vs $(short_sha "$LOCAL_INIT_SIDECAR")"
+    fi
+fi
+
+RELEASE_IMAGES="efi.img system.img vendor.img eng_system.img vmlinux.efi ramdisk.img"
+for n in $RELEASE_IMAGES; do
+    require_regular_nonempty "$n" "$RELEASE_DIR/$n"
+done
+require_regular_nonempty "partition_config.json" "$RELEASE_DIR/flash_tool/partition_config.json"
+VOLUME_ICON="$SCRIPT_DIR/common/shuyuan-volume-icon.ico"
+require_regular_nonempty "shuyuan-volume-icon.ico" "$VOLUME_ICON"
+
+# ---- 镜像本体 ----
+require_regular_nonempty "IMAGE" "$IMAGE"
+if [ ! -e "$IMAGE.sha256" ] || [ -L "$IMAGE.sha256" ] || [ ! -f "$IMAGE.sha256" ] || [ ! -s "$IMAGE.sha256" ]; then
+    die "缺少镜像旁路校验文件（正式发布必须带）：$IMAGE.sha256"
+fi
+
+VERIFY_OUT=$(python3 "$SCRIPT_DIR/common/shuyuan-verify-image.py" "$IMAGE" 2>&1) || {
+    printf '%s\n' "$VERIFY_OUT" >&2
+    die "共享校验器 common/shuyuan-verify-image.py 未通过（GPT 结构 / .sha256 自洽），后续内容检查中止"
+}
+ok "共享校验器通过（GPT 主/备份头 + CRC32 + sidecar 自洽）"
+
+TMP=$(mktemp -d /tmp/sy-usb-check.XXXXXX) || die "cannot create temporary workspace"
+cleanup() {
+    rm -rf -- "$TMP" || true
+}
+trap cleanup EXIT
+
+# ---- GPT 分区定位（p1 ESP / p2 payload）----
+if ! GPT_OUT=$(python3 - "$IMAGE" <<'PY'
+import struct, sys, uuid
+p = sys.argv[1]
+ESP_GUID = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le
+LNX_GUID = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4").bytes_le
+with open(p, "rb") as f:
+    f.seek(512)
+    hdr = f.read(512)
+    if hdr[:8] != b"EFI PART":
+        sys.exit("no primary GPT header")
+    entries_lba = struct.unpack_from("<Q", hdr, 72)[0]
+    num = struct.unpack_from("<I", hdr, 80)[0]
+    esz = struct.unpack_from("<I", hdr, 84)[0]
+    if not (1 <= num <= 4096 and 128 <= esz <= 1024):
+        sys.exit("bad GPT entry geometry")
+    f.seek(entries_lba * 512)
+    ents = f.read(num * esz)
+    if len(ents) != num * esz:
+        sys.exit("short GPT entries read")
+parts = []
+for i in range(num):
+    e = ents[i * esz:(i + 1) * esz]
+    if e[:16] == b"\x00" * 16:
+        continue
+    first, last = struct.unpack_from("<QQ", e, 32)
+    parts.append((e[:16], first, last))
+esp = [x for x in parts if x[0] == ESP_GUID]
+lnx = [x for x in parts if x[0] == LNX_GUID]
+if len(parts) != 2 or len(esp) != 1 or len(lnx) != 1:
+    sys.exit("GPT layout is not exactly one ESP + one Linux filesystem partition (got %d entries)" % len(parts))
+print("P1_OFF=%d" % (esp[0][1] * 512))
+print("P1_BYTES=%d" % ((esp[0][2] - esp[0][1] + 1) * 512))
+print("P2_OFF=%d" % (lnx[0][1] * 512))
+print("P2_BYTES=%d" % ((lnx[0][2] - lnx[0][1] + 1) * 512))
+PY
+); then
+    die "GPT 分区解析失败：$GPT_OUT"
+fi
+P1_OFF=""
+P1_BYTES=""
+P2_OFF=""
+P2_BYTES=""
+while IFS= read -r kv; do
+    case "$kv" in
+        P1_OFF=*) P1_OFF=${kv#P1_OFF=} ;;
+        P1_BYTES=*) P1_BYTES=${kv#P1_BYTES=} ;;
+        P2_OFF=*) P2_OFF=${kv#P2_OFF=} ;;
+        P2_BYTES=*) P2_BYTES=${kv#P2_BYTES=} ;;
+    esac
+done <<< "$GPT_OUT"
+for v in P1_OFF P1_BYTES P2_OFF P2_BYTES; do
+    case "${!v}" in
+        ''|*[!0-9]*) die "GPT 分区解析结果异常（$v=${!v}）" ;;
+    esac
+done
+ok "GPT 分区：p1 ESP @$P1_OFF ($P1_BYTES B)，p2 payload @$P2_OFF ($P2_BYTES B)"
+
+# ---- ESP（p1）内容新鲜度 ----
+ESP_SPEC="$IMAGE@@$P1_OFF"
+if ! MDIR_HEAD=$(mdir -i "$ESP_SPEC" ::/ 2>"$TMP/mdir.err" | head -1); then
+    die "ESP 无法用 mtools 打开（不是 FAT？）: $(head -2 "$TMP/mdir.err" | tr '\n' ' ')"
+fi
+ESP_LABEL=$(printf '%s\n' "$MDIR_HEAD" | sed -n 's/^ *Volume in drive *: *is *\([A-Za-z0-9_]*\).*/\1/p')
+if [ "$ESP_LABEL" = "$VOLUME_LABEL" ]; then
+    ok "ESP 卷标 == $VOLUME_LABEL"
+else
+    bad "ESP 卷标是 '$ESP_LABEL'，期望 '$VOLUME_LABEL'"
+fi
+
+fetch_esp() {
+    # $1 = ESP 内路径（::/...），$2 = 本地落点；失败返回非零
+    rm -f -- "$2"
+    mcopy -n -i "$ESP_SPEC" "$1" "$2" 2>>"$TMP/mcopy.err"
+}
+
+# 1) install-yingshi.img（核心：营室 initramfs 是否最新）
+if fetch_esp "::/install-yingshi.img" "$TMP/esp-install-yingshi.img"; then
+    IMG_INIT_SZ=$(stat -c '%s' -- "$TMP/esp-install-yingshi.img")
+    IMG_INIT_SHA=$(sha_of "$TMP/esp-install-yingshi.img")
+    if [ "$IMG_INIT_SHA" = "$LOCAL_INIT_SHA" ] && [ "$IMG_INIT_SZ" = "$LOCAL_INIT_SZ" ]; then
+        ok "ESP install-yingshi.img == 本地最新营室 initramfs（$LOCAL_INIT_SZ B，sha256 $(short_sha "$IMG_INIT_SHA")）"
+    else
+        bad "ESP install-yingshi.img 过期/不一致：镜像内 $IMG_INIT_SZ B $(short_sha "$IMG_INIT_SHA") vs 本机 $LOCAL_INIT_SZ B $(short_sha "$LOCAL_INIT_SHA") —— 正式镜像需用当前 install-yingshi.img 经 build-install-usb-image.sh 重建"
+    fi
+else
+    bad "ESP 缺少 install-yingshi.img（读取失败）"
+fi
+
+# 2) boot/grub/grub.cfg
+if fetch_esp "::/boot/grub/grub.cfg" "$TMP/esp-grub.cfg"; then
+    if cmp -s -- "$TMP/esp-grub.cfg" "$GRUB_CFG"; then
+        ok "ESP boot/grub/grub.cfg == $(basename -- "$GRUB_CFG")（$(stat -c '%s' -- "$GRUB_CFG") B）"
+    else
+        bad "ESP boot/grub/grub.cfg 与 $(basename -- "$GRUB_CFG") 不一致：镜像内 $(stat -c '%s' -- "$TMP/esp-grub.cfg") B $(short_sha "$(sha_of "$TMP/esp-grub.cfg")") vs 本机 $(stat -c '%s' -- "$GRUB_CFG") B $(short_sha "$(sha_of "$GRUB_CFG")")"
+    fi
+else
+    bad "ESP 缺少 boot/grub/grub.cfg"
+fi
+
+# 3) SY-INSTALL-TAG
+printf 'shuyuan-install-usb\nlog_dir=SY-LOGS\n' > "$TMP/expected-tag"
+if fetch_esp "::/SY-INSTALL-TAG" "$TMP/esp-SY-INSTALL-TAG"; then
+    if cmp -s -- "$TMP/esp-SY-INSTALL-TAG" "$TMP/expected-tag"; then
+        ok "ESP SY-INSTALL-TAG == 期望内容（36 B）"
+    else
+        bad "ESP SY-INSTALL-TAG 内容不符（期望 shuyuan-install-usb\\nlog_dir=SY-LOGS\\n）"
+    fi
+else
+    bad "ESP 缺少 SY-INSTALL-TAG"
+fi
+
+# 4) autorun.inf + .VolumeIcon.ico
+printf '[autorun]\r\nicon=.VolumeIcon.ico,0\r\nlabel=%s\r\n' "$VOLUME_LABEL" > "$TMP/expected-autorun.inf"
+if fetch_esp "::/autorun.inf" "$TMP/esp-autorun.inf"; then
+    if cmp -s -- "$TMP/esp-autorun.inf" "$TMP/expected-autorun.inf"; then
+        ok "ESP autorun.inf == 期望内容（label=$VOLUME_LABEL）"
+    else
+        bad "ESP autorun.inf 与期望内容不一致（label 应为 $VOLUME_LABEL）"
+    fi
+else
+    bad "ESP 缺少 autorun.inf"
+fi
+if fetch_esp "::/.VolumeIcon.ico" "$TMP/esp-VolumeIcon.ico"; then
+    LOCAL_ICON_SHA=$(sha_of "$VOLUME_ICON")
+    IMG_ICON_SHA=$(sha_of "$TMP/esp-VolumeIcon.ico")
+    if [ "$IMG_ICON_SHA" = "$LOCAL_ICON_SHA" ]; then
+        ok "ESP .VolumeIcon.ico == common/shuyuan-volume-icon.ico（$(short_sha "$IMG_ICON_SHA")）"
+    else
+        bad "ESP .VolumeIcon.ico 与 common/shuyuan-volume-icon.ico 不一致：$(short_sha "$IMG_ICON_SHA") vs $(short_sha "$LOCAL_ICON_SHA")"
+    fi
+else
+    bad "ESP 缺少 .VolumeIcon.ico"
+fi
+
+# 5) vmlinux.efi（安装器内核，自 efi.img 模板）
+if fetch_esp "::/vmlinux.efi" "$TMP/esp-vmlinux.efi"; then
+    IMG_VML_SHA=$(sha_of "$TMP/esp-vmlinux.efi")
+    LOCAL_VML_SHA=$(sha_of "$RELEASE_DIR/vmlinux.efi")
+    if [ "$IMG_VML_SHA" = "$LOCAL_VML_SHA" ]; then
+        ok "ESP vmlinux.efi == release 源 vmlinux.efi（$(short_sha "$IMG_VML_SHA")）"
+    else
+        bad "ESP vmlinux.efi 与 release 源不一致：$(short_sha "$IMG_VML_SHA") vs $(short_sha "$LOCAL_VML_SHA")"
+    fi
+else
+    bad "ESP 缺少 vmlinux.efi"
+fi
+
+# 6) ESP 根目录不应再有 ramdisk.img（构建时会删掉它，防止误走系统正常启动的 initramfs）
+if mdir -i "$ESP_SPEC" ::/ramdisk.img >/dev/null 2>&1; then
+    bad "ESP 根目录仍带 ramdisk.img（安装器 ESP 不应包含它）"
+else
+    ok "ESP 根目录无 ramdisk.img"
+fi
+
+# ---- p2（ext4 载荷）内容新鲜度 ----
+python3 - "$IMAGE" "$TMP/p2.ext4" "$P2_OFF" "$P2_BYTES" <<'PY' || die "无法抽出 p2 载荷分区到临时文件"
+import sys
+src, dst, off, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+with open(src, "rb") as f, open(dst, "wb") as o:
+    f.seek(off)
+    left = n
+    while left > 0:
+        b = f.read(min(16 << 20, left))
+        if not b:
+            sys.exit("short read while extracting p2 payload")
+        o.write(b)
+        left -= len(b)
+PY
+P2_SHA=$(sha_of "$TMP/p2.ext4")
+ok "p2 payload 抽出（$P2_BYTES B，sha256 $(short_sha "$P2_SHA")）"
+
+P2INFO=$(dumpe2fs -h "$TMP/p2.ext4" 2>/dev/null || true)
+P2_LABEL=$(printf '%s\n' "$P2INFO" | sed -n 's/^Filesystem volume name: *//p' | head -1)
+P2_UUID=$(printf '%s\n' "$P2INFO" | sed -n 's/^Filesystem UUID: *//p' | head -1)
+if [ "$P2_LABEL" = "SHUYUAN_PAYLOAD" ]; then
+    ok "p2 卷标 == SHUYUAN_PAYLOAD"
+else
+    bad "p2 卷标是 '$P2_LABEL'，期望 'SHUYUAN_PAYLOAD'"
+fi
+PINNED_UUID="c4a1b7e2-9d3f-4e58-8a6c-2f0d5b7e9a31"
+if [ "$P2_UUID" = "$PINNED_UUID" ]; then
+    ok "p2 UUID == $PINNED_UUID（SOURCE_DATE_EPOCH 可复现构建）"
+else
+    bad "p2 UUID 是 '$P2_UUID'，期望固定值 $PINNED_UUID（正式镜像应按 SOURCE_DATE_EPOCH 可复现构建）"
+fi
+
+debugfs -R "cat /SHA256SUMS" "$TMP/p2.ext4" > "$TMP/p2-SHA256SUMS" 2>/dev/null || true
+SUMS_LINES=$(grep -c . "$TMP/p2-SHA256SUMS" || true)
+if [ "$SUMS_LINES" = 6 ]; then
+    ok "p2 /SHA256SUMS 共 6 行"
+else
+    bad "p2 /SHA256SUMS 行数为 $SUMS_LINES，期望 6"
+fi
+for n in $RELEASE_IMAGES; do
+    EXP_SHA=$(sha_of "$RELEASE_DIR/$n")
+    if grep -qxF "$EXP_SHA  images/$n" "$TMP/p2-SHA256SUMS"; then
+        ok "p2 /images/$n == release 源（$(short_sha "$EXP_SHA")）"
+    else
+        bad "p2 /images/$n 与 release 源不一致（期望 $EXP_SHA  images/$n）—— 载荷已过期"
+    fi
+done
+
+debugfs -R "cat /policy/partition.json" "$TMP/p2.ext4" > "$TMP/p2-partition.json" 2>/dev/null || true
+if cmp -s -- "$TMP/p2-partition.json" "$RELEASE_DIR/flash_tool/partition_config.json"; then
+    ok "p2 /policy/partition.json == release flash_tool/partition_config.json"
+else
+    bad "p2 /policy/partition.json 与 release flash_tool/partition_config.json 不一致"
+fi
+
+if [ "$FSCK" = 1 ]; then
+    if FSCK_OUT=$(e2fsck -fn "$TMP/p2.ext4" 2>&1); then
+        ok "p2 e2fsck -fn 干净"
+    else
+        bad "p2 e2fsck -fn 未通过：$(printf '%s\n' "$FSCK_OUT" | tail -2 | tr '\n' ' ')"
+    fi
+fi
+
+printf '== check-install-usb-image: %d OK, %d FAIL ==\n' "$OK_N" "$FAIL_N"
+[ "$FAIL_N" -eq 0 ]
