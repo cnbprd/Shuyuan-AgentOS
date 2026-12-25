@@ -342,6 +342,8 @@ ui_boot_fail_code() {
             echo "E-DISK-SMALL" ;;
         *"too many target"*)
             echo "E-TOO-MANY" ;;
+        *"logical_block_size"*)
+            echo "E-DISK-4KN" ;;
         *)
             echo "E-BOOT" ;;
     esac
@@ -354,6 +356,7 @@ ui_boot_fail_reason() {
         E-NO-DISK) echo "未发现可安装的内置硬盘，请确认硬盘已连接后重新检测。" ;;
         E-DISK-SMALL) echo "内置硬盘容量不足，请更换更大的硬盘后重新检测。" ;;
         E-TOO-MANY) echo "检测到过多硬盘，请先移除不必要的硬盘后重新检测。" ;;
+        E-DISK-4KN) echo "所选硬盘为 4Kn（4096 字节逻辑扇区）格式，当前安装器仅支持 512 字节逻辑扇区的硬盘；请更换硬盘或在固件中把该盘切换为 512e 后再试。" ;;
         *) echo "安装环境启动异常，请重新检测或安全退出。" ;;
     esac
 }
@@ -1070,6 +1073,15 @@ ui_target_label_for() {
 # 预检目标盘容量（在请求确认之前失败，避免用户确认后才发现盘太小）。
 check_target_capacity() {
     [ -f /etc/sy-layout ] || fail "missing /etc/sy-layout"
+    # sy-gpt 按 512 字节逻辑扇区写 GPT（保护 MBR 在偏移 0、GPT 头在 512、分区表在 1024、
+    # 总扇区 = 字节数 >> 9）。4Kn 盘（logical_block_size=4096）上这些偏移不是 LBA 边界：
+    # 写下去会先写坏盘头，直到 BLKRRPART 后等不到分区节点才失败——那时盘已经被动过。
+    # 必须在请求清盘确认之前按 512 拒绝（读不到也算不支持，fail-closed）。
+    TARGET_LBS=$(cat "/sys/class/block/$TARGET/queue/logical_block_size" 2>/dev/null || echo 0)
+    case "$TARGET_LBS" in ''|*[!0-9]*) TARGET_LBS=0 ;; esac
+    if [ "$TARGET_LBS" != "512" ]; then
+        fail "target /dev/$TARGET logical_block_size=$TARGET_LBS unsupported: installer GPT writer needs 512-byte LBA (4Kn disks are not supported)"
+    fi
     REQ_FIXED_MIB=0
     while read -r _name _type mib; do
         case "${mib:-}" in
@@ -1349,6 +1361,16 @@ write_part() {
     fi
 }
 
+# p7 的 userdata 是否需要现场 mkfs.ext4：只有 images/userdata.img 是「普通文件且不是符号链接」
+# 时才不格式化（write_part 7 会把它写进去）。判定必须与 write_part() 的可选镜像跳过口径
+# （-L 或 ! -f → 跳过写入）互为反面，统一走本函数。
+# 旧写法 `[ ! -f ... ]` 会跟随符号链接：U 盘放一个 images/userdata.img -> 任意普通文件 的链接时，
+# write_part 以“符号链接”跳过写入，这里 -f 又判成“存在”跳过 mkfs，p7 原样未格式化，
+# 安装器却照常打印 SY_INSTALL_OK（假成功，目标系统 /data 挂不上）。
+userdata_image_is_regular() {
+    [ ! -L "$PAYLOAD/images/userdata.img" ] && [ -f "$PAYLOAD/images/userdata.img" ]
+}
+
 # 铸基（自动安装）单次尝试：由父流程放在子 shell 中执行；
 # 任一失败调用 fail() 记录原因并退出子 shell，父流程据 GUI/文本模式决定重试或展示兜底。
 install_attempt() {
@@ -1399,8 +1421,13 @@ install_attempt() {
 
     # 首版载荷没有 userdata.img（与 flash.sh 不加 -u 一致）；空盘首次安装时格式化一个干净 ext4，
     # 保证目标系统启动时 /data 可挂载。若将来提供 userdata.img，上面的 write_part 会覆盖写入。
-    if [ ! -f "$PAYLOAD/images/userdata.img" ]; then
-        log "p7: no userdata.img -> mkfs.ext4 fresh userdata on /dev/${TARGET}p7"
+    # 判定走 userdata_image_is_regular（与 write_part 跳过口径互为反面）：符号链接/非普通文件一律按“没有”处理并现场格式化。
+    if ! userdata_image_is_regular; then
+        if [ -L "$PAYLOAD/images/userdata.img" ]; then
+            log "p7: images/userdata.img is a symlink (ignored) -> mkfs.ext4 fresh userdata on /dev/${TARGET}p7"
+        else
+            log "p7: no userdata.img -> mkfs.ext4 fresh userdata on /dev/${TARGET}p7"
+        fi
         if ! mke2fs -t ext4 -F -L userdata "/dev/${TARGET}p7" > "$RUNDIR/sy-mkfs.out" 2>&1; then
             cat "$RUNDIR/sy-mkfs.out" >> "$LOG_BUF" 2>/dev/null
             fail "mke2fs userdata failed: $(cat "$RUNDIR/sy-mkfs.out" 2>/dev/null)"
