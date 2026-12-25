@@ -59,9 +59,12 @@ TARGET_MIB=0
 REQ_FIXED_MIB=0
 MIN_TARGET_MIB=0
 # 图形前端存活看门狗：UI 进程异常退出时自动重启并按 /run/sy-ui.state 重绘当前幕；
-# 连续失败达上限才走 ui_dead_fatal 兜底（绝不假成功、绝不越过“准”的确认）。
-UI_RESTARTS=0
-UI_RESTART_MAX=2
+# 同一幕连续失败达上限才走 ui_dead_fatal 兜底（绝不假成功、绝不越过“准”的确认）。
+# 重启预算按幕独立计算：前几幕各出过一次故障，不会把后面正常幕的重启机会提前用光；
+# 某一幕已重启 UI_RESTART_MAX 次仍退出，才判定该幕救不回来（D1053）。
+UI_RESTARTS=0          # 整轮已重启总次数（仅诊断/日志）
+UI_RESTART_MAX=2       # 每一幕各自的重启上限
+UI_SCENE_RESTARTS=""   # 按幕计数列表，如 "disks=1 confirm=1"；无记录视为 0
 UI_OUT_DEV=/dev/null
 UI_EV=""
 UI_KILL_SCENES=""
@@ -142,48 +145,80 @@ ui_alive() {
     [ "$_ua_state" != "Z" ] && [ "$_ua_state" != "X" ]
 }
 
-# 看门狗：图形前端意外退出后自动重启（上限 UI_RESTART_MAX 次）。
+# 按幕重启计数（POSIX sh 无关联数组，用 "scene=n" 列表保存）：读/写 $1 对应幕的已重启次数。
+ui_scene_restarts_get() {
+    _srg_n=0
+    for _srg_it in $UI_SCENE_RESTARTS; do
+        case "$_srg_it" in
+            "$1"=*) _srg_n="${_srg_it#*=}" ;;
+        esac
+    done
+    case "$_srg_n" in ''|*[!0-9]*) _srg_n=0 ;; esac
+    printf '%s\n' "$_srg_n"
+}
+
+ui_scene_restarts_set() {
+    _srs_new=""
+    _srs_seen=0
+    for _srs_it in $UI_SCENE_RESTARTS; do
+        case "$_srs_it" in
+            "$1"=*) _srs_new="$_srs_new $1=$2"; _srs_seen=1 ;;
+            *) _srs_new="$_srs_new $_srs_it" ;;
+        esac
+    done
+    if [ "$_srs_seen" = "0" ]; then
+        _srs_new="$_srs_new $1=$2"
+    fi
+    UI_SCENE_RESTARTS="$_srs_new"
+}
+
+# 看门狗：图形前端意外退出后自动重启（每一幕各自最多 UI_RESTART_MAX 次）。
 # 新进程读 /run/sy-ui.state 重绘当前幕；事件协议不变（UI 只写 /run/sy-ui.event）。
 ui_revive_ui() {
     _ru_old="$UI_PID"
+    _ru_sc="$UI_SCENE"
     wait "$_ru_old" 2>/dev/null   # 回收僵尸；非子进程或已被回收时返回非零，忽略
     UI_PID=""
-    if [ "$UI_RESTARTS" -ge "$UI_RESTART_MAX" ]; then
-        log "WARN graphical UI exited again (pid=$_ru_old scene=$UI_SCENE restarts=$UI_RESTARTS max=$UI_RESTART_MAX); giving up"
+    _ru_n=$(ui_scene_restarts_get "$_ru_sc")
+    if [ "$_ru_n" -ge "$UI_RESTART_MAX" ]; then
+        log "WARN graphical UI exited again (pid=$_ru_old scene=$_ru_sc restarts=$_ru_n max=$UI_RESTART_MAX); giving up"
         return 1
     fi
     if [ ! -x /bin/sy-yingshi-ui ]; then
-        log "WARN graphical UI exited (pid=$_ru_old scene=$UI_SCENE) and /bin/sy-yingshi-ui is gone; giving up"
+        log "WARN graphical UI exited (pid=$_ru_old scene=$_ru_sc) and /bin/sy-yingshi-ui is gone; giving up"
         return 1
     fi
+    _ru_n=$((_ru_n + 1))
+    ui_scene_restarts_set "$_ru_sc" "$_ru_n"
     UI_RESTARTS=$((UI_RESTARTS + 1))
-    log "WARN graphical UI exited unexpectedly (pid=$_ru_old scene=$UI_SCENE); restarting attempt=$UI_RESTARTS/$UI_RESTART_MAX"
-    log "SY_UI_RESTART scene=$UI_SCENE attempt=$UI_RESTARTS"
+    log "WARN graphical UI exited unexpectedly (pid=$_ru_old scene=$_ru_sc); restarting attempt=$_ru_n/$UI_RESTART_MAX"
+    log "SY_UI_RESTART scene=$_ru_sc attempt=$_ru_n"
     /bin/sy-yingshi-ui >> "$UI_OUT_DEV" 2>&1 &
     UI_PID=$!
     ui_sleep
     ui_sleep
     ui_sleep
     if ! ui_alive; then
-        log "WARN graphical UI restart attempt=$UI_RESTARTS did not stay alive"
+        log "WARN graphical UI restart attempt=$_ru_n did not stay alive"
         return 1
     fi
-    log "SY_UI_RESTARTED scene=$UI_SCENE attempt=$UI_RESTARTS pid=$UI_PID"
+    log "SY_UI_RESTARTED scene=$_ru_sc attempt=$_ru_n pid=$UI_PID"
     UI_KILL_HOLD=0
     return 0
 }
 
-# 看门狗最终兜底：图形前端连续退出、重启也无法恢复。不假成功，不无限空等。
+# 看门狗最终兜底：同一幕图形前端连续退出、重启也无法恢复。不假成功，不无限空等。
 # - done 幕：安装已写后校验通过，只做安全关机（不自动重启，遵守“大政归位不自动重启”）。
 # - 其它幕：写失败报告（ESP/载荷可写时）后安全关机，绝不越过“准”的物理点击去清盘。
 ui_dead_fatal() {
     UI_PID=""
     GUI=0
-    log "SY_UI_DEAD_FATAL scene=$UI_SCENE restarts=$UI_RESTARTS"
+    _udf_n=$(ui_scene_restarts_get "$UI_SCENE")
+    log "SY_UI_DEAD_FATAL scene=$UI_SCENE restarts=$_udf_n"
     if [ "$UI_SCENE" = "done" ]; then
         log "SY_INSTALL_OK_UI_DEAD scene=done (install verified; safe poweroff, no auto-reboot)"
     else
-        save_report fail "graphical UI exited repeatedly (scene=$UI_SCENE restarts=$UI_RESTARTS)" 2>/dev/null || true
+        save_report fail "graphical UI exited repeatedly (scene=$UI_SCENE restarts=$_udf_n)" 2>/dev/null || true
     fi
     echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
     ui_cleanup_mounts
@@ -222,7 +257,7 @@ ui_selftest_maybe_kill() {
 }
 
 # 等待 UI 事件：结果写入全局 UI_EV（返回 0=拿到事件，1=超时）。不用 $() 子 shell 调它——
-# 否则看门狗重启后的新 UI_PID / UI_RESTARTS 会丢在子 shell 里，父 shell 拿到的还是死 pid。
+# 否则看门狗重启后的新 UI_PID / UI_SCENE_RESTARTS 会丢在子 shell 里，父 shell 拿到的还是死 pid。
 # 等待期间每次轮询都确认图形前端仍存活：异常退出→自动重启（ui_revive_ui），重启也失败→ui_dead_fatal。
 ui_wait_event() {
     UI_EV=""

@@ -24,10 +24,14 @@ and installation remain unverified.
 可选 --ui-kill-test disks,confirm,done：仅用于验证营室 init.sh 的“图形前端存活看门狗”
 （GUI 进程崩溃/被杀后自动重启并重绘当前幕）。该开关只加断言，不修改镜像：
 被引导的安装盘 grub.cfg 内核命令行需带同名参数 sy.ui-kill-test=<同样列表>，
-init.sh 到达对应幕的等待点时自行 kill -9 图形前端一次（测试钩子，正常启动不出现）。
+init.sh 到达对应幕的等待点时自行 kill -9 图形前端（测试钩子，正常启动不出现）。
+列表项可写 scene 或 scene:N（N=1..9，同一幕连杀 N 次；默认 1）；
 disks 与 confirm 幕的重启会等 SY_UI_RESTARTED scene=<幕> 出现后再继续注入输入：
 confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍必须返回（默认焦点【止】），
 随后第二次 Tab+Enter 后鼠标点【准】才进入 install 幕。
+看门狗重启预算按幕独立（每幕 UI_RESTART_MAX=2）：跨幕累计杀 3 次以上（旧全局预算 2 次
+必进 ui_dead_fatal）仍应全部恢复并走完四幕——例如 --ui-kill-test disks,confirm,done 或
+--ui-kill-test disks:2,done:1；额外断言每幕首次重启都是 attempt=1。
 
 可选 --ui-kill-done-fatal：仅用于验证看门狗兜底 ui_dead_fatal 的 done 分支
 （安装已写后校验通过：记 SY_INSTALL_OK_UI_DEAD、不写失败报告、不自动重启、安全关机）。
@@ -67,6 +71,17 @@ class _DoneFatalHandled(Exception):
 
 def fail(msg):
     raise GuiSmokeError(msg)
+
+
+def wait_restarts(sess, scene, count, timeout):
+    """Wait until the serial shows `count` SY_UI_RESTARTED lines for `scene` (scene:N kills)."""
+    needle = "SY_UI_RESTARTED scene=%s " % scene
+    end = time.time() + timeout
+    while time.time() < end:
+        if sess.text().count(needle) >= count:
+            return True
+        time.sleep(0.25)
+    return sess.text().count(needle) >= count
 
 
 class QemuSession:
@@ -372,10 +387,28 @@ def execute(args):
     log_path = os.path.join(work, "stage1.log")
     sock_path = os.path.join(work, "qmp.sock")
     args_dict = {"usb_bytes": usb, "target_bytes": target_bytes}
-    kill_list = [x.strip() for x in (args.ui_kill_test or "").split(",") if x.strip()]
+    # --ui-kill-test：逗号分隔的 scene 或 scene:N（N=1..9 次同幕连杀，默认 1）；按写入顺序保存。
+    kill_counts = {}
+    for tok in (args.ui_kill_test or "").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        sc, _, ns = tok.partition(":")
+        sc = sc.strip()
+        ns = ns.strip()
+        if sc not in ("disks", "confirm", "done"):
+            fail("--ui-kill-test supports disks,confirm,done (optional :N), got %r" % (tok,))
+        if ns == "":
+            cnt = 1
+        elif ns.isdigit() and 1 <= int(ns) <= 9:
+            cnt = int(ns)
+        else:
+            fail("--ui-kill-test count must be 1..9 in %r" % (tok,))
+        kill_counts[sc] = kill_counts.get(sc, 0) + cnt
     print("GUI smoke: usb=%s (%d bytes) target=%s (%s GiB)%s" % (
         args.usb, usb, target, args.target_gib,
-        (" ui_kill_test=%s" % ",".join(kill_list)) if kill_list else ""), flush=True)
+        (" ui_kill_test=%s" % ",".join("%s:%d" % (k, v) for k, v in kill_counts.items())) if kill_counts else ""),
+        flush=True)
 
     sess = QemuSession(build_stage1_args(args.usb, target, sock_path), log_path, sock_path)
     checks = {}
@@ -389,11 +422,11 @@ def execute(args):
         if not sess.wait_scene("disks", args.select_timeout):
             fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
         print("scene disks reached", flush=True)
-        if "disks" in kill_list:
-            # 自测钩子在此幕 kill -9 了图形前端：等看门狗重启完成再截图/注入输入。
-            if not sess.wait_for("SY_UI_RESTARTED scene=disks ", 30):
+        if "disks" in kill_counts:
+            # 自测钩子在此幕 kill -9 了图形前端（可连杀 N 次）：等看门狗把本幕重启完再截图/注入输入。
+            if not wait_restarts(sess, "disks", kill_counts["disks"], 30):
                 fail("watchdog did not restart the graphical UI in disks scene; serial tail:\n" + sess.serial_tail(40))
-            print("watchdog restarted UI in disks scene", flush=True)
+            print("watchdog restarted UI in disks scene (%d)" % kill_counts["disks"], flush=True)
         time.sleep(0.8)
         snapshot(sess, shots, "01-disks", "ACT2")
 
@@ -406,12 +439,12 @@ def execute(args):
         if not sess.wait_scene("confirm", 20, mark):
             fail("Tab+Enter on disks did not reach confirm scene; serial tail:\n" + sess.serial_tail(30))
         print("scene confirm reached via keyboard Tab+Enter", flush=True)
-        if "confirm" in kill_list:
-            # 自测钩子在 confirm 幕等待点 kill -9 了图形前端：等看门狗重启并按状态文件重绘确认页，
+        if "confirm" in kill_counts:
+            # 自测钩子在 confirm 幕等待点 kill -9 了图形前端（可连杀 N 次）：等看门狗重启并按状态文件重绘确认页，
             # 再截图/按 Enter——验证确认页（默认焦点【止】）重启后语义不变。
-            if not sess.wait_for("SY_UI_RESTARTED scene=confirm ", 30):
+            if not wait_restarts(sess, "confirm", kill_counts["confirm"], 30):
                 fail("watchdog did not restart the graphical UI in confirm scene; serial tail:\n" + sess.serial_tail(40))
-            print("watchdog restarted UI in confirm scene", flush=True)
+            print("watchdog restarted UI in confirm scene (%d)" % kill_counts["confirm"], flush=True)
         time.sleep(0.6)
         snapshot(sess, shots, "03-confirm", "ACT3")
 
@@ -509,14 +542,11 @@ def execute(args):
             checks["done_dead_fatal_qemu_powered_off"] = sess.p.poll() is not None
             checks["done_dead_fatal_no_stay_scene"] = "SY_UI_STATE scene=stay" not in txt
             raise _DoneFatalHandled()
-        if "done" in kill_list:
-            # 自测钩子在 done 幕等待点杀过图形前端：等看门狗重启并重绘“大政归位”后再截图/按键。
-            wd_end = time.time() + 30
-            while time.time() < wd_end and "SY_UI_RESTARTED scene=done " not in sess.text():
-                time.sleep(0.25)
-            if "SY_UI_RESTARTED scene=done " not in sess.text():
+        if "done" in kill_counts:
+            # 自测钩子在 done 幕等待点杀过图形前端（可连杀 N 次）：等看门狗重启并重绘“大政归位”后再截图/按键。
+            if not wait_restarts(sess, "done", kill_counts["done"], 30):
                 fail("watchdog did not restart the graphical UI in done scene; serial tail:\n" + sess.serial_tail(40))
-            print("watchdog restarted UI in done scene", flush=True)
+            print("watchdog restarted UI in done scene (%d)" % kill_counts["done"], flush=True)
         time.sleep(0.8)
         snapshot(sess, shots, "09-done", "ACT4")
         done_state = sess.text()
@@ -542,13 +572,24 @@ def execute(args):
         print("qemu exited after reboot request: %s (rc=%s)" % (sess.p.poll() is not None, sess.p.poll()), flush=True)
         snapshot_text = sess.text()
         checks["serial_no_install_fail"] = "SY_INSTALL_FAIL" not in snapshot_text
-        if kill_list:
+        if kill_counts:
             # 看门狗自测断言：只在本轮带 --ui-kill-test 时启用。
             checks["ui_kill_selftest_armed"] = "SELFTEST ONLY sy.ui-kill-test armed" in snapshot_text
-            for sc in kill_list:
-                checks["ui_selftest_kill_" + sc] = ("SY_UI_SELFTEST_KILL scene=%s " % sc) in snapshot_text
-                checks["ui_watchdog_restarted_" + sc] = ("SY_UI_RESTARTED scene=%s " % sc) in snapshot_text
+            total_restart_lines = snapshot_text.count("SY_UI_RESTART scene=")
+            for sc, cnt in kill_counts.items():
+                checks["ui_selftest_kill_" + sc] = (
+                    snapshot_text.count("SY_UI_SELFTEST_KILL scene=%s " % sc) == cnt)
+                checks["ui_watchdog_restarted_" + sc] = (
+                    snapshot_text.count("SY_UI_RESTARTED scene=%s " % sc) == cnt)
+                # 重启预算按幕独立：每一幕的首次重启都必须是 attempt=1（不累计前几幕的失败次数）。
+                checks["ui_watchdog_attempt1_" + sc] = ("SY_UI_RESTART scene=%s attempt=1" % sc) in snapshot_text
+                if cnt >= 2:
+                    checks["ui_watchdog_attempt2_" + sc] = ("SY_UI_RESTART scene=%s attempt=2" % sc) in snapshot_text
             checks["ui_watchdog_no_dead_fatal"] = "SY_UI_DEAD_FATAL" not in snapshot_text
+            checks["ui_watchdog_restart_total_matches"] = total_restart_lines == sum(kill_counts.values())
+            if sum(kill_counts.values()) > 2:
+                # 跨幕累计重启超过旧的“整轮全局 2 次”上限仍全部恢复：按幕独立预算生效的直接证据。
+                checks["ui_watchdog_beyond_old_global_budget2"] = total_restart_lines > 2
     except _DoneFatalHandled:
         pass
     except GuiSmokeError as exc:
@@ -597,8 +638,10 @@ def main(argv=None):
     ap.add_argument("--boot-timeout", type=int, default=180)
     ap.add_argument("--skip-stage2", action="store_true")
     ap.add_argument("--ui-kill-test", default=None,
-                    help="comma list of scenes (disks,confirm,done,fail) whose watchdog restart is asserted; "
-                         "the booted USB must carry the same sy.ui-kill-test=<list> on its kernel cmdline")
+                    help="comma list of scene[:N] tokens (disks,confirm,done; N=1..9 kills in that scene, "
+                         "default 1) whose watchdog restarts are asserted; the watchdog has a per-scene budget "
+                         "(UI_RESTART_MAX=2), so several scenes can each be killed in the same run; the booted "
+                         "USB must carry the same sy.ui-kill-test=<list> on its kernel cmdline")
     ap.add_argument("--ui-kill-done-fatal", action="store_true",
                     help="assert the watchdog's ui_dead_fatal branch at the done scene (SY_INSTALL_OK_UI_DEAD + "
                          "safe poweroff, no report, no auto-reboot); the booted USB needs sy.ui-kill-test=done:3")
