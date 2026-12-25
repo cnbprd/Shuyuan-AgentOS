@@ -413,6 +413,35 @@ hasnt "T12 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
 banned_scan "T12 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
 
 # ---------------------------------------------------------------------------
+# T13 提权子进程日志 fd 钉死（CR-036，D1063）：--log 路径校验通过后，同 uid 换符号链接也不能让
+# root 按路径追加（log_line / diskutil list / dd stderr 只写复核过的 fd 9）
+# ---------------------------------------------------------------------------
+T="${WORK}/t13"
+mkdir -p "${T}"
+has   "T13 提权子进程把日志打开成 fd 9" '{ exec 9>>"${f}"; } 2>/dev/null' "${SCRIPT}"
+has   "T13 用 perl fstat 复核打开的 fd 9" 'open(my $h, "<&=", 9) or exit 2; my @s = stat($h)' "${SCRIPT}"
+has   "T13 fstat 复核属主==调用者 uid 且为普通文件" 'if [ "${fd_meta}" != "${uid} 1" ]; then' "${SCRIPT}"
+has   "T13 复核不过即关 fd" 'exec 9>&-' "${SCRIPT}"
+has   "T13 复核通过后设 LOG_FD=9" 'LOG_FD=9' "${SCRIPT}"
+has   "T13 log_line 写 fd 9" "printf '[%s] %s\\n' \"\${ts}\" \"\${msg}\" >&9 2>/dev/null || true" "${SCRIPT}"
+has   "T13 diskutil list 写 fd 9" '"${DISKUTIL}" list "${DEVICE}" >&9 2>&1 || true' "${SCRIPT}"
+has   "T13 dd stderr 写 fd 9" 'dd if="${IMAGE}" of="${raw}" bs=1048576 2>&9 || dd_rc=$?' "${SCRIPT}"
+if [[ "$(id -u)" -eq 0 ]]; then
+  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/ok.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; CALLER_UID=1000; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1; log_line "probe-line"; printf '%s|%s|%s\n' "${LOG_FILE}" "${LOG_FD}" "${LOG_ELEVATED_OK}" ) > "${T}/out_ok" 2>/dev/null
+  eq  "T13 调用者属主日志被接受并钉 fd 9（行为级）" "$(cat "${T}/out_ok")" "${T}/ok.log|9|1"
+  has "T13 日志经 fd 9 写入文件（行为级）" "probe-line" "${T}/ok.log"
+  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/bad.log"; : > "${LOG_FILE}"; CALLER_UID=99999; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1; printf '%s|%s\n' "${LOG_FILE}" "${LOG_FD}" ) > "${T}/out_bad" 2>/dev/null
+  eq  "T13 属主不是 CALLER_UID 的日志被丢弃（行为级）" "$(cat "${T}/out_bad")" "|"
+  mkdir -p "${T}/victimdir"; printf 'ORIG\n' > "${T}/victimdir/victim.txt"; chmod 644 "${T}/victimdir/victim.txt"
+  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/sw.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; CALLER_UID=1000; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1
+    rm -f "${LOG_FILE}"; ln -s "${T}/victimdir/victim.txt" "${LOG_FILE}"; log_line "after-swap-line" ) >/dev/null 2>&1
+  eq  "T13 校验后换符号链接：victim 未被追加（行为级）" "$(cat "${T}/victimdir/victim.txt")" "ORIG"
+  eq  "T13 校验后换符号链接：victim 权限未变（行为级）" "$(file_mode "${T}/victimdir/victim.txt")" "644"
+else
+  echo "SKIP  T13 行为级（需 root；数字 uid 1000 代表调用者）"
+fi
+
+# ---------------------------------------------------------------------------
 # T9 CLI 回归（不依赖 mock osascript；走真实 Perl 校验器）
 # ---------------------------------------------------------------------------
 eq "T9 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (macOS) 2.3.0"
