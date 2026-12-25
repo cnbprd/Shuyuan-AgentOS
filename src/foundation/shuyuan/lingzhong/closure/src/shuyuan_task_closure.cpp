@@ -20,6 +20,9 @@
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 0
 #endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
 
 namespace OHOS {
 namespace Shuyuan {
@@ -308,6 +311,23 @@ int32_t ParseWalContent(const std::string& content, std::unordered_map<std::stri
     return SHUYUAN_OK;
 }
 
+// D1072 / CR-045：lingzhong_service 以 root 运行，而首选 WAL 目录 /data/shuyuan 是
+// 0775 system:system（system(1000) 可写）。按路径 open() 若跟随对方预置的符号链接：
+//   - LoadLocked 对尾行缺换行的半行 ftruncate、CompactLocked / CopyFileContents 的
+//     O_TRUNC 会截断或覆盖任意 root 文件；
+//   - 对方预置的普通文件 WAL 也会被 root 当账本回放。
+// 所以 WAL 及其派生文件的每次打开都带 O_NOFOLLOW，并在打开后用 fstat 再校验：
+// 普通文件、属主 == 当前 euid、组/其他不可写、没有额外硬链接。任一不满足 fail-closed。
+bool FdIsTrustedWalFile(int fd)
+{
+    struct stat info {};
+    if (fstat(fd, &info) != 0) {
+        return false;
+    }
+    return S_ISREG(info.st_mode) && info.st_uid == ::geteuid() &&
+        (info.st_mode & (S_IWGRP | S_IWOTH)) == 0 && info.st_nlink == 1;
+}
+
 int32_t EnsureParentDirs(const std::string& path)
 {
     const size_t slash = path.find_last_of('/');
@@ -374,12 +394,23 @@ bool WriteAll(int fd, const std::string& data)
 
 bool CopyFileContents(const std::string& from, const std::string& to)
 {
-    const int inFd = open(from.c_str(), O_RDONLY | O_CLOEXEC);
+    const int inFd = open(from.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (inFd < 0) {
         return false;
     }
-    const int outFd = open(to.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
+    if (!FdIsTrustedWalFile(inFd)) {
+        close(inFd);
+        return false;
+    }
+    const int outFd = open(to.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (outFd < 0) {
+        close(inFd);
+        return false;
+    }
+    // 抢建到同名路径的符号链接被 O_NOFOLLOW 挡在 open 之前；属主不符的普通文件
+    // 在 fstat 被拒后不 unlink（不是自己的 inode），只让本次复制/归档失败。
+    if (!FdIsTrustedWalFile(outFd)) {
+        close(outFd);
         close(inFd);
         return false;
     }
@@ -529,8 +560,13 @@ int32_t TaskLedger::OpenWal(const std::string& walPath)
     if (EnsureParentDirs(walPath) != SHUYUAN_OK) {
         return SHUYUAN_ERR_IO;
     }
-    const int fd = open(walPath.c_str(), O_CREAT | O_RDWR | O_APPEND | O_CLOEXEC, 0600);
+    // O_NOFOLLOW：末级是符号链接时直接 ELOOP；打开后 fstat 再校验属主/类型/链接数。
+    const int fd = open(walPath.c_str(), O_CREAT | O_RDWR | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    if (!FdIsTrustedWalFile(fd)) {
+        close(fd);
         return SHUYUAN_ERR_IO;
     }
     std::lock_guard<std::mutex> lock(mutex_);
@@ -595,9 +631,13 @@ int32_t TaskLedger::ValidateWalFile(const std::string& path, std::vector<TaskRec
     if (path.empty()) {
         return SHUYUAN_ERR_INVALID_PARAM;
     }
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         return errno == ENOENT ? SHUYUAN_ERR_NOT_FOUND : SHUYUAN_ERR_IO;
+    }
+    if (!FdIsTrustedWalFile(fd)) {
+        close(fd);
+        return SHUYUAN_ERR_IO;
     }
     std::string content;
     const int32_t readRet = ReadFdContents(fd, content);
@@ -790,9 +830,15 @@ int32_t TaskLedger::CompactLocked()
         return SHUYUAN_OK;
     }
     const std::string tmpPath = walPath_ + ".compact";
-    const int tmpFd = open(tmpPath.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_APPEND | O_CLOEXEC,
-        0600);
+    // .compact 落在同一目录：对方抢建符号链接/属主不同的普通文件时拒绝压缩，且不 unlink
+    // 对方文件（只表现为压缩失败、WAL 继续增长，不碰任何不属于自己的 inode）。
+    const int tmpFd = open(tmpPath.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_APPEND | O_CLOEXEC |
+        O_NOFOLLOW, 0600);
     if (tmpFd < 0) {
+        return SHUYUAN_ERR_IO;
+    }
+    if (!FdIsTrustedWalFile(tmpFd)) {
+        close(tmpFd);
         return SHUYUAN_ERR_IO;
     }
     std::vector<const TaskRecord*> ordered;

@@ -48,6 +48,7 @@
 - 主机测试的故障注入不进入生产库：`tests/wal_fault_inject.c` 只在 `LD_PRELOAD` 下拦截 `write/fsync/rename`，对目标 WAL 或 `.compact` 文件注入一次失败；`tests/wal_fault_test.cpp` 分别验证部分写、追加 `fsync`、压缩临时文件 `fsync`、`rename`、父目录 `fsync` 的返回码和重开结果。
 - 任务 WAL 仍是单文件主账本；追加后超过 4 MiB 时按当前任务记录生成快照并原子替换，历史版本被收敛；压缩前保留 `.archive.1`/`.archive.2` 两代独立副本，归档不参与启动重放。`ReadArchive(generation, out)` 可只读校验并解析归档，缺代返回 `SHUYUAN_ERR_NOT_FOUND`、代数越界返回 `SHUYUAN_ERR_INVALID_PARAM`、校验失败返回 IO；测试会把 `.archive.1` 复制为 `.recovered` 后用新账本重放，验证归档可作为恢复源。`RestoreWalFile(walPath, generation, backupPath, restoredCount)` 提供离线恢复：校验归档、复验临时文件、用 `link` 保留旧主 WAL 的 `.corrupt.<epoch>.<pid>` 备份、`rename` 原子替换并 `fsync` 父目录；主 WAL 不存在时允许直接恢复；备份依赖同目录硬链接，不支持时返回 IO 且不碰主 WAL。该接口不自动在服务启动时调用，调用前必须停止服务/关闭账本。资源 WAL 同样在超过 4 MiB 时按当前租约生成快照并原子替换，避免长期只增不减。
 - 资源账本 WAL 使用 `SHUYR1` 记录族：`A` = Acquire、`R` = Release、`X` = ReleaseAll；同样带 FNV-1a 校验，重启时按顺序重放；崩溃留下的半行会被截断，避免后续追加接在半行后面。`ReleaseAll` 写失败返回 `SHUYUAN_ERR_IO` 并回滚内存，不再静默当成“已释放”。
+- WAL 路径信任（D1072 / CR-045）：`OpenWal` / `CompactLocked` / `CopyFileContents`（in + out）/ `ValidateWalFile` 的每次 `open` 都带 `O_NOFOLLOW`，打开后再用 `FdIsTrustedWalFile(fd)`（`fstat`：`S_ISREG`、`st_uid == geteuid()`、组 / 其他不可写、`st_nlink == 1`）复核；任一不满足 fail-closed（close 后返回 `SHUYUAN_ERR_IO` / false），拒绝分支不截断、不写、不 `unlink` 对方路径（属主不符的 `.compact` 只让压缩失败）。原因：`lingzhong_service` 以 root 运行而首选 WAL 目录 `/data/shuyuan` 是 0775 `system:system`，旧实现裸 `open()` 会跟随 system 预置的符号链接（`LoadLocked` 的 `ftruncate` / `.compact` 的 `O_TRUNC` 落到任意 root 文件），也会回放 system 预置的「合法 WAL」普通文件。主机验证见 `d1072_verify.sh`（106 PASS / 0 FAIL）。
 
 ## 资源账本
 
