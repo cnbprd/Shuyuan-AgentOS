@@ -1,15 +1,15 @@
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.2.0）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.3.0）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。`--gui` 是 **「铸简台」四幕小白向导**（v2.2.0 起，口径与 Windows 版 `shuyuan-usb-maker.exe` v2.1.1 一致：白话主流程、不误写系统盘、朱砂确认默认取消、失败白话 + 诊断码）；命令行保留给工程/脚本使用。实现为 Bash + 系统自带工具（zenity 可选），不依赖 .NET。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 USB U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。`--gui` 是 **「铸简台」四幕小白向导**（v2.2.0 起，口径与 Windows 版 `shuyuan-usb-maker.exe` v2.1.1 一致：白话主流程、不误写系统盘、朱砂确认默认取消、失败白话 + 诊断码；v2.3.0 起失败页支持【保存诊断】到本机）；命令行保留给工程/脚本使用。实现为 Bash + 系统自带工具（zenity 可选），不依赖 .NET。
 
 ## 下载与安装
 
-从仓库 `downloads/usb-maker/` 获取 `shuyuan-usb-maker-linux-v2.2.0.tar.gz` 和 `.sha256`：
+从仓库 `downloads/usb-maker/` 获取 `shuyuan-usb-maker-linux-v2.3.0.tar.gz` 和 `.sha256`：
 
 ```bash
-sha256sum -c shuyuan-usb-maker-linux-v2.2.0.tar.gz.sha256
-tar -xzf shuyuan-usb-maker-linux-v2.2.0.tar.gz
-cd shuyuan-usb-maker-linux-v2.2.0
+sha256sum -c shuyuan-usb-maker-linux-v2.3.0.tar.gz.sha256
+tar -xzf shuyuan-usb-maker-linux-v2.3.0.tar.gz
+cd shuyuan-usb-maker-linux-v2.3.0
 ./install.sh                 # 安装到 ~/.local（不需要 root）
 ```
 
@@ -32,7 +32,12 @@ cd shuyuan-usb-maker-linux-v2.2.0
 | 3 | **开始制作**（铭刻） | 朱砂警示：“将清空这只 U 盘的全部数据，而且无法恢复”，列出 U 盘型号/容量与镜像名/大小。**默认焦点在【止 · 取消】**（回车/Esc 都是取消，不会写入）；必须亲手点【准 · 开始制作】。确认后先做设备预检（系统盘/已挂载/被占用/容量），再由 `pkexec` 弹系统授权框，进入脉冲进度条“请勿拔出 U 盘，也不要关闭本窗口……” | 点【准 · 开始制作】，在系统授权框里点“是/输入密码” |
 | 4 | **制作完成**（封验） | 写入后自动读回校验（SHA-256）通过才显示“启动盘已就绪，请拔出 U 盘”；提示“把 U 盘插到 3A6000 上，开机时选择从 U 盘启动”，并白话提醒若主板开着“安全启动”请先关掉。可点【完成】或【再做一个】 | 点【完成】/【再做一个】 |
 
-**失败兜底**：预检失败或写入/读回校验失败时，不会抛工程报错，而是给出白话原因 + 诊断码（如 `E02` 占用、`E03` 容量不足、`E05` 镜像损坏/读回不一致），并列出三个选项：**重试**（回到确认页）、**换一个 U 盘**（回到第一幕重新选盘）、**安全退出**。诊断码只给客服/工程看，可截图或抄给客服。
+**失败兜底**：预检失败或写入/读回校验失败时，不会抛工程报错，而是给出白话原因 + 诊断码（如 `E02` 占用、`E03` 容量不足、`E05` 镜像损坏/读回不一致），并列出四个选项：**重试**（回到确认页）、**换一个 U 盘**（回到第一幕重新选盘）、**保存诊断**、**安全退出**。诊断码只给客服/工程看，可截图或抄给客服。
+
+**【保存诊断】（v2.3.0）**：选它会把本次失败现场写成一份本机诊断文件，弹窗只显示保存路径（如 `~/.local/state/shuyuan-usb-maker/diag/zhuojian-20261225-082443.txt`）：
+- 内容：版本、时间、诊断码、白话原因、原始失败原因（工程细节）、所选 U 盘的型号/容量/身份串、安装镜像路径/大小/SHA-256、日志文件最近 60 行；
+- 权限 `600`，只写本机状态目录（`$XDG_STATE_HOME/shuyuan-usb-maker/diag/`，默认 `~/.local/state/...`），同名已存在自动加后缀不覆盖，**不自动上传、不写桌面/下载目录**；
+- 保存目录是符号链接或不可写时 fail-closed：不跟随链接、不留半成品文件，白话提示“没能保存诊断文件”并回显诊断码；保存成功后回到失败页继续选【重试】/【换一个 U 盘】/【安全退出】。
 
 **安全等价**：图形流程与命令行调用同一套检查函数（`check_device`、`verify_image`、`check_image_not_on_target`、`verify_device_identity`、`unmount_target`、`dd` + 读回），确认时的设备身份与镜像快照经内部参数 `--expect-device-id`/`--expect-sha`/`--expect-size` 交给提权子进程复核；没有新增任何绕过开关。
 
@@ -73,6 +78,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 - 2026-12-21 新增 mock `lsblk/findmnt/df/blockdev` 旧/新对比 harness `14/14 PASS`：挂载/FSTYPE/TYPE/NAME 查询失败、挂载 10 万行 SIGPIPE、findmnt/df 失败、根盘设备链失败、btrfs 镜像在目标盘等旧版放行场景现均拒绝；GUI 预检失败弹出 zenity 错误框。该结果仍是 mock，不是真实 U 盘写入证据。
 - 2026-12-21 新增确认后目标盘/源镜像 TOCTOU 旧/新对比 harness `23/23 PASS`（10 组交互场景：序列号/型号/容量/devno/传输类型/WWN 变化、身份查询失败、镜像内容篡改/追加字节，旧版 `0 yes` 仍写盘、新版 `1 no` 拒绝；GUI 子进程 `--expect-*` 快照交接 7 项；另 6 项拒绝原因断言）。该结果仍是 mock，不是真实 U 盘写入证据。
 - 2026-12-25 铸简台 v2.2.0 新增 `test-zhuojian-flow.sh`（mock zenity 队列应答 + 设备函数桩）**62 PASS / 0 FAIL**：四幕弹窗顺序与白话文案、单盘默认预选、朱砂确认默认焦点在【止】、确认页点【止】回验卷幕、读回失败→E05 兜底→【换一个 U 盘】回幕一、设备已挂载→E02→【重试】→【安全退出】、无 U 盘【刷新】、坏镜像→选其他→好镜像完成、容量不足→E03、弹窗文案禁词扫描、CLI `--version`/`--check-image` 回归。**该结果仍是 mock zenity + 桩设备，不是真实桌面环境下的 zenity 弹窗实测**。
+- 2026-12-25 铸简台 v2.3.0 在同上 harness 扩到 **95 PASS / 0 FAIL**：新增 T9（写失败 E05 → 失败页选【保存诊断】→ 弹窗告知路径并声明不上传 → 回到失败页 → 换盘 → 取消；断言诊断文件只生成 1 份、`stat` 权限 `600`、内容含版本 `2.3.0`/诊断码 `E05`/白话原因/原始原因/所选 U 盘与身份串/镜像文件名与 64 位 SHA-256/最近日志段含 `FAIL` 行）、T10（`XDG_STATE_HOME` 指向不可写 `/proc/...` → 白话“没能保存诊断文件”+ 诊断码 → 回失败页可安全退出）、T11（诊断目录被换成符号链接 → fail-closed，链接目标 0 文件、状态目录 0 诊断文件、原链接未被替换）。仍为 mock zenity + 桩设备，**非真实桌面实测**。
 - **未在真实 Linux 桌面 + 真实 U 盘上实测 GUI 与写入**；`pkexec` 授权弹窗、zenity 弹窗实际外观/按钮行为（`--ok-label`/`--cancel-label`/`--default-cancel`/`--list`、`--radiolist` 隐藏列）、zenity 进度条和真实块设备读回需在目标 Linux 发行版上验证。不要拿装有数据的硬盘测试。
 
 ## 常见问题

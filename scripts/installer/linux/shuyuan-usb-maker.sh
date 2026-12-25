@@ -2,14 +2,15 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.2.0）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.3.0）
 # 默认把 shuyuan-install-usb.img 以 raw DD 模式写入整块 USB U 盘。
 # 功能：自动发现 USB 整盘并排除系统盘、镜像 SHA-256 + GPT CRC32 + p1 EF00 校验、
 #       启动警告、INSTALL 二次确认、写入进度、默认写后读回 SHA-256 校验、
-#       「铸简台」zenity 图形四幕小白向导（--gui，v2.2.0 起；无 zenity 回退终端交互）。
+#       「铸简台」zenity 图形四幕小白向导（--gui，v2.2.0 起；无 zenity 回退终端交互；
+#       v2.3.0 失败页支持【保存诊断】到本机，只写本地、不上传）。
 set -euo pipefail
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
@@ -608,12 +609,15 @@ run_interactive_cli() {
 #   - 不误写系统盘：选盘只用 enum_usb_disks（USB 整盘，系统盘/非 U 盘已排除），
 #     确认前再由 check_device 复核系统盘/已挂载/占用/容量。
 #   - 朱砂确认：默认焦点在【止 · 取消】，必须亲自点【准 · 开始制作】才写入。
-#   - 失败人话化：白话原因 + 诊断码 + 【重试】【换一个 U 盘】【安全退出】。
+#   - 失败人话化：白话原因 + 诊断码 + 【重试】【换一个 U 盘】【保存诊断】【安全退出】。
+#     【保存诊断】把现场写到本机状态目录（zhuojian-*.txt，600，只写本地不上传）。
 # 底层复用 CLI 的同一套检查与写入函数（check_device / verify_image /
 # check_image_not_on_target / verify_device_identity / dd + 读回），不新增绕过开关。
 # ============================================================================
 ZJ_TITLE='枢元启动盘制作 · 铸简台'
 ZJ_ERR_FILE=''
+# 失败页【保存诊断】用的原始失败原因（工程细节只进诊断文件，不进弹窗正文）。
+ZJ_DIAG_DETAIL=''
 
 # 所有弹窗统一走这里：标题固定；未显式传 --width 时默认 560。
 zj_dlg() {
@@ -692,20 +696,86 @@ zj_probe_image_location() {
   ( ZJ_DIE_FILE="${ZJ_ERR_FILE}"; check_image_not_on_target ) 2>/dev/null
 }
 
-# 失败兜底：白话原因 + 诊断码，三选一【重试】【换一个 U 盘】【安全退出】。
+# 诊断文件目录：与日志同属「本机状态目录」，不放桌面/下载目录，避免误当安装包传播。
+# 可用 XDG_STATE_HOME 覆盖（测试用临时目录）。
+zj_diag_dir() {
+  printf '%s/shuyuan-usb-maker/diag' "${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}"
+}
+
+# 把本次失败的现场写成一份本机诊断文件（只写本地、不上传、权限 600）。
+# 内容：版本 / 诊断码 / 白话原因 / 原始原因 / 所选 U 盘身份 / 镜像快照 / 最近日志。
+# 成功把文件路径打到 stdout 并返回 0；任何一步失败返回 1 且不留下半成品文件。
+zj_write_diag() {
+  local dcode="$1" dzh="$2" dir ts f n=1 tail_n=60
+  dir="$(zj_diag_dir)"
+  mkdir -p -- "${dir}" 2>/dev/null || return 1
+  # 不跟随符号链接目录/文件：目录被换链时直接失败（fail-closed），写到别处比不写更糟。
+  [[ -d "${dir}" && ! -L "${dir}" && -w "${dir}" ]] || return 1
+  ts="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo 00000000-000000)"
+  f="${dir}/zhuojian-${ts}.txt"
+  while [[ -e "${f}" || -L "${f}" ]]; do
+    n=$((n + 1))
+    [[ "${n}" -le 200 ]] || return 1
+    f="${dir}/zhuojian-${ts}-${n}.txt"
+  done
+  (
+    umask 077
+    {
+      printf '枢元启动盘制作 · 铸简台（Linux）诊断信息\n'
+      printf '生成时间: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
+      printf '版本: %s\n' "${VERSION}"
+      printf '诊断码: %s\n' "${dcode}"
+      printf '白话原因: %s\n' "${dzh}"
+      printf '原始原因: %s\n' "${ZJ_DIAG_DETAIL:-（未记录）}"
+      printf '所选 U 盘: %s\n' "${DEVICE:-（未选择）}"
+      printf 'U 盘容量: %s 字节\n' "${DEVICE_BYTES:-0}"
+      printf 'U 盘身份: %s\n' "${DEVICE_ID:-（未记录）}"
+      printf '安装镜像: %s\n' "${IMAGE:-（未选择）}"
+      printf '镜像大小: %s 字节\n' "${IMAGE_SIZE:-0}"
+      printf '镜像 SHA-256: %s\n' "${IMAGE_SHA:-（未计算）}"
+      printf '日志文件: %s\n' "${LOG_FILE:-（无）}"
+      printf '\n---- 最近日志（末尾 %s 行）----\n' "${tail_n}"
+      if [[ -n "${LOG_FILE}" && -f "${LOG_FILE}" && ! -L "${LOG_FILE}" ]]; then
+        tail -n "${tail_n}" -- "${LOG_FILE}" 2>/dev/null || true
+      else
+        printf '（日志文件不可读；完整日志请从终端输出获取）\n'
+      fi
+    } > "${f}"
+  ) 2>/dev/null || { rm -f -- "${f}" 2>/dev/null; return 1; }
+  [[ -f "${f}" && ! -L "${f}" && -s "${f}" ]] || { rm -f -- "${f}" 2>/dev/null; return 1; }
+  chmod 600 -- "${f}" 2>/dev/null || true
+  printf '%s' "${f}"
+}
+
+# 失败页选【保存诊断】：写诊断文件后弹窗告知路径（或白话说明为何没存下）。
+zj_diag_action() {
+  local dcode="$1" dzh="$2" path=""
+  path="$(zj_write_diag "${dcode}" "${dzh}")" || path=""
+  if [[ -n "${path}" ]]; then
+    log "铸简台：诊断信息已保存 ${path}"
+    zj_info "$(printf '诊断信息已保存：\n%s\n\n可以把它发给客服或开发者查看；本工具不会自动上传。' "${path}")" '知道了' || true
+  else
+    log "铸简台：诊断信息保存失败 code=${dcode}"
+    zj_info "$(printf '没能保存诊断文件（目录不可写）。\n\n请记下诊断码：%s，交客服查看。' "${dcode}")" '知道了' || true
+  fi
+}
+
+# 失败兜底：白话原因 + 诊断码，四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】。
+# 选【保存诊断】写完文件后回到本页（不改变已选的处理方式）。
 # 输出 retry / swap / exit 之一；关窗口按 exit 处理。
 zj_fail_choice() {
   local code="$1" text="$2" pick=""
   while :; do
-    if ! pick="$(zj_dlg --height=240 --list \
+    if ! pick="$(zj_dlg --height=280 --list \
           --text="$(printf '%s\n\n诊断码：%s（可交客服查看）' "${text}" "${code}")" \
           --column='编号' --column='怎么处理' --hide-column=1 --print-column=1 \
           --ok-label='确定' --cancel-label='安全退出' \
-          'retry' '重试' 'swap' '换一个 U 盘' 'exit' '安全退出' 2>/dev/null)"; then
+          'retry' '重试' 'swap' '换一个 U 盘' 'diag' '保存诊断' 'exit' '安全退出' 2>/dev/null)"; then
       printf 'exit'; return 0
     fi
     case "${pick}" in
       retry|swap|exit) printf '%s' "${pick}"; return 0 ;;
+      diag) zj_diag_action "${code}" "${text}" ;;
     esac
   done
 }
@@ -814,6 +884,7 @@ zj_act_write_and_finish() {
       code_zh="$(zj_classify "${m}")"
       code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
       log "铸简台：设备预检未通过 code=${code} reason=${m}"
+      ZJ_DIAG_DETAIL="${m}"
       pick="$(zj_fail_choice "${code}" "${zh}")"
       case "${pick}" in
         retry) continue ;;
@@ -825,6 +896,7 @@ zj_act_write_and_finish() {
     # 2) 容量：U 盘比镜像小就不进入确认。
     if [[ "${DEVICE_BYTES}" -lt "${IMAGE_SIZE}" ]]; then
       log "铸简台：容量不足 device_bytes=${DEVICE_BYTES} image_size=${IMAGE_SIZE}"
+      ZJ_DIAG_DETAIL="容量不足: device_bytes=${DEVICE_BYTES} image_size=${IMAGE_SIZE}"
       pick="$(zj_fail_choice "E03" "U 盘容量小于安装镜像，请换一个更大的 U 盘。")"
       case "${pick}" in
         swap)  return 12 ;;
@@ -839,6 +911,7 @@ zj_act_write_and_finish() {
       code_zh="$(zj_classify "${m}")"
       code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
       log "铸简台：镜像位置复核未通过 code=${code} reason=${m}"
+      ZJ_DIAG_DETAIL="${m}"
       pick="$(zj_fail_choice "${code}" "${zh}")"
       case "${pick}" in
         swap)  return 12 ;;
@@ -921,6 +994,7 @@ zj_act_write_and_finish() {
     code_zh="$(zj_classify "${fail_line}")"
     code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
     log "铸简台：写入失败 rc=${wrc} code=${code} reason=${fail_line}"
+    ZJ_DIAG_DETAIL="${fail_line}"
     pick="$(zj_fail_choice "${code}" "${zh}")"
     case "${pick}" in
       retry) continue ;;

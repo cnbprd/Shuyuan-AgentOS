@@ -4,8 +4,10 @@
 # 用 mock zenity（按队列应答）+ 设备函数桩驱动 zj_gui_main，验证：
 #   - 四幕顺序与白话文案（选玉 → 验卷 → 铭刻 → 封验）；
 #   - 朱砂确认默认焦点在【止 · 取消】；确认页点【止】回到验卷幕；
-#   - 失败兜底页给白话 + 诊断码（E01–E09）与【重试】【换一个 U 盘】【安全退出】；
+#   - 失败兜底页给白话 + 诊断码（E01–E09）与【重试】【换一个 U 盘】【保存诊断】【安全退出】；
 #     选【换一个 U 盘】回到选盘幕；写失败选【重试】回到确认幕；
+#     选【保存诊断】把诊断写进本机状态目录（600 权限、只写本地）并弹窗显示路径，
+#     目录不可写时给白话提示；
 #   - 无 U 盘时【刷新】；坏镜像→选其他镜像→好镜像；设备预检失败（已挂载 → E02）；
 #   - 弹窗文案禁词扫描（不出现 /dev/sdX、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI…）；
 #   - CLI 回归：--version / --check-image（好镜像 rc=0、坏备份头 rc=1）。
@@ -123,6 +125,7 @@ run_flow() {
     cd "${HERE}" || exit 90
     export PATH="${WORK}/bin:${PATH}" DISPLAY=:0 \
            ZENITY_LOG="${t}/calls.log" ZENITY_QUEUE="${t}/queue" \
+           XDG_STATE_HOME="${TEST_XDG_STATE_HOME:-${t}/state}" \
            SHUYUAN_USB_MAKER_LOG="${t}/usb.log"
     # shellcheck disable=SC1090
     source "${SCRIPT}"
@@ -208,9 +211,10 @@ RC=$?
 eq   "T3 退出码 0（用户取消选盘）" "${RC}" "0"
 has  "T3 兜底白话（读回校验）" "读回校验没有通过" "${T}/calls.log"
 has  "T3 诊断码 E05" "E05" "${T}/calls.log"
-has  "T3 三选一 有【重试】" "重试" "${T}/calls.log"
-has  "T3 三选一 有【换一个 U 盘】" "换一个 U 盘" "${T}/calls.log"
-has  "T3 三选一 有【安全退出】" "安全退出" "${T}/calls.log"
+has  "T3 兜底页选项 有【重试】" "重试" "${T}/calls.log"
+has  "T3 兜底页选项 有【换一个 U 盘】" "换一个 U 盘" "${T}/calls.log"
+has  "T3 兜底页选项 有【保存诊断】" "保存诊断" "${T}/calls.log"
+has  "T3 兜底页选项 有【安全退出】" "安全退出" "${T}/calls.log"
 eq   "T3 选【换一个 U 盘】后回到幕一" "$(grep -c '^--radiolist$' "${T}/calls.log")" "2"
 hasnt "T3 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
 banned_scan "T3 失败页文案无工程术语" "${T}/calls.log"
@@ -286,9 +290,82 @@ hasnt "T7 容量不足不进确认页" "将清空这只 U 盘" "${T}/calls.log"
 banned_scan "T7 失败页文案无工程术语" "${T}/calls.log"
 
 # ---------------------------------------------------------------------------
+# T9 写失败（E05）→ 失败页选【保存诊断】→ 弹窗显示路径 → 回到失败页 → 换盘 → 取消
+# ---------------------------------------------------------------------------
+T="${WORK}/t9"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  export TEST_WRITE_RC=1 TEST_WRITE_FAIL_LINE='读回校验不一致: src=aaaa dst=bbbb'
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nquestion\tok\nprogress\t-\nlist\tdiag\ninfo\tok\nlist\tswap\nradiolist\t__cancel__\n'
+)
+RC=$?
+eq   "T9 退出码 0（保存诊断后换盘再取消）" "${RC}" "0"
+has  "T9 失败页有【保存诊断】选项" "保存诊断" "${T}/calls.log"
+has  "T9 保存后弹窗告知已保存" "诊断信息已保存：" "${T}/calls.log"
+has  "T9 弹窗声明只存本地不上传" "不会自动上传" "${T}/calls.log"
+eq   "T9 保存诊断后回到失败页（失败列表出现两次）" "$(grep -c '^--list$' "${T}/calls.log")" "2"
+DIAG_DIR="${T}/state/shuyuan-usb-maker/diag"
+eq   "T9 诊断文件只生成 1 份" "$(find "${DIAG_DIR}" -maxdepth 1 -name 'zhuojian-*.txt' -type f 2>/dev/null | wc -l)" "1"
+DIAG_FILE="$(find "${DIAG_DIR}" -maxdepth 1 -name 'zhuojian-*.txt' -type f 2>/dev/null | head -n 1 || true)"
+if [[ -n "${DIAG_FILE}" && -f "${DIAG_FILE}" ]]; then ok "T9 诊断文件已生成"; else bad "T9 诊断文件已生成"; DIAG_FILE=/dev/null; fi
+has  "T9 弹窗显示诊断文件路径" "$(basename -- "${DIAG_FILE}")" "${T}/calls.log"
+has  "T9 诊断含版本" "版本: 2.3.0" "${DIAG_FILE}"
+has  "T9 诊断含诊断码" "诊断码: E05" "${DIAG_FILE}"
+has  "T9 诊断含白话原因" "白话原因: 读回校验没有通过" "${DIAG_FILE}"
+has  "T9 诊断含原始原因" "原始原因: 读回校验不一致: src=aaaa dst=bbbb" "${DIAG_FILE}"
+has  "T9 诊断含所选 U 盘" "所选 U 盘: /dev/sdz" "${DIAG_FILE}"
+has  "T9 诊断含 U 盘身份" "U 盘身份: path=/dev/sdz|size=68719476736|serial=SN-TEST" "${DIAG_FILE}"
+has  "T9 诊断含镜像文件名" "usb-fixture.img" "${DIAG_FILE}"
+if grep -Eq '^镜像 SHA-256: [0-9a-f]{64}$' "${DIAG_FILE}"; then ok "T9 诊断含镜像 SHA-256"; else bad "T9 诊断含镜像 SHA-256"; fi
+has  "T9 诊断含最近日志段" "最近日志（末尾 60 行）" "${DIAG_FILE}"
+has  "T9 诊断日志含失败行" "FAIL 读回校验不一致" "${DIAG_FILE}"
+eq   "T9 诊断文件权限 600" "$(stat -c '%a' "${DIAG_FILE}" 2>/dev/null)" "600"
+banned_scan "T9 失败页与保存诊断弹窗无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T10 诊断目录不可写（/proc 下建不了目录）→ 白话提示 + 诊断码 → 回失败页 → 安全退出
+# ---------------------------------------------------------------------------
+T="${WORK}/t10"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  export TEST_WRITE_RC=1 TEST_WRITE_FAIL_LINE='读回校验不一致: src=aaaa dst=bbbb'
+  export TEST_XDG_STATE_HOME='/proc/sy-zj-no-such-state'
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nquestion\tok\nprogress\t-\nlist\tdiag\ninfo\tok\nlist\texit\n'
+)
+RC=$?
+eq   "T10 退出码 0" "${RC}" "0"
+has  "T10 保存失败白话提示" "没能保存诊断文件" "${T}/calls.log"
+has  "T10 保存失败提示诊断码" "诊断码：E05" "${T}/calls.log"
+eq   "T10 保存失败后回到失败页并可选安全退出" "$(grep -c '^--list$' "${T}/calls.log")" "2"
+hasnt "T10 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
+banned_scan "T10 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T11 诊断目录被换成符号链接 → fail-closed 不跟随写链外；白话提示 → 安全退出
+# ---------------------------------------------------------------------------
+T="${WORK}/t11"
+mkdir -p "${T}/state/shuyuan-usb-maker" "${T}/evil"
+ln -s "${T}/evil" "${T}/state/shuyuan-usb-maker/diag"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  export TEST_WRITE_RC=1 TEST_WRITE_FAIL_LINE='读回校验不一致: src=aaaa dst=bbbb'
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nquestion\tok\nprogress\t-\nlist\tdiag\ninfo\tok\nlist\texit\n'
+)
+RC=$?
+eq   "T11 退出码 0" "${RC}" "0"
+has  "T11 符号链接目录被拒并白话提示" "没能保存诊断文件" "${T}/calls.log"
+eq   "T11 未向链接目标写任何文件" "$(find "${T}/evil" -mindepth 1 2>/dev/null | wc -l)" "0"
+eq   "T11 状态目录下未生成诊断文件" "$(find "${T}/state" -name 'zhuojian-*.txt' 2>/dev/null | wc -l)" "0"
+if [[ -L "${T}/state/shuyuan-usb-maker/diag" ]]; then ok "T11 原有符号链接未被替换"; else bad "T11 原有符号链接未被替换"; fi
+banned_scan "T11 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
 # T8 CLI 回归（不依赖 mock zenity）
 # ---------------------------------------------------------------------------
-eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.2.0"
+eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.3.0"
 bash "${SCRIPT}" --check-image --image "${FIX_GOOD}" >/dev/null 2>&1
 eq "T8 好镜像 --check-image rc=0" "$?" "0"
 bash "${SCRIPT}" --check-image --image "${FIX_BAD}" >/dev/null 2>&1
