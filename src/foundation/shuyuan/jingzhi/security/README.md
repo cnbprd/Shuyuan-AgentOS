@@ -101,8 +101,9 @@ D1070 / CR-043 追加 root-only 只读查询 `GetApprovalInfo(approvalId, …)`�
 - 每条 grant TTL ≤300 秒、`maxUses` 1–16、单次消费、可撤销/按会话撤销/冻结；
 - **可信上下文契约**：`AdminSession` 由受信方安装，绑定 `subjectUid` 与 ≤900 秒有效期；策略版本由 `SetPolicyVersion` 以严格递增 generation 初始化（拒绝 0/回退，切换版本清空旧 grant）；`Evaluate` 使用可信时钟高水位，时间回拨拒绝；伪造/未安装、主体不匹配、未生效、过期或已撤销的会话全部拒绝；
 - **来源域与双人控制**：普通 grant 需独立 approver，且 requester/approver 的 `requesterOrigin`/`approverOrigin` 非空且互异；root 必须 `breakGlass=true`，requester、approver、witness 三者 ID 独立且来源域也须两两独立，单次有效。
+- **时钟高水位只随放行推进（D1076 / CR-049）**：`Evaluate` 开头的 `if (request.nowEpoch < lastSeenEpoch_)` 只做只读回拨校验；`lastSeenEpoch_` 的唯一推进点在 grant 循环里 `admin.grant.exhausted` 检查之后、`++state.usedCount;` 之前（会话已安装 + 主体匹配 + 会话在有效期内 + grant 全字段匹配 + 配额未用尽——真正放行的请求）。会话已撤销 / 未安装 / 主体不符 / 未生效 / 过期、grant 未生效 / 过期 / 耗尽、`admin.default_deny` 等 DENY 请求一律不改 `lastSeenEpoch_`。旧实现（`f40b4a6`，L425–427）在校验身份之前推进：一条 `sessionId` 未知或 `callerUid` 不符的请求带 `nowEpoch=4000000000`/`INT64_MAX` 就能把水位推到未来，随后所有真实时钟的合法请求全撞 `admin.clock.rollback`（策略无降水位公开接口，只有 `Reset()` 清空整份策略）→ 单条未认证 DENY 请求让管理员面永久 fail-closed。回归见 `tests/admin_plane_policy_test.cpp` L447–517 `TestClockHighWaterNotPoisonedByDeniedRequests()`（L644 调用，147 → 166）。
 
-当前结果：`admin_plane_policy_test 147/147 PASS`，`security_core_test 232/232 PASS`（`bash tests/run_host_tests.sh`，WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
+当前结果：`admin_plane_policy_test 166/166 PASS`（含 D1076 / CR-049 新增 19 条：147 → 166），`security_core_test 232/232 PASS`，`system_guard_policy_test 165/165 PASS`，`pep_contract_test 137/137 PASS`，`pep_policy_store_skeleton.sh self-test SELFTEST=PASS`（`bash tests/run_host_tests.sh`，WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
 
 **边界**：这是纯策略核心，不是强制点。尚未接入 `jingzhi_service`/broker/LSM/seccomp，策略也不落盘、不签名；`sessionId`、`nowEpoch`、`policyVersion` 仍是调用方传入的策略输入，没有由 broker/内核绑定的不可伪造会话凭据、单调可信时钟或只读防回滚存储。被劫持的 root 若可改内存策略、`setenforce 0` 或直接发系统调用，本策略拦不住；当前只能作为 P0 架构预留，不能宣称已防住管理员账号劫持。要真正生效，强制点必须在管理员进程之外，并将策略放入只读/签名且防回滚的存储。
 

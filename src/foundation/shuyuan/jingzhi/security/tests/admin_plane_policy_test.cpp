@@ -444,6 +444,78 @@ void TestClockRollback() {
         "time behind high-water mark denied");
 }
 
+void TestClockHighWaterNotPoisonedByDeniedRequests() {
+    AdminPlanePolicy policy;
+    InitPolicy(policy);
+    AddSession(policy, "sess-admin-1", 1000);
+    AdminGrant g = SystemGrant();
+    g.grantId = "grant-watermark";
+    g.maxUses = 16;
+    std::string reason;
+    Check(policy.InstallGrant(g, reason), "watermark test grant installed");
+
+    // D1076 / CR-049：未安装会话 + 未来时间 → DENY，且不得推进时钟高水位。
+    AdminActionRequest unknown = RequestFor(g, 4000000000LL);
+    unknown.sessionId = "sess-unknown";
+    AdminPolicyDecision d = policy.Evaluate(unknown);
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.session.unknown",
+        "unknown session with future time denied");
+    Check(policy.Evaluate(RequestFor(g, 1010)).verdict == AdminVerdict::ALLOW,
+        "valid request after unknown-session poison still allowed");
+
+    // 已撤销会话 + 未来时间 → DENY，不推进。
+    AddSession(policy, "sess-admin-revoked", 1000);
+    policy.RevokeSession("sess-admin-revoked");
+    AdminActionRequest revoked = RequestFor(g, 4000000000LL);
+    revoked.sessionId = "sess-admin-revoked";
+    d = policy.Evaluate(revoked);
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.session.revoked",
+        "revoked session with future time denied");
+    Check(policy.Evaluate(RequestFor(g, 1011)).verdict == AdminVerdict::ALLOW,
+        "valid request after revoked-session poison still allowed");
+
+    // 会话主体与 callerUid 不符 + 未来时间 → DENY，不推进。
+    AddSession(policy, "sess-admin-other", 1001);
+    AdminActionRequest mismatch = RequestFor(g, 4000000000LL);
+    mismatch.sessionId = "sess-admin-other";
+    d = policy.Evaluate(mismatch);
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.session.subject_mismatch",
+        "subject mismatch with future time denied");
+    Check(policy.Evaluate(RequestFor(g, 1012)).verdict == AdminVerdict::ALLOW,
+        "valid request after subject-mismatch poison still allowed");
+
+    // 已过期会话 + 未来时间 → DENY，不推进。
+    AddSession(policy, "sess-admin-expired", 1000);
+    AdminActionRequest expiredSession = RequestFor(g, 1300);
+    expiredSession.sessionId = "sess-admin-expired";
+    d = policy.Evaluate(expiredSession);
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.session.expired",
+        "expired session with future time denied");
+    Check(policy.Evaluate(RequestFor(g, 1013)).verdict == AdminVerdict::ALLOW,
+        "valid request after expired-session poison still allowed");
+
+    // 合法会话但无匹配 grant（default deny）+ 未来时间（仍在会话有效期内）→ DENY，不推进。
+    AdminActionRequest noGrant = RequestFor(g, 1150);
+    noGrant.action = "service.reload";
+    d = policy.Evaluate(noGrant);
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.default_deny",
+        "no-grant request with future time default denied");
+    Check(policy.Evaluate(RequestFor(g, 1014)).verdict == AdminVerdict::ALLOW,
+        "valid request after default-deny poison still allowed");
+
+    // grant 已过期（会话仍在有效期内）+ 未来时间 → DENY，不推进高水位到过期点之后。
+    d = policy.Evaluate(RequestFor(g, 1100));
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.grant.expired",
+        "expired grant with future time denied");
+    Check(policy.Evaluate(RequestFor(g, 1015)).verdict == AdminVerdict::ALLOW,
+        "valid request after expired-grant denial still allowed");
+
+    // 只有真正放行的请求才推进水位：1015 放行后，1014 回拨仍被拒。
+    d = policy.Evaluate(RequestFor(g, 1014));
+    Check(d.verdict == AdminVerdict::DENY && d.policyId == "admin.clock.rollback",
+        "rollback behind last allowed request still denied");
+}
+
 void TestPolicyVersionRollback() {
     std::string reason;
     AdminPlanePolicy policy;
@@ -569,6 +641,7 @@ int main() {
     TestRootBreakGlassAndApproval();
     TestTrustedSessionBinding();
     TestClockRollback();
+    TestClockHighWaterNotPoisonedByDeniedRequests();
     TestPolicyVersionRollback();
     TestRevokeFreezeDedup();
     TestRequestValidation();

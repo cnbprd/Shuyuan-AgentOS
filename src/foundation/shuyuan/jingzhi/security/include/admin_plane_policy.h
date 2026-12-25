@@ -419,11 +419,14 @@ public:
             return MakeDeny("admin.policy.version_mismatch",
                 "request policy_version is not the current policy version", "");
         }
+        // D1076 / CR-049：这里只做只读的回拨校验；高水位的唯一推进点在下方「真正放行（消耗 grant）」的分支。
+        // 旧实现对任何通过 ValidateAdminRequest 的请求都在此推进 lastSeenEpoch_，早于会话存在 / 主体匹配 /
+        // 撤销 / 过期 / grant 匹配：一条 sessionId 未知、callerUid 不符、会话已撤销/已过期或无 grant 匹配的
+        // 请求（本应只返回 DENY、不消耗任何 grant）就能把 lastSeenEpoch_ 推到请求自带的 nowEpoch（如 INT64_MAX）。
+        // 此后所有按真实时钟发来的合法请求都被 admin.clock.rollback 拒绝，且策略没有降回水位的公开接口
+        // （只有 Reset 清空整份策略）→ 单条未认证请求即可让管理员面永久 fail-closed。未放行的请求不得改变策略状态。
         if (request.nowEpoch < lastSeenEpoch_) {
             return MakeDeny("admin.clock.rollback", "trusted clock rollback detected", "");
-        }
-        if (request.nowEpoch > lastSeenEpoch_) {
-            lastSeenEpoch_ = request.nowEpoch;
         }
         if (revokedSessionIds_.find(request.sessionId) != revokedSessionIds_.end()) {
             return MakeDeny("admin.session.revoked", "session revoked", "");
@@ -457,6 +460,11 @@ public:
             }
             if (state.usedCount >= grant.maxUses) {
                 return MakeDeny("admin.grant.exhausted", "grant exhausted", grant.grantId);
+            }
+            // D1076 / CR-049：只有走到这里（会话已安装、主体匹配、会话在有效期内、grant 全部字段匹配且配额未用尽）
+            // 的请求才是真正放行的请求——高水位只在这里推进；上面任何一条 DENY 返回都不改 lastSeenEpoch_。
+            if (request.nowEpoch > lastSeenEpoch_) {
+                lastSeenEpoch_ = request.nowEpoch;
             }
             ++state.usedCount;
             AdminPolicyDecision decision;
