@@ -6,8 +6,8 @@
 
 从仓库 `downloads/usb-maker/` 获取：
 
-- `shuyuan-usb-maker-macos-v2.3.0.zip`（124,888 B）
-- `shuyuan-usb-maker-macos-v2.3.0.zip.sha256`（SHA-256 `0ca9020acaa0f59ff892b81aecb0633b3011838e602bb1a74f1d17e905da54e3`）
+- `shuyuan-usb-maker-macos-v2.3.0.zip`（126,237 B）
+- `shuyuan-usb-maker-macos-v2.3.0.zip.sha256`（SHA-256 `4715dfe6939759f4e61416909c80e5d0dd309f649ef1fe210b70f98e1fc78592`）
 
 校验（macOS 自带 `shasum`）：
 
@@ -59,7 +59,7 @@ ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version          # shuyua
 ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --list             # 列出外接物理整盘
 ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校验镜像（rc=0/1）
 # 提权入口（由 GUI 调用，必须带确认阶段三份快照）：
-#   --elevated-write --device /dev/diskN --image <img> --log <log> --sha <sha256> --size <bytes> --device-id '<身份串>'
+#   --elevated-write --device /dev/diskN --image <img> --log <log> --sha <sha256> --size <bytes> --device-id '<身份串>' --caller-uid "$(id -u)"
 ```
 
 ## 安全约束（沿用 v2.1.2，未削弱）
@@ -70,6 +70,7 @@ ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校�
 - 确认后目标盘身份绑定（防 TOCTOU）：`device_identity` 由一次 `diskutil info` 生成身份串（`Device Node`、`Device / Media Name`、`Disk Size` 字节数、`Protocol`、`Whole`、`Internal`、可选 `Disk / Partition UUID`），要求 `Whole=Yes`、`Internal=No`；提权写入必须同时收到 `--device-id`/`--sha`/`--size` 三份快照，缺少任意一份直接拒绝；卸载前与卸载后 `dd` 前各复算一次身份并比对。
 - 弹窗文案只经 argv 传给 `osascript`（`display alert` / `choose from list`），不把任何用户可读文本拼进 AppleScript 源码；AppleScript 返回 `button returned` 后由 bash 按标签分支，未知/关窗一律按安全路径处理。
 - 日志写 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`；提权阶段 `--log` 写同一文件。
+- **提权阶段日志路径校验（D1059 / CR-032）**：root 子进程先跑 `log_file_setup_elevated`——`--caller-uid`（未提权父进程 uid，父进程用 `--caller-uid '$(id -u)'` 传入）必须为数字，`--log` 必须是「调用者所有的、已存在的普通文件、`! -L`、从 `/` 逐级无符号链接」，任一不满足就丢弃文件日志（`LOG_FILE=""`，只写 stderr，不 `mkdir`/`touch`/`chmod`/新建）；缺 `--caller-uid` 同样 fail-closed；`log_line()` 把 CR/LF 压成空格，且 `MODE=elevated` 在通过该检查前不写任何文件（含参数解析 `die`）。
 
 ## 从源码重建下载包
 
@@ -80,10 +81,11 @@ python3 scripts/installer/macos/build-macos-package.py
 # 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.0.zip 及 .sha256，并镜像到 release/installer/macos/
 ```
 
-脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（v2.3.0 zip 已解包复核：9 个条目、`--version` → `shuyuan-usb-maker (macOS) 2.3.0`、`bash -n` rc=0、`Info.plist` 两处 2.3.0 且无 2.2.0、`使用说明.txt` 首行 v2.3.0 且含【保存诊断】、包内脚本/plist 与工作树逐字节一致、脚本 35,950 B mode 755）。
+脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（v2.3.0 zip 已解包复核：9 个条目、`--version` → `shuyuan-usb-maker (macOS) 2.3.0`、`bash -n` rc=0、`Info.plist` 两处 2.3.0 且无 2.2.0、`使用说明.txt` 首行 v2.3.0 且含【保存诊断】、包内脚本/plist 与工作树逐字节一致、脚本 39,560 B mode 755）。
 
 ## 已测试范围与未实测边界
 
+- **2026-12-25（D1059 / CR-032）**：提权子进程 `--log` 收紧（见上“安全约束”）；`test-zhuojian-flow.sh` T1 新增“提权命令带调用者 uid（D1059 收紧提权日志路径）”断言 → **107 PASS / 0 FAIL**；`d1059_verify.sh`（WSL root + `setpriv` uid1000，旧/新对照）**31 PASS / 0 FAIL**：旧版 5 项泄漏（符号链接→root 0600 文件被追加、root 属主文件被追加、符号链接父目录、参数解析 `die` 写文件、`--image` 换行注入出 2 行 `root ALL=`）+ 1 项正向对照，新版全部拦下，uid1000 自己的普通文件正例仍写入。
 - **2026-12-25 深夜续（v2.3.0）：同上 harness 扩到 106 PASS / 0 FAIL**（WSL bash 5，mock `osascript` 队列 + 设备函数桩；`run_flow` 注入 `SHUYUAN_ZJ_DIAG_DIR="${TEST_ZJ_DIAG_DIR:-}"`，默认诊断目录落在临时 `HOME` 下）：
   - T3/T4/T7 失败页改为 `list` 应答并改断言：默认选中【安全退出】（`as_pick_list` 式 argv 第 4 个参数）、确定按钮“确定”、选项含【重试】【换一个 U 盘】【保存诊断】【安全退出】；
   - **T10 保存诊断**：写失败 E05 → `list 保存诊断` → `alert 知道了` → 再 `list 保存诊断` → `alert 知道了` → `list 换一个 U 盘` → 取消；断言 `--list` 式失败页出现 3 次、`~/Library/Application Support/ShuyuanUsbMaker/diag/` 下生成 **2 份** `zhuojian-*.txt`（同秒第二次自动 `-2` 不覆盖）、弹窗含“诊断信息已保存”/“不会自动上传”/诊断文件名、文件权限 `600`（`file_mode` 兼容 GNU/BSD `stat`）、内容含 `版本: 2.3.0`/`诊断码: E05`/白话原因/`原始原因: ERR:读回校验不一致: src=aaaa dst=bbbb`/`所选 U 盘: /dev/disk9`/`U 盘身份: node=/dev/disk9|…`/`usb-fixture.img`/64 位 `镜像 SHA-256`/`最近日志（末尾 60 行）` 含 `FAIL 幕三：写入失败: ERR:读回校验不一致`、禁词扫描；

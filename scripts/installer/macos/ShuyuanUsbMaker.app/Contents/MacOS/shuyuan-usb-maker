@@ -19,6 +19,10 @@ DISKUTIL="${SHUYUAN_DISKUTIL:-/usr/sbin/diskutil}"
 
 # 可在调用前用环境变量覆盖；提权子进程通过 --log 显式传入同一路径。
 LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${HOME}/Library/Logs/ShuyuanUsbMaker/usb-maker.log}"
+# D1059：提权子进程侧。CALLER_UID=未提权父进程的 uid（--caller-uid 传入）；LOG_ELEVATED_OK 为空表示
+# 尚未通过 log_file_setup_elevated 校验，此时 MODE=elevated 下 log_line 不得写任何日志文件。
+CALLER_UID=""
+LOG_ELEVATED_OK=""
 MODE="gui"
 DEVICE=""
 IMAGE=""
@@ -56,8 +60,12 @@ log_line() {
   local ts msg
   ts="$(date '+%Y-%m-%d %H:%M:%S')"
   msg="$*"
+  # D1059：日志行内一律把 CR/LF 压成空格——--image/--device 等参数可带换行，不允许在日志里伪造独立整行。
+  msg="${msg//$'\r'/ }"
+  msg="${msg//$'\n'/ }"
   printf '[%s] %s\n' "${ts}" "${msg}" >&2
-  if [ -n "${LOG_FILE}" ]; then
+  # D1059：提权子进程（MODE=elevated）在 log_file_setup_elevated 校验通过前不得写任何日志文件（含参数解析报错）。
+  if [ -n "${LOG_FILE}" ] && ! { [ "${MODE}" = "elevated" ] && [ -z "${LOG_ELEVATED_OK}" ]; }; then
     mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
     printf '[%s] %s\n' "${ts}" "${msg}" >> "${LOG_FILE}" 2>/dev/null || true
   fi
@@ -160,6 +168,52 @@ APPLESCRIPT
 sh_quote() {
   local s="$1"
   printf "'%s'" "$(printf '%s' "${s}" | sed "s/'/'\\\\''/g")"
+}
+
+# ---------------- D1059：提权子进程日志路径校验（收口 D929-1） ----------------
+# 文件属主 uid（GNU stat 用 -c，BSD/macOS stat 用 -f；先 -c，避免 GNU stat 把 -f 当成「文件系统状态」）。
+file_owner_uid() {
+  stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1" 2>/dev/null
+}
+
+# 路径链上任一级（含自身；不存在的后缀跳过）是符号链接即返回 0。
+path_has_symlink() {
+  local p="$1" prefix comp rest
+  case "${p}" in /*) ;; *) return 0 ;; esac
+  prefix=""
+  rest="${p#/}"
+  while [ -n "${rest}" ]; do
+    comp="${rest%%/*}"
+    if [ "${rest}" = "${comp}" ]; then rest=""; else rest="${rest#*/}"; fi
+    [ -n "${comp}" ] || continue
+    prefix="${prefix}/${comp}"
+    if [ -L "${prefix}" ]; then return 0; fi
+  done
+  return 1
+}
+
+# 提权子进程（root）只允许把日志写进「调用者（--caller-uid）所有的、已存在的普通文件」，且路径链上无符号链接；
+# 不满足就丢掉文件日志（LOG_FILE="" → 只写 stderr），不 touch/chmod/mkdir/新建。缺 --caller-uid 同样 fail-closed。
+# 与 Linux pkexec 子进程（D1057）同一策略；本函数须在 elevated_write 写第一行日志之前调用。
+log_file_setup_elevated() {
+  local f="${LOG_FILE}" uid owner
+  LOG_ELEVATED_OK=""
+  if [ -z "${f}" ]; then return 0; fi
+  uid="${CALLER_UID}"
+  case "${uid}" in ''|*[!0-9]*) uid="" ;; esac
+  if [ -z "${uid}" ]; then
+    printf '[shuyuan-usb-maker] 忽略不安全的日志路径（缺少调用者 uid）: %s\n' "${f}" >&2
+    LOG_FILE=""
+    return 0
+  fi
+  owner="$(file_owner_uid "${f}" 2>/dev/null || true)"
+  if [ ! -f "${f}" ] || [ -L "${f}" ] || path_has_symlink "${f}" || [ "${owner}" != "${uid}" ]; then
+    printf '[shuyuan-usb-maker] 忽略不安全的日志路径（须为调用者所有的普通文件、非符号链接）: %s\n' "${f}" >&2
+    LOG_FILE=""
+    return 0
+  fi
+  LOG_ELEVATED_OK=1
+  return 0
 }
 
 # ---------------- image / disk helpers ----------------
@@ -390,6 +444,7 @@ elevated_write() {
     log_fail "elevated_write 需要 root 权限"
     exit 1
   fi
+  log_file_setup_elevated
   log_info "提权写入启动：device=${DEVICE} image=${IMAGE}"
   if [ -z "${EXPECTED_DEVICE_ID}" ]; then
     die "提权写入缺少确认阶段的目标设备身份快照（--device-id），拒绝执行"
@@ -448,8 +503,10 @@ elevated_write() {
     die "${VERIFY_ERR}"
   fi
 
+  # D1059：LOG_FILE 可能在 log_file_setup_elevated 里被判不安全而置空——重定向目标绝不能是空串。
+  local dd_err="${LOG_FILE:-/dev/null}"
   log_info "开始写入（DD 模式，bs=1MiB）：${IMAGE} -> ${raw}"
-  if ! dd if="${IMAGE}" of="${raw}" bs=1048576 2>>"${LOG_FILE}"; then
+  if ! dd if="${IMAGE}" of="${raw}" bs=1048576 2>>"${dd_err}"; then
     die "dd 写入失败"
   fi
   sync
@@ -467,7 +524,9 @@ elevated_write() {
   fi
   log_info "读回校验通过: SHA-256 ${dst}"
 
-  "${DISKUTIL}" list "${DEVICE}" >> "${LOG_FILE}" 2>&1 || true
+  if [ -n "${LOG_FILE}" ]; then
+    "${DISKUTIL}" list "${DEVICE}" >> "${LOG_FILE}" 2>&1 || true
+  fi
   if ! "${DISKUTIL}" list "${DEVICE}" 2>/dev/null | grep -Eq '^[[:space:]]*1:[[:space:]]+EFI[[:space:]]+EFI'; then
     die "写入后 diskutil 未检测到 p1 EFI 分区（EFI System），请检查镜像与设备"
   fi
@@ -780,7 +839,7 @@ zj_probe_write() {
 
 # 幕三 + 幕四。返回 0=完成退出、10=安全退出、11=点【止·取消】回幕二、12=再做一个/换一个 U 盘回幕一
 zj_act_write_and_finish() {
-  local dname btn res q_self q_dev q_img q_log q_sha q_size q_did cmd
+  local dname btn res q_self q_dev q_img q_log q_sha q_size q_did q_uid cmd
   ZJ_FAIL_ACTION=""
   while :; do
     if ! zj_probe_write; then
@@ -812,7 +871,9 @@ U 盘：${dname}（$(human_gib "${ZJ_BYTES}")）
     q_sha="$(sh_quote "${IMAGE_SHA}")"
     q_size="$(sh_quote "${IMAGE_SIZE}")"
     q_did="$(sh_quote "${DEVICE_ID}")"
-    cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} --device-id ${q_did} >/dev/null 2>&1"
+    # D1059：把未提权父进程的 uid 传给 root 子进程，子进程只肯把日志写进这个 uid 所有的普通文件（收口 D929-1）。
+    q_uid="$(sh_quote "$(id -u)")"
+    cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} --device-id ${q_did} --caller-uid ${q_uid} >/dev/null 2>&1"
     res="$(as_elevated "${cmd}")"
     if [ "${res}" = "OK" ]; then
       log_info "幕四：写入并读回校验通过"
@@ -896,6 +957,7 @@ main() {
       --sha) [ $# -ge 2 ] || die "--sha 缺少参数"; EXPECTED_SHA="$2"; shift 2 ;;
       --size) [ $# -ge 2 ] || die "--size 缺少参数"; EXPECTED_SIZE="$2"; shift 2 ;;
       --device-id) [ $# -ge 2 ] || die "--device-id 缺少参数"; EXPECTED_DEVICE_ID="$2"; shift 2 ;;
+      --caller-uid) [ $# -ge 2 ] || die "--caller-uid 缺少参数"; CALLER_UID="$2"; shift 2 ;;
       *) die "未知参数: $1" ;;
     esac
   done

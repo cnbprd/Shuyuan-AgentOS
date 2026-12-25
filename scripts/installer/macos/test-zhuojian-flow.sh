@@ -207,6 +207,7 @@ has  "T1 提权命令含 --elevated-write" "--elevated-write" "${T}/elevated.cmd
 has  "T1 提权命令带目标盘快照" "--device '/dev/disk9'" "${T}/elevated.cmd"
 has  "T1 提权命令带镜像 sha 与大小" "--sha 'd173a88bc733d89d277f3b06efde40dd60f3fb41fdb4dbadf6ec76c8e5cc6679' --size '6308352'" "${T}/elevated.cmd"
 has  "T1 提权命令带设备身份快照" "--device-id 'node=/dev/disk9|" "${T}/elevated.cmd"
+has  "T1 提权命令带调用者 uid（D1059 收紧提权日志路径）" "--caller-uid '$(id -u)'" "${T}/elevated.cmd"
 eq   "T1 只调用一次提权写入" "$(wc -l < "${T}/elevated.cmd" | tr -d ' ')" "1"
 banned_scan "T1 弹窗文案无工程术语" "${T}/calls.log"
 
