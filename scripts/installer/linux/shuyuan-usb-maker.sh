@@ -2,14 +2,14 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.1.2）
+# 枢元 OS 安装 U 盘制作工具 — Linux 版（v2.2.0）
 # 默认把 shuyuan-install-usb.img 以 raw DD 模式写入整块 USB U 盘。
 # 功能：自动发现 USB 整盘并排除系统盘、镜像 SHA-256 + GPT CRC32 + p1 EF00 校验、
 #       启动警告、INSTALL 二次确认、写入进度、默认写后读回 SHA-256 校验、
-#       可选 zenity 图形界面（--gui）。
+#       「铸简台」zenity 图形四幕小白向导（--gui，v2.2.0 起；无 zenity 回退终端交互）。
 set -euo pipefail
 
-VERSION="2.1.2"
+VERSION="2.2.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/../.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
@@ -45,7 +45,7 @@ usage() {
   shuyuan-usb-maker.sh --list
   shuyuan-usb-maker.sh --check-image [--image path/to/shuyuan-install-usb.img]
   sudo shuyuan-usb-maker.sh --device /dev/sdX [--image image] [--verify]
-  shuyuan-usb-maker.sh --gui
+  shuyuan-usb-maker.sh --gui          # 铸简台：zenity 四幕小白向导
   shuyuan-usb-maker.sh                 # 交互式选盘（终端）
 
 参数:
@@ -57,7 +57,7 @@ usage() {
       --verify          写入后读回对比 SHA-256（默认开启）
       --no-verify       关闭写后读回校验（不推荐）
   -y, --yes             跳过交互确认（仍执行全部安全检查；仅供脚本/GUI 调用）
-      --gui             启动 zenity 图形界面（没有 zenity 时回退到终端交互）
+      --gui             启动「铸简台」四幕小白向导（zenity；没有 zenity 或无图形显示时回退到终端交互）
       --allow-non-usb   允许非 USB 整盘（仅调试/测试用，默认拒绝）
       --log FILE        指定日志文件（默认 ~/.local/state/shuyuan-usb-maker/usb-maker.log）
       --version         显示版本
@@ -92,8 +92,12 @@ info() { log "INFO $*"; }
 warn() { log "WARN $*"; }
 die()  {
   log "FAIL $*"
-  if [[ "${GUI_ACTIVE}" -eq 1 && -n "${GUI_ZENITY}" && -x "${GUI_ZENITY}" ]]; then
-    "${GUI_ZENITY}" --error --title='枢元 OS 安装 U 盘制作工具' --width=560 --text="操作已中止：$*" >/dev/null 2>&1 || true
+  # 铸简台在子 shell 里跑预检时，用 ZJ_DIE_FILE 接管失败原因（由界面翻成白话 + 诊断码），
+  # 不在此时弹工程术语错误框；CLI/旧路径没有该变量时维持原行为。
+  if [[ -n "${ZJ_DIE_FILE:-}" ]]; then
+    printf '%s\n' "$*" > "${ZJ_DIE_FILE}" 2>/dev/null || true
+  elif [[ "${GUI_ACTIVE}" -eq 1 && -n "${GUI_ZENITY}" && -x "${GUI_ZENITY}" ]]; then
+    "${GUI_ZENITY}" --error --title='枢元启动盘制作 · 铸简台' --width=560 --text="操作已中止：$*" >/dev/null 2>&1 || true
   fi
   exit 1
 }
@@ -596,170 +600,370 @@ run_interactive_cli() {
   }
 }
 
-# ---------------- GUI (zenity) ----------------
-gui_dialog() {
-  local kind="$1"; shift
-  "${ZENITY}" "${kind}" --title='枢元 OS 安装 U 盘制作工具' --width=560 "$@"
+# ============================================================================
+# 铸简台：zenity 四幕小白向导（选玉 → 验卷 → 铭刻 → 封验）
+# 与 Windows 版 shuyuan-usb-maker.exe v2.1.1 同一套口径：
+#   - 只看白话：弹窗文案不出现 /dev/sdX、DD、ISO、GPT、EF00、GRUB、Secure Boot、
+#     CSM、UEFI、INSTALL 等工程术语；工程细节只进日志与诊断码（E01–E09）。
+#   - 不误写系统盘：选盘只用 enum_usb_disks（USB 整盘，系统盘/非 U 盘已排除），
+#     确认前再由 check_device 复核系统盘/已挂载/占用/容量。
+#   - 朱砂确认：默认焦点在【止 · 取消】，必须亲自点【准 · 开始制作】才写入。
+#   - 失败人话化：白话原因 + 诊断码 + 【重试】【换一个 U 盘】【安全退出】。
+# 底层复用 CLI 的同一套检查与写入函数（check_device / verify_image /
+# check_image_not_on_target / verify_device_identity / dd + 读回），不新增绕过开关。
+# ============================================================================
+ZJ_TITLE='枢元启动盘制作 · 铸简台'
+ZJ_ERR_FILE=''
+
+# 所有弹窗统一走这里：标题固定；未显式传 --width 时默认 560。
+zj_dlg() {
+  local a hasw=0
+  for a in "$@"; do
+    [[ "${a}" == --width=* ]] && hasw=1
+  done
+  if [[ ${hasw} -eq 1 ]]; then
+    "${ZENITY}" --title="${ZJ_TITLE}" "$@"
+  else
+    "${ZENITY}" --title="${ZJ_TITLE}" --width=560 "$@"
+  fi
 }
 
-gui_main() {
+# 白话确认框：$1=正文 $2=确定按钮 $3=取消按钮 [$4=default-cancel 表示默认焦点放在取消]。
+# 返回 0=点了确定；非 0=点了取消或关掉窗口。
+zj_ask() {
+  local text="$1" ok="$2" cancel="$3" dflag="${4:-}"
+  local args=(--question --text="${text}" --ok-label="${ok}" --cancel-label="${cancel}")
+  [[ "${dflag}" == "default-cancel" ]] && args+=(--default-cancel)
+  zj_dlg "${args[@]}" >/dev/null 2>&1
+}
+
+# 单一“知道了”提示；窗口被关掉返回非 0（调用方按需 `|| true`）。
+zj_info() {
+  local text="$1" ok="${2:-知道了}"
+  zj_dlg --info --text="${text}" --ok-label="${ok}" >/dev/null 2>&1
+}
+
+# 把内部失败原因翻成小白白话 + 诊断码（E01–E09），输出一行：CODE<TAB>白话。
+# 诊断码与 Windows 版一致，只给客服/工程看，界面上只显示一句白话。
+zj_classify() {
+  local m="${1:-}"
+  case "${m}" in
+    *系统盘*)                       printf 'E04\t这是系统盘，不能写入；请换一个 U 盘。' ;;
+    *管理员*|*权限*|*sudo*|*root*)  printf 'E01\t需要管理员权限来写入 U 盘，请允许后重试。' ;;
+    *挂载*|*占用*|*holder*|*swap*|*LVM*|*crypt*|*LUKS*|*RAID*|*ZFS*) printf 'E02\tU 盘正被其他程序使用，请关闭文件窗口后重试。' ;;
+    *容量*|*小于*)                  printf 'E03\tU 盘容量太小或小于安装镜像，请换一个更大的 U 盘。' ;;
+    *读回*)                         printf 'E05\t读回校验没有通过，请先点【重试】；多次失败请换一个 USB 口或换一个 U 盘。' ;;
+    *镜像*)                         printf 'E05\t安装镜像不完整或损坏，请重新下载安装包。' ;;
+    *USB*|*整盘*|*块设备*|*loop*)   printf 'E04\t这个设备不是可用的 U 盘，请换一个 U 盘再试。' ;;
+    *)                              printf 'E09\t写入未完成，请重试；多次失败请换一个 USB 口或换一个 U 盘。' ;;
+  esac
+}
+
+# 子 shell 里 die() 写下的原始原因（供 zj_classify 翻译）。
+zj_err_line() {
+  local m=""
+  m="$(sed -n '1p' "${ZJ_ERR_FILE}" 2>/dev/null)"
+  printf '%s' "${m}"
+}
+
+# 设备预检：在子 shell 里跑 check_device + verify_device_identity——die 只退出子 shell，
+# 原始原因写进 ZJ_ERR_FILE，界面不会被无提示关掉。成功则把规范化后的
+# DEVICE / DEVICE_BYTES / DEVICE_ID 回传给父 shell；失败返回 1。
+zj_probe_target() {
+  local out="" line rc=0
+  : > "${ZJ_ERR_FILE}" 2>/dev/null || true
+  out="$( ( ZJ_DIE_FILE="${ZJ_ERR_FILE}"; check_device; verify_device_identity; \
+            printf 'DEVICE=%s\nDEVICE_BYTES=%s\nDEVICE_ID=%s\n' "${DEVICE}" "${DEVICE_BYTES}" "${DEVICE_ID}" ) 2>/dev/null )"
+  rc=$?
+  [[ ${rc} -eq 0 ]] || return 1
+  while IFS= read -r line; do
+    case "${line}" in
+      DEVICE=*)       DEVICE="${line#DEVICE=}" ;;
+      DEVICE_BYTES=*) DEVICE_BYTES="${line#DEVICE_BYTES=}" ;;
+      DEVICE_ID=*)    DEVICE_ID="${line#DEVICE_ID=}" ;;
+    esac
+  done <<<"${out}"
+  return 0
+}
+
+# 镜像不能就在目标 U 盘上（否则写入会毁掉源镜像）；die 同样收进 ZJ_ERR_FILE。
+zj_probe_image_location() {
+  : > "${ZJ_ERR_FILE}" 2>/dev/null || true
+  ( ZJ_DIE_FILE="${ZJ_ERR_FILE}"; check_image_not_on_target ) 2>/dev/null
+}
+
+# 失败兜底：白话原因 + 诊断码，三选一【重试】【换一个 U 盘】【安全退出】。
+# 输出 retry / swap / exit 之一；关窗口按 exit 处理。
+zj_fail_choice() {
+  local code="$1" text="$2" pick=""
+  while :; do
+    if ! pick="$(zj_dlg --height=240 --list \
+          --text="$(printf '%s\n\n诊断码：%s（可交客服查看）' "${text}" "${code}")" \
+          --column='编号' --column='怎么处理' --hide-column=1 --print-column=1 \
+          --ok-label='确定' --cancel-label='安全退出' \
+          'retry' '重试' 'swap' '换一个 U 盘' 'exit' '安全退出' 2>/dev/null)"; then
+      printf 'exit'; return 0
+    fi
+    case "${pick}" in
+      retry|swap|exit) printf '%s' "${pick}"; return 0 ;;
+    esac
+  done
+}
+
+# 幕一 · 选玉（选择 U 盘）。成功设置 DEVICE 返回 0；用户取消/关窗口返回 1。
+zj_act_pick_disk() {
+  local rows=() row path model size serial tran count choice first
+  local args=()
+  while :; do
+    rows=()
+    while IFS=$'\t' read -r path model size serial tran; do
+      [[ -n "${path}" ]] && rows+=("${path}"$'\t'"${model}"$'\t'"${size}"$'\t'"${serial}")
+    done < <(enum_usb_disks)
+    count="${#rows[@]}"
+    if [[ "${count}" -eq 0 ]]; then
+      if ! zj_ask "$(printf '未发现可用的 U 盘。\n\n请插入 U 盘后点【刷新】。\n（系统盘和其他非 U 盘设备已自动排除：不会显示，也不会被写入。）')" "刷新" "安全退出" default-cancel; then
+        log "铸简台：无可用 U 盘，用户选择安全退出"
+        return 1
+      fi
+      continue
+    fi
+    args=(--radiolist --width=700 --height=320 --print-column=2 --hide-column=2 \
+          --ok-label='下一步 · 选好了' --cancel-label='安全退出')
+    args+=(--column='选择' --column='设备' --column='型号' --column='容量' --column='序列号')
+    for row in "${rows[@]}"; do
+      IFS=$'\t' read -r path model size serial <<<"${row}"
+      # 只有一只可用 U 盘时默认选中；多只时不预选，必须由用户亲自点选。
+      first=FALSE
+      [[ "${count}" -eq 1 ]] && first=TRUE
+      args+=("${first}" "${path}" "${model}" "$(human_size "${size}")" "${serial}")
+    done
+    if ! choice="$(zj_dlg --text="$(printf '第一步 · 选择 U 盘（选玉）\n请选择要制作成启动盘的那只 U 盘。')" "${args[@]}" 2>/dev/null)"; then
+      log "铸简台：用户在选盘窗口取消"
+      return 1
+    fi
+    if [[ -z "${choice}" ]]; then
+      zj_info "$(printf '还没有选中 U 盘。\n请在列表里点选一只，再点【下一步 · 选好了】。')" '重新选择' || return 1
+      continue
+    fi
+    DEVICE="${choice}"
+    log "铸简台：用户选择设备 ${DEVICE}"
+    return 0
+  done
+}
+
+# 幕二 · 验卷（选择安装镜像）。成功设置 IMAGE / IMAGE_SIZE / IMAGE_SHA 返回 0；取消返回 1。
+zj_act_pick_image() {
+  local cand="" start_dir=""
+  cand="${IMAGE:-}"
+  if [[ -z "${cand}" ]]; then cand="$(find_default_image || true)"; fi
+  while :; do
+    if [[ -n "${cand}" ]]; then
+      IMAGE="${cand}"
+      if verify_image; then
+        if zj_ask "$(printf '第二步 · 选择安装镜像（验卷）\n\n已找到安装镜像：\n%s（约 %s）\n\n镜像检查通过，可以用于制作启动盘。' "$(basename -- "${IMAGE}")" "$(human_size "${IMAGE_SIZE}")")" "用这个镜像" "选择其他镜像…" default-cancel; then
+          log "铸简台：使用镜像 ${IMAGE}（${IMAGE_SIZE} bytes, SHA-256 ${IMAGE_SHA}）"
+          return 0
+        fi
+      else
+        if ! zj_ask "$(printf '第二步 · 选择安装镜像（验卷）\n\n这个安装镜像不完整或已损坏。\n请重新下载安装包，或选择另一个镜像文件。\n\n（文件：%s）' "$(basename -- "${IMAGE}")")" "选择其他镜像…" "安全退出" default-cancel; then
+          log "铸简台：镜像校验未通过，用户选择安全退出"
+          return 1
+        fi
+      fi
+    fi
+    start_dir="${PWD}"
+    if [[ -n "${cand}" ]]; then
+      start_dir="$(dirname -- "$(readlink -f -- "${cand}" 2>/dev/null || printf '%s' "${cand}")")"
+    fi
+    if ! IMAGE="$(zj_dlg --file-selection --filename="${start_dir}/" \
+          --file-filter='安装镜像 (*.img) | *.img' --file-filter='所有文件 | *' 2>/dev/null)" || [[ -z "${IMAGE}" ]]; then
+      log "铸简台：用户在镜像选择窗口取消"
+      return 1
+    fi
+    cand="${IMAGE}"
+    log "铸简台：用户选择镜像文件 ${IMAGE}"
+  done
+}
+
+# 启动写入子进程（非 root 时经 pkexec 提权）。子进程带 --expect-* 快照重新校验设备身份与镜像，
+# 不信任界面上的显示值。成功设置 ZJ_CHILD_PID 并返回 0；找不到 pkexec 返回 1。
+zj_spawn_writer() {
+  local logf="$1" verify_flag="--verify" pkexec_bin=""
+  [[ "${VERIFY}" -eq 1 ]] || verify_flag="--no-verify"
+  if [[ "${EUID}" -ne 0 ]]; then
+    pkexec_bin="$(command -v pkexec || true)"
+    [[ -n "${pkexec_bin}" ]] || return 1
+    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
+      --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
+  else
+    "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
+      --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
+  fi
+  ZJ_CHILD_PID=$!
+  return 0
+}
+
+# 幕三 · 铭刻（开始制作）+ 幕四 · 封验（读回校验完成）。
+# 返回：0=完成；10=安全退出；11=回幕二（确认页点了【止】）；12=回幕一（换 U 盘 / 再做一个）。
+zj_act_write_and_finish() {
+  local code_zh code zh m pick dmodel dsize text logf pid wrc fifo_dir fifo zpid fail_line done_note
+  while :; do
+    # 1) 设备预检：系统盘 / 已挂载 / 被占用 / 非 U 盘 / 容量过小，全部在子 shell 里判。
+    if ! zj_probe_target; then
+      m="$(zj_err_line)"
+      code_zh="$(zj_classify "${m}")"
+      code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
+      log "铸简台：设备预检未通过 code=${code} reason=${m}"
+      pick="$(zj_fail_choice "${code}" "${zh}")"
+      case "${pick}" in
+        retry) continue ;;
+        swap)  return 12 ;;
+        *)     return 10 ;;
+      esac
+    fi
+
+    # 2) 容量：U 盘比镜像小就不进入确认。
+    if [[ "${DEVICE_BYTES}" -lt "${IMAGE_SIZE}" ]]; then
+      log "铸简台：容量不足 device_bytes=${DEVICE_BYTES} image_size=${IMAGE_SIZE}"
+      pick="$(zj_fail_choice "E03" "U 盘容量小于安装镜像，请换一个更大的 U 盘。")"
+      case "${pick}" in
+        swap)  return 12 ;;
+        retry) continue ;;
+        *)     return 10 ;;
+      esac
+    fi
+
+    # 3) 镜像不能就在这只 U 盘上。
+    if ! zj_probe_image_location; then
+      m="$(zj_err_line)"
+      code_zh="$(zj_classify "${m}")"
+      code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
+      log "铸简台：镜像位置复核未通过 code=${code} reason=${m}"
+      pick="$(zj_fail_choice "${code}" "${zh}")"
+      case "${pick}" in
+        swap)  return 12 ;;
+        retry) continue ;;
+        *)     return 10 ;;
+      esac
+    fi
+
+    # 4) 朱砂确认：默认焦点在【止 · 取消】；必须亲自点【准 · 开始制作】才进入写入。
+    dmodel="$(lsblk -ndo MODEL -- "${DEVICE}" 2>/dev/null | tr -s ' ' | sed 's/^ //;s/ $//' || true)"
+    dsize="$(human_size "${DEVICE_BYTES}")"
+    text="$(printf '第三步 · 开始制作（铭刻）\n\n将清空这只 U 盘的全部数据，而且无法恢复：\n\n  U 盘：%s（约 %s）\n  镜像：%s（约 %s）\n\n点【止 · 取消】不会写入任何数据。确定开始制作吗？' \
+      "${dmodel:-（未知型号）}" "${dsize}" "$(basename -- "${IMAGE}")" "$(human_size "${IMAGE_SIZE}")")"
+    if ! zj_ask "${text}" "准 · 开始制作" "止 · 取消" default-cancel; then
+      log "铸简台：用户在确认页点【止】"
+      return 11
+    fi
+
+    # 5) 把确认时的设备身份与镜像快照交给写入子进程复核（防确认后拔插换盘/换镜像）。
+    EXPECTED_DEVICE_ID="${DEVICE_ID}"
+    EXPECTED_IMAGE_SHA="${IMAGE_SHA}"
+    EXPECTED_IMAGE_SIZE="${IMAGE_SIZE}"
+
+    if [[ "${EUID}" -ne 0 ]] && ! command -v pkexec >/dev/null 2>&1; then
+      log "铸简台：未找到 pkexec，无法图形化提权"
+      zj_info "$(printf '需要管理员权限才能写入 U 盘，但系统里没有找到图形授权工具。\n\n请在终端里运行：\nsudo bash %s --gui\n然后输入密码。' "${SELF}")" 知道了 || true
+      return 10
+    fi
+    if [[ "${EUID}" -ne 0 ]]; then
+      zj_info "$(printf '接下来系统会弹出授权窗口。\n请选择【是】或输入管理员密码；授权后就开始写入。')" '好的' || true
+    fi
+
+    # 6) 写入 + 读回校验：脉冲进度条，期间不能取消，提示勿拔盘勿关窗。
+    logf="${LOG_FILE}"
+    mkdir -p "$(dirname "${logf}")" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-zj-$$.log"
+    : > "${logf}" 2>/dev/null || true
+    chmod 600 "${logf}" 2>/dev/null || true
+    if ! zj_spawn_writer "${logf}"; then
+      log "铸简台：写入子进程启动失败"
+      zj_info "$(printf '无法启动写入程序，请重新打开本工具再试。')" 知道了 || true
+      return 10
+    fi
+    pid="${ZJ_CHILD_PID}"
+    fifo_dir="$(mktemp -d "${TMPDIR:-/tmp}/shuyuan-usb-progress.XXXXXX" 2>/dev/null)"
+    fifo=""
+    if [[ -n "${fifo_dir}" ]]; then
+      fifo="${fifo_dir}/progress"
+      mkfifo "${fifo}" 2>/dev/null || { rm -rf -- "${fifo_dir}" 2>/dev/null; fifo_dir=""; fifo=""; }
+    fi
+    if [[ -z "${fifo_dir}" ]]; then
+      log "铸简台：无法创建进度通道"
+      zj_info "$(printf '无法显示制作进度，请重新打开本工具再试。')" 知道了 || true
+      return 10
+    fi
+    "${ZENITY}" --title="${ZJ_TITLE}" --progress --pulsate --auto-close --no-cancel \
+      --text="$(printf '请勿拔出 U 盘，也不要关闭本窗口……\n正在写入并校验，通常需要几分钟。')" < "${fifo}" &
+    zpid=$!
+    exec 9>"${fifo}"
+    wait "${pid}"; wrc=$?
+    exec 9>&-
+    wait "${zpid}" 2>/dev/null || true
+    rm -rf -- "${fifo_dir}" 2>/dev/null || true
+
+    if [[ "${wrc}" -eq 0 ]]; then
+      # 幕四 · 封验：写后读回校验已在子进程里完成，成功才到这里。
+      done_note=""
+      [[ "${VERIFY}" -eq 1 ]] || done_note=$'\n\n注意：本次按 --no-verify 没有做写后读回校验。'
+      text="$(printf '第四步 · 制作完成（封验）\n\n启动盘已就绪，请拔出 U 盘。\n\n下一步：把 U 盘插到 3A6000 上，开机时选择从 U 盘启动，就能进入枢元安装程序。\n（若主板设置里开着“安全启动”，请先把它关掉。）%s' "${done_note}")"
+      if zj_ask "${text}" "完成" "再做一个"; then
+        log "铸简台：制作完成"
+        return 0
+      fi
+      log "铸简台：用户选择再做一个"
+      return 12
+    fi
+
+    # 7) 失败兜底：取子进程日志里最后一条 FAIL，翻成白话 + 诊断码；给【重试】【换一个 U 盘】【安全退出】。
+    fail_line="$(grep -a '] FAIL ' "${logf}" 2>/dev/null | tail -n 1 | sed 's/^.*] FAIL //' || true)"
+    [[ -n "${fail_line}" ]] || fail_line="$(tail -n 20 "${logf}" 2>/dev/null || true)"
+    code_zh="$(zj_classify "${fail_line}")"
+    code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
+    log "铸简台：写入失败 rc=${wrc} code=${code} reason=${fail_line}"
+    pick="$(zj_fail_choice "${code}" "${zh}")"
+    case "${pick}" in
+      retry) continue ;;
+      swap)  return 12 ;;
+      *)     return 10 ;;
+    esac
+  done
+}
+
+# 图形入口：四幕主循环。找不到 zenity / 没有图形显示时返回 1，由 main 回退终端交互。
+# 进入弹窗流程后一律以 exit 结束（0=完成/用户主动退出，1=异常）。
+zj_gui_main() {
   ZENITY="$(command -v zenity || true)"
   if [[ -z "${ZENITY}" || ( -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ) ]]; then
     warn "未找到 zenity 或无图形显示，回退到终端交互模式"
     GUI=0
     return 1
   fi
-
-  if ! gui_dialog --question --icon=warning --height=420 \
-      --text='即将使用 DD 模式写入安装镜像。\n\n写入会彻底清空整块 U 盘的所有分区与数据，且不可恢复。\n请先备份 U 盘中的重要文件。\n\n上机启动前请确认（龙芯 3A6000 主板固件）：\n• 关闭 Secure Boot（安全启动）——当前安装镜像未签名\n• 关闭 CSM（兼容模式），启动模式设为 UEFI only\n• 启动菜单选择带 UEFI: 前缀的 U 盘' \
-      --ok-label='我已了解，继续使用' --cancel-label='退出工具' --default-cancel; then
-    log "用户在启动警告弹窗选择退出"
-    exit 0
-  fi
-  log "用户已确认启动警告"
+  # 弹窗流程里每一步都显式判返回码；关掉 errexit，避免某条辅助命令失败就静默关窗。
+  set +e
   GUI_ACTIVE=1
   GUI_ZENITY="${ZENITY}"
+  ZJ_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/shuyuan-zj-err.XXXXXX" 2>/dev/null)"
+  if [[ -z "${ZJ_ERR_FILE}" ]]; then ZJ_ERR_FILE="/tmp/shuyuan-zj-err.$$"; fi
+  log "铸简台启动（${VERSION}）"
 
-  local start_dir candidate
-  candidate="${IMAGE:-}"
-  if [[ -z "${candidate}" ]]; then
-    candidate="$(find_default_image || true)"
-  fi
-  if [[ -n "${candidate}" ]]; then
-    start_dir="$(dirname "$(readlink -f -- "${candidate}" 2>/dev/null || echo "${candidate}")")"
-  else
-    start_dir="${PWD}"
-  fi
-  IMAGE="$("${ZENITY}" --file-selection --title='选择枢元 OS 安装镜像（shuyuan-install-usb.img）' \
-      --filename="${start_dir}/" \
-      --file-filter='枢元安装镜像 (*.img) | *.img' \
-      --file-filter='所有文件 | *')" || { log "用户在镜像选择取消"; exit 0; }
-  log "用户选择镜像: ${IMAGE}"
-  if ! verify_image; then
-    gui_dialog --error --text="镜像校验失败：\n${IMAGE}\n请查看日志或确认镜像完整。" || true
-    exit 1
-  fi
-
-  local rows=() path model size serial tran idx choice count
-  while IFS=$'\t' read -r path model size serial tran; do
-    [[ -n "${path}" ]] && rows+=("${path}"$'\t'"${model}"$'\t'"${size}"$'\t'"${serial}")
-  done < <(enum_usb_disks)
-  count="${#rows[@]}"
-  if [[ "${count}" -eq 0 ]]; then
-    gui_dialog --error --text='未发现 USB 整盘设备。\n请插入 U 盘（≥4 GiB）后重试。' || true
-    exit 1
-  fi
-  local list_args=()
-  list_args+=(--radiolist --print-column=2 --hide-column=2 --height=320)
-  list_args+=(--column='选择' --column='设备' --column='型号' --column='容量' --column='序列号')
-  idx=1
-  local first=TRUE
-  for row in "${rows[@]}"; do
-    IFS=$'\t' read -r path model size serial <<<"${row}"
-    list_args+=("${first}" "${path}" "${model}" "$(human_size "${size}")" "${serial}")
-    first=""
-    idx=$((idx + 1))
+  local wrc=0
+  while :; do
+    zj_act_pick_disk || exit 0
+    while :; do
+      zj_act_pick_image || exit 0
+      wrc=0
+      zj_act_write_and_finish
+      wrc=$?
+      if [[ "${wrc}" -ne 11 ]]; then break; fi
+    done
+    case "${wrc}" in
+      0|10) exit 0 ;;
+      12)   continue ;;
+      *)    exit 1 ;;
+    esac
   done
-  DEVICE="$("${ZENITY}" --title='选择目标 U 盘（整盘）' --width=660 --text='写入前请核对型号、容量与序列号，不要选择本机硬盘：' "${list_args[@]}")" \
-    || { log "用户取消选择设备"; exit 0; }
-  log "用户选择设备: ${DEVICE}"
-  [[ -n "${DEVICE}" ]] || { log "未选择设备"; exit 0; }
-
-  check_device
-  if ! verify_image; then
-    gui_dialog --error --text="镜像校验失败：\n${IMAGE}" || true
-    exit 1
-  fi
-  if [[ "${IMAGE_SIZE}" -gt "${DEVICE_BYTES}" ]]; then
-    gui_dialog --error --text='镜像大于目标 U 盘，无法写入。' || true
-    exit 1
-  fi
-  check_image_not_on_target || { gui_dialog --error --text='镜像文件就在目标 U 盘上，请先复制到本机硬盘。' || true; exit 1; }
-  verify_device_identity
-  # 把确认弹窗对应的设备身份与镜像 SHA-256/大小固定下来，经 --expect-* 交给提权子进程复核。
-  EXPECTED_DEVICE_ID="${DEVICE_ID}"
-  EXPECTED_IMAGE_SHA="${IMAGE_SHA}"
-  EXPECTED_IMAGE_SIZE="${IMAGE_SIZE}"
-
-  local summary
-  summary="$(print_device_summary)"
-  if ! gui_dialog --question --icon=warning \
-      --text="写入前再次提醒：\n\n${summary}\n\n选“继续写入”后将彻底清空该 U 盘，且不可恢复。" \
-      --ok-label='继续写入（清空该 U 盘）' --cancel-label='取消' --default-cancel; then
-    log "用户在写入前提醒弹窗选择取消"
-    exit 0
-  fi
-  local token=""
-  token="$("${ZENITY}" --entry --title='输入 INSTALL 解锁写入' \
-      --text="请输入大写 INSTALL 后点击确定：" --entry-text='' --entry-label='确认词')" \
-    || { log "用户取消 INSTALL 确认"; exit 0; }
-  if [[ "${token}" != "INSTALL" ]]; then
-    gui_dialog --error --text='确认词不是 INSTALL，已取消写入。' || true
-    log "用户输入了错误的确认词"
-    exit 1
-  fi
-
-  local logf pid rc fifo fifo_dir zpid verify_flag progress_text done_note
-  logf="${LOG_FILE}"
-  mkdir -p "$(dirname "${logf}")" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-gui-$$.log"
-  rm -f "${logf}" 2>/dev/null || true
-  touch "${logf}" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-gui-$$.log"
-  touch "${logf}"
-  chmod 600 "${logf}" 2>/dev/null || true
-
-  warn "开始 GUI 写入：设备 ${DEVICE}，镜像 ${IMAGE}"
-  verify_flag="--verify"
-  [[ "${VERIFY}" -eq 1 ]] || verify_flag="--no-verify"
-  if [[ "${EUID}" -ne 0 ]]; then
-    local pkexec_bin
-    pkexec_bin="$(command -v pkexec || true)"
-    if [[ -z "${pkexec_bin}" ]]; then
-      gui_dialog --error --text='未找到 pkexec，无法图形化提权。\n请在终端运行：\nsudo bash '"$0"' --device '"${DEVICE}"' --image '"${IMAGE}" || true
-      exit 1
-    fi
-    gui_dialog --info --text='接下来系统可能弹出管理员授权窗口，请选择“是/认证”。' || true
-    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
-      --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
-    pid=$!
-  else
-    "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
-      --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
-    pid=$!
-  fi
-
-  # 用私有临时目录承载进度 FIFO，避免 mktemp -u 在 /tmp 上被抢占/符号链接替换。
-  fifo_dir="$(mktemp -d /tmp/shuyuan-usb-progress.XXXXXX)"
-  fifo="${fifo_dir}/progress"
-  mkfifo "${fifo}"
-  progress_text='正在写入并读回校验，请勿拔出 U 盘……'
-  [[ "${VERIFY}" -eq 1 ]] || progress_text='正在写入镜像（已按 --no-verify 关闭读回校验），请勿拔出 U 盘……'
-  "${ZENITY}" --progress --pulsate --auto-close --no-cancel --title='正在制作安装 U 盘' \
-    --text="${progress_text}" < "${fifo}" &
-  zpid=$!
-  exec 9>"${fifo}"
-  set +e
-  wait "${pid}"
-  rc=$?
-  set -e
-  exec 9>&-
-  wait "${zpid}" 2>/dev/null || true
-  rm -rf "${fifo_dir}"
-
-  if [[ "${rc}" -eq 0 ]]; then
-    done_note=""
-    [[ "${VERIFY}" -eq 1 ]] || done_note=$'\n注意：本次已按 --no-verify 关闭写后读回校验。'
-    gui_dialog --info --text="制作完成 ✓\n\n${DEVICE}\n镜像：${IMAGE}${done_note}\n\n可安全弹出 U 盘：3A6000 开机选带 UEFI: 前缀的 U 盘。" || true
-    log "GUI 写入完成"
-  else
-    local tail_txt=""
-    tail_txt="$(tail -n 20 "${logf}" 2>/dev/null || true)"
-    gui_dialog --error --text="写入失败（退出码 ${rc}）。\n\n${tail_txt}\n\n完整日志：${logf}" || true
-    log "GUI 写入失败 rc=${rc}"
-    exit 1
-  fi
-  exit 0
 }
-
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -811,7 +1015,7 @@ main() {
   fi
 
   if [[ "${GUI}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
-    if gui_main; then exit 0; else GUI=0; fi
+    if zj_gui_main; then exit 0; else GUI=0; fi
   fi
 
   require_cmd lsblk dd sync sha256sum findmnt readlink df awk
@@ -835,4 +1039,6 @@ main() {
   write_image
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi

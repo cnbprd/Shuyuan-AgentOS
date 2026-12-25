@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# 铸简台（Linux zenity 四幕向导）无头流程测试。
+#
+# 用 mock zenity（按队列应答）+ 设备函数桩驱动 zj_gui_main，验证：
+#   - 四幕顺序与白话文案（选玉 → 验卷 → 铭刻 → 封验）；
+#   - 朱砂确认默认焦点在【止 · 取消】；确认页点【止】回到验卷幕；
+#   - 失败兜底页给白话 + 诊断码（E01–E09）与【重试】【换一个 U 盘】【安全退出】；
+#     选【换一个 U 盘】回到选盘幕；写失败选【重试】回到确认幕；
+#   - 无 U 盘时【刷新】；坏镜像→选其他镜像→好镜像；设备预检失败（已挂载 → E02）；
+#   - 弹窗文案禁词扫描（不出现 /dev/sdX、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI…）；
+#   - CLI 回归：--version / --check-image（好镜像 rc=0、坏备份头 rc=1）。
+#
+# 不触碰任何真实块设备：check_device / verify_device_identity /
+# check_image_not_on_target 与写入子进程全部换成桩；只有 verify_image 用真实 fixture。
+# 用法: bash scripts/installer/linux/test-zhuojian-flow.sh [good.img] [bad.img]
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT="${HERE}/shuyuan-usb-maker.sh"
+FIX_GOOD="${1:-/mnt/c/Users/yangmengke/AppData/Local/Temp/sy-usb-fixture/usb-fixture.img}"
+FIX_BAD="${2:-/mnt/c/Users/yangmengke/AppData/Local/Temp/sy-usb-fixture/bad-backup.img}"
+[[ -f "${FIX_GOOD}" ]] || { echo "找不到好镜像 fixture: ${FIX_GOOD}" >&2; exit 2; }
+[[ -f "${FIX_BAD}" ]]  || { echo "找不到坏镜像 fixture: ${FIX_BAD}" >&2; exit 2; }
+
+PASS=0
+FAIL=0
+ok()  { PASS=$((PASS + 1)); printf 'PASS  %s\n' "$1"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n' "$1"; }
+has()   { if grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1 [缺少: $2]"; fi; }
+hasnt() { if grep -qF -- "$2" "$3"; then bad "$1 [不该出现: $2]"; else ok "$1"; fi; }
+eq()    { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 [期望 $3 实际 $2]"; fi; }
+
+py_call_has() {  # logfile 文本片段 flag：含该片段的弹窗调用里是否带 flag
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+log, needle, flag = sys.argv[1], sys.argv[2], sys.argv[3]
+blocks = open(log, encoding="utf-8", errors="replace").read().split("===CALL===\n")
+for b in blocks:
+    if needle in b:
+        sys.exit(0 if flag in b.split("\n") else 1)
+sys.exit(2)
+PY
+}
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/sy-zj-test.XXXXXX")" || { echo "mktemp 失败" >&2; exit 2; }
+if [[ "${ZJ_TEST_KEEP:-0}" == "1" ]]; then echo "WORK(kept)=${WORK}"; else trap 'rm -rf -- "${WORK}"' EXIT; fi
+
+mkdir -p "${WORK}/bin"
+cat > "${WORK}/bin/zenity" <<'EOF'
+#!/usr/bin/env bash
+# mock zenity：记录全部参数；按 ZENITY_QUEUE 文件第一行（kind<TAB>arg）应答。
+log="${ZENITY_LOG:?}"
+q="${ZENITY_QUEUE:?}"
+{
+  printf '===CALL===\n'
+  for a in "$@"; do printf '%s\n' "$a"; done
+} >> "$log"
+mode=""
+for a in "$@"; do
+  case "$a" in
+    --radiolist)      mode=radiolist ;;
+    --list)           mode=list ;;
+    --question)       mode=question ;;
+    --file-selection) mode=file ;;
+    --progress)       mode=progress ;;
+    --info)           mode=info ;;
+    --error)          mode=error ;;
+  esac
+done
+if [[ ! -s "$q" ]]; then
+  printf 'QUEUE-EMPTY mode=%s\n' "$mode" >> "$log"
+  exit 97
+fi
+IFS=$'\t' read -r qkind qarg < "$q"
+tail -n +2 "$q" > "$q.next" 2>/dev/null && mv -f "$q.next" "$q"
+if [[ "$qkind" != "$mode" ]]; then
+  printf 'KIND-MISMATCH want=%s got=%s arg=%s\n' "$qkind" "$mode" "$qarg" >> "$log"
+  exit 98
+fi
+case "$mode" in
+  progress)   cat >/dev/null; exit 0 ;;
+  question)   if [[ "$qarg" == ok ]]; then exit 0; else exit 1; fi ;;
+  info|error) if [[ "$qarg" == close ]]; then exit 1; else exit 0; fi ;;
+  radiolist|list|file)
+    if [[ "$qarg" == __cancel__ ]]; then exit 1; fi
+    printf '%s\n' "$qarg"; exit 0 ;;
+  *) exit 96 ;;
+esac
+EOF
+chmod 755 "${WORK}/bin/zenity"
+
+cat > "${WORK}/stubs.sh" <<'EOF'
+# 设备/写入桩：不碰真实块设备。函数名与真实函数一致，source 之后覆盖。
+enum_usb_disks() {
+  local r
+  for r in "${TEST_USB_ROWS[@]}"; do printf '%s\n' "$r"; done
+}
+check_device() {
+  [[ -n "${DEVICE}" ]] || die "必须指定 --device"
+  if [[ -n "${TEST_CHECK_DEVICE_FAIL:-}" ]]; then die "${TEST_CHECK_DEVICE_FAIL}"; fi
+  DEVICE_BYTES="${TEST_DEVICE_BYTES:-68719476736}"
+  DEVICE_ID="path=${DEVICE}|size=${DEVICE_BYTES}|serial=SN-TEST"
+}
+verify_device_identity() { return 0; }
+check_image_not_on_target() { return 0; }
+zj_spawn_writer() {
+  local logf="$1"
+  if [[ -n "${TEST_WRITE_FAIL_LINE:-}" ]]; then
+    printf '[2026-01-01 00:00:00] FAIL %s\n' "${TEST_WRITE_FAIL_LINE}" >> "${logf}"
+  fi
+  ( exit "${TEST_WRITE_RC:-0}" ) &
+  ZJ_CHILD_PID=$!
+  return 0
+}
+EOF
+
+# 在子 shell 里跑一次铸简台流程：$1=工作目录 $2=队列文件内容（printf 格式）；其余环境变量由调用方 export。
+run_flow() {
+  local t="$1" qspec="$2"
+  mkdir -p "${t}"
+  printf '%b' "${qspec}" > "${t}/queue"
+  (
+    cd "${HERE}" || exit 90
+    export PATH="${WORK}/bin:${PATH}" DISPLAY=:0 \
+           ZENITY_LOG="${t}/calls.log" ZENITY_QUEUE="${t}/queue" \
+           SHUYUAN_USB_MAKER_LOG="${t}/usb.log"
+    # shellcheck disable=SC1090
+    source "${SCRIPT}"
+    set +eu
+    # shellcheck disable=SC1091
+    source "${WORK}/stubs.sh"
+    # source 脚本时顶层会把 IMAGE 重置为空（CLI 默认行为），所以镜像路径在 source 后再灌入。
+    IMAGE="${TEST_IMAGE:-}"
+    zj_gui_main
+  ) >/dev/null 2>&1
+}
+
+# 文案禁词：弹窗里不出现工程术语；/dev/sdX 只允许作为隐藏列的取值（mock 会把它原样记进日志）。
+BANNED='(^|[^A-Za-z])(DD|ISO|GPT|EF00|GRUB|INSTALL|CSM|UEFI|SELinux)([^A-Za-z]|$)|/dev/|Secure Boot'
+banned_scan() {  # name calls.log
+  local hit
+  hit="$(grep -v '^/dev/' "$2" | grep -nE "${BANNED}" | head -n 3)"
+  if [[ -z "${hit}" ]]; then ok "$1"; else bad "$1 [命中: ${hit}]"; fi
+}
+
+# ---------------------------------------------------------------------------
+# T1 全流程成功（单可用盘自动预选 → 用默认镜像 → 确认 → 进度 → 完成）
+# ---------------------------------------------------------------------------
+T="${WORK}/t1"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nquestion\tok\nprogress\t-\nquestion\tok\n'
+)
+RC=$?
+eq   "T1 全流程退出码 0" "${RC}" "0"
+has  "T1 幕一 选玉标题" "第一步 · 选择 U 盘（选玉）" "${T}/calls.log"
+has  "T1 幕一 列出 U 盘型号" "Aigo U312 USB Device" "${T}/calls.log"
+has  "T1 幕一 容量白话" "58.59 GiB" "${T}/calls.log"
+eq   "T1 幕一 单盘默认预选一次" "$(grep -c '^TRUE$' "${T}/calls.log")" "1"
+has  "T1 幕一 按钮文案" "下一步 · 选好了" "${T}/calls.log"
+has  "T1 幕二 验卷标题" "第二步 · 选择安装镜像（验卷）" "${T}/calls.log"
+has  "T1 幕二 镜像正常白话" "镜像检查通过" "${T}/calls.log"
+has  "T1 幕三 铭刻标题" "第三步 · 开始制作（铭刻）" "${T}/calls.log"
+has  "T1 幕三 朱砂警示" "将清空这只 U 盘的全部数据" "${T}/calls.log"
+has  "T1 幕三 确认按钮" "准 · 开始制作" "${T}/calls.log"
+has  "T1 幕三 取消按钮" "止 · 取消" "${T}/calls.log"
+if py_call_has "${T}/calls.log" "将清空这只 U 盘" "--default-cancel"; then
+  ok "T1 幕三 确认弹窗默认焦点在【止】"
+else
+  bad "T1 幕三 确认弹窗默认焦点在【止】"
+fi
+has  "T1 进度 提示勿拔盘" "请勿拔出 U 盘" "${T}/calls.log"
+has  "T1 幕四 封验标题" "第四步 · 制作完成（封验）" "${T}/calls.log"
+has  "T1 幕四 就绪白话" "启动盘已就绪，请拔出 U 盘" "${T}/calls.log"
+has  "T1 幕四 安全启动白话提示" "若主板设置里开着“安全启动”" "${T}/calls.log"
+hasnt "T1 无失败兜底页" "怎么处理" "${T}/calls.log"
+eq   "T1 进度弹窗不可取消" "$(grep -c '^--no-cancel$' "${T}/calls.log")" "1"
+banned_scan "T1 弹窗文案无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T2 确认页点【止】→ 回验卷幕（不写入），再确认 → 完成
+# ---------------------------------------------------------------------------
+T="${WORK}/t2"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nquestion\tcancel\nquestion\tok\nquestion\tok\nprogress\t-\nquestion\tok\n'
+)
+RC=$?
+eq  "T2 退出码 0" "${RC}" "0"
+eq  "T2 验卷幕出现两次（点【止】后回到验卷）" "$(grep -c '第二步 · 选择安装镜像（验卷）' "${T}/calls.log")" "2"
+eq  "T2 确认幕出现两次" "$(grep -c '第三步 · 开始制作（铭刻）' "${T}/calls.log")" "2"
+eq  "T2 只启动过一次写入进度" "$(grep -c '^--progress$' "${T}/calls.log")" "1"
+has "T2 最终完成" "第四步 · 制作完成（封验）" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T3 写后读回校验失败 → 兜底页白话 + E05 → 选【换一个 U 盘】→ 回幕一 → 取消
+# ---------------------------------------------------------------------------
+T="${WORK}/t3"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  export TEST_WRITE_RC=1 TEST_WRITE_FAIL_LINE='读回校验不一致: src=aaaa dst=bbbb'
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nquestion\tok\nprogress\t-\nlist\tswap\nradiolist\t__cancel__\n'
+)
+RC=$?
+eq   "T3 退出码 0（用户取消选盘）" "${RC}" "0"
+has  "T3 兜底白话（读回校验）" "读回校验没有通过" "${T}/calls.log"
+has  "T3 诊断码 E05" "E05" "${T}/calls.log"
+has  "T3 三选一 有【重试】" "重试" "${T}/calls.log"
+has  "T3 三选一 有【换一个 U 盘】" "换一个 U 盘" "${T}/calls.log"
+has  "T3 三选一 有【安全退出】" "安全退出" "${T}/calls.log"
+eq   "T3 选【换一个 U 盘】后回到幕一" "$(grep -c '^--radiolist$' "${T}/calls.log")" "2"
+hasnt "T3 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
+banned_scan "T3 失败页文案无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T4 设备预检失败（已挂载）→ E02 → 选【重试】→ 仍失败 → 选【安全退出】
+# ---------------------------------------------------------------------------
+T="${WORK}/t4"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  export TEST_CHECK_DEVICE_FAIL='/dev/sdz 或其分区当前已挂载，请先卸载（umount）后重试'
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nlist\tretry\nlist\texit\n'
+)
+RC=$?
+eq   "T4 退出码 0" "${RC}" "0"
+has  "T4 兜底白话（被占用）" "U 盘正被其他程序使用" "${T}/calls.log"
+has  "T4 诊断码 E02" "E02" "${T}/calls.log"
+eq   "T4 【重试】后再次出现兜底页" "$(grep -c '^--list$' "${T}/calls.log")" "2"
+hasnt "T4 预检失败不进确认页" "将清空这只 U 盘" "${T}/calls.log"
+hasnt "T4 预检失败不进进度页" "请勿拔出 U 盘" "${T}/calls.log"
+hasnt "T4 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
+banned_scan "T4 失败页文案无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T5 没插 U 盘 → 提示【刷新】/【安全退出】→ 点安全退出
+# ---------------------------------------------------------------------------
+T="${WORK}/t5"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=()
+  run_flow "${T}" 'question\tcancel\n'
+)
+RC=$?
+eq   "T5 退出码 0" "${RC}" "0"
+has  "T5 无 U 盘白话" "未发现可用的 U 盘" "${T}/calls.log"
+has  "T5 有【刷新】按钮" "刷新" "${T}/calls.log"
+eq   "T5 无 U 盘时不弹选盘列表" "$(grep -c '^--radiolist$' "${T}/calls.log")" "0"
+
+# ---------------------------------------------------------------------------
+# T6 默认镜像是坏的 → 白话提示 → 选其他镜像 → 文件选择器选中好镜像 → 完成
+# ---------------------------------------------------------------------------
+T="${WORK}/t6"
+(
+  export TEST_IMAGE="${FIX_BAD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  run_flow "${T}" "radiolist\t/dev/sdz\nquestion\tok\nfile\t${FIX_GOOD}\nquestion\tok\nquestion\tok\nprogress\t-\nquestion\tok\n"
+)
+RC=$?
+eq   "T6 退出码 0" "${RC}" "0"
+has  "T6 坏镜像白话提示" "这个安装镜像不完整或已损坏" "${T}/calls.log"
+has  "T6 坏镜像文件名" "bad-backup.img" "${T}/calls.log"
+has  "T6 改选好镜像后校验通过" "镜像检查通过" "${T}/calls.log"
+has  "T6 选中好镜像文件名" "usb-fixture.img" "${T}/calls.log"
+has  "T6 最终完成" "第四步 · 制作完成（封验）" "${T}/calls.log"
+banned_scan "T6 弹窗文案无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T7 容量不足（U 盘 1 MB < 镜像 6.3 MB）→ E03 → 选【换一个 U 盘】→ 取消
+# ---------------------------------------------------------------------------
+T="${WORK}/t7"
+(
+  export TEST_IMAGE="${FIX_GOOD}"
+  export TEST_USB_ROWS=($'/dev/sdz\tAigo U312 USB Device\t62914560000\tSN0001\tusb')
+  export TEST_DEVICE_BYTES=1000000
+  run_flow "${T}" 'radiolist\t/dev/sdz\nquestion\tok\nlist\tswap\nradiolist\t__cancel__\n'
+)
+RC=$?
+eq   "T7 退出码 0" "${RC}" "0"
+has  "T7 容量不足白话" "U 盘容量小于安装镜像" "${T}/calls.log"
+has  "T7 诊断码 E03" "E03" "${T}/calls.log"
+hasnt "T7 容量不足不进确认页" "将清空这只 U 盘" "${T}/calls.log"
+banned_scan "T7 失败页文案无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T8 CLI 回归（不依赖 mock zenity）
+# ---------------------------------------------------------------------------
+eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.2.0"
+bash "${SCRIPT}" --check-image --image "${FIX_GOOD}" >/dev/null 2>&1
+eq "T8 好镜像 --check-image rc=0" "$?" "0"
+bash "${SCRIPT}" --check-image --image "${FIX_BAD}" >/dev/null 2>&1
+eq "T8 坏备份头 --check-image rc=1" "$?" "1"
+bash -n "${SCRIPT}"
+eq "T8 bash -n 语法" "$?" "0"
+
+printf '\n== 铸简台流程测试：%d PASS, %d FAIL ==\n' "${PASS}" "${FAIL}"
+[[ "${FAIL}" -eq 0 ]]
