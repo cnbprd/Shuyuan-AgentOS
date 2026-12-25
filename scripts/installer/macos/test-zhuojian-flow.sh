@@ -428,7 +428,7 @@ has  "T13 接收器 chmod 0600 失败即拒" 'if (!chmod(0600, $h)) {' "${SCRIPT
 has  "T13 接收器 fcntl(F_SETFD, FD_CLOEXEC) 失败即拒" 'if (!defined $setfd || !defined $cloexec || !fcntl($h, $setfd, $cloexec)) {' "${SCRIPT}"
 has  "T13 bash 只拿进程替换管道写端 fd 9（perl 接收器）" 'if ! exec 9> >("${perl_bin}" -e "${LOG_SINK_PL}" "${f}" "${uid}"); then' "${SCRIPT}"
 has  "T13 log_line 写 fd 9" "printf '[%s] %s\\n' \"\${ts}\" \"\${msg}\" >&9 2>/dev/null || true" "${SCRIPT}"
-has  "T13 dd stderr 写 fd 9" 'dd if="${IMAGE}" of="${raw}" bs=1048576 2>&9 || dd_rc=$?' "${SCRIPT}"
+has  "T13 dd stderr 走 perl 喂给器 2>&9（dd 不再按路径 if= 直读）" 'feed_out="$("${perl_feed}" -e "${IMG_FEED_PL}" -- "${IMAGE}" "${raw}" "${EXPECTED_SHA}" "${EXPECTED_SIZE}" "${dd_bin}" 2>&9)" || dd_rc=$?' "${SCRIPT}"
 has  "T13 EXIT trap 先 log_sink_close 再清理快照" "sy-elev.*) trap 'log_sink_close; rm -rf \"\$(dirname \"\${SELF}\")\" 2>/dev/null || true' EXIT ;;" "${SCRIPT}"
 if [[ "$(id -u)" -eq 0 ]]; then
   ( source "${SCRIPT}" >/dev/null 2>&1
@@ -461,6 +461,70 @@ if [[ "$(id -u)" -eq 0 ]]; then
 else
   echo "SKIP  T13 行为级（需 root；数字 uid 1000 代表调用者）"
 fi
+# ---------------------------------------------------------------------------
+# T14 提权写盘镜像 fd 钉死（CR-050，D1084）：确认/复验通过后不再让 dd 按路径重开 ${IMAGE}。
+# 旧写法 `dd if="${IMAGE}" of="${raw}" ...` 在 verify_image 之后重新按路径打开镜像：同 uid 把 ${IMAGE} 换成
+# 符号链接（如指向 root-only 文件）或另一份同大小镜像时 root 的 dd 读走替换对象。现在 perl 喂给器（IMG_FEED_PL）
+# 一次 O_RDONLY|O_NOFOLLOW|O_NONBLOCK 打开 + stat 普通文件 + 大小 == 快照 + 同一 fd 重算 SHA-256 == 快照，
+# 全过才把同一 fd dup 到 stdin 再 exec dd。
+# ---------------------------------------------------------------------------
+T="${WORK}/t14"
+mkdir -p "${T}"
+eq  "T14 旧「dd if=\${IMAGE}」直读已移除（0 处）" "$(grep -cF 'dd if="${IMAGE}" of="${raw}"' "${SCRIPT}")" "0"
+has "T14 写盘改走 perl 镜像喂给器" 'feed_out="$("${perl_feed}" -e "${IMG_FEED_PL}" -- "${IMAGE}" "${raw}" "${EXPECTED_SHA}" "${EXPECTED_SIZE}" "${dd_bin}" 2>&9)" || dd_rc=$?' "${SCRIPT}"
+has "T14 无 perl 拒绝写入" 'die "缺少 perl，无法在写入前复核安装镜像（已拒绝写入）"' "${SCRIPT}"
+has "T14 perl 打开带 O_NOFOLLOW|O_NONBLOCK" 'if (!sysopen($fh, $img, $o_rdonly | $o_nofollow | $o_nonblock)) {' "${SCRIPT}"
+has "T14 perl stat 要求普通文件" 'if (!@st || ($st[2] & 0170000) != 0100000) { _feed_fail("安装镜像不是普通文件，拒绝写入"); }' "${SCRIPT}"
+has "T14 perl 大小快照复核" 'if ($st[7] != $want_size) {' "${SCRIPT}"
+has "T14 perl 同一 fd 重算 SHA-256 复核" 'if ($dig->hexdigest ne $want_sha) { _feed_fail("写入前镜像内容与已校验 SHA-256 不一致（可能被替换），拒绝写入"); }' "${SCRIPT}"
+has "T14 perl 回卷后把同一 fd dup 到 stdin" 'if (!open(STDIN, "<&", $fh)) { _feed_fail("镜像 fd 重定向失败，拒绝写入"); }' "${SCRIPT}"
+has "T14 perl exec dd（无 if=，读 stdin）" 'exec { $dd_bin } $dd_bin, ("of=" . $dev), "bs=1048576";' "${SCRIPT}"
+has "T14 失败原因经 die 进日志/诊断" 'die "${feed_out:-dd 写入失败}"' "${SCRIPT}"
+PERL_BIN="$(command -v perl 2>/dev/null || true)"
+if [[ "$(id -u)" -eq 0 && -n "${PERL_BIN}" && -x "${PERL_BIN}" ]] && "${PERL_BIN}" -MDigest::SHA -e 1 >/dev/null 2>&1; then
+  ( source "${SCRIPT}" >/dev/null 2>&1; printf '%s' "${IMG_FEED_PL}" ) > "${T}/feed.pl"
+  IMG="${T}/img.bin"; dd if=/dev/urandom of="${IMG}" bs=1024 count=96 status=none
+  SZ="$(stat -c %s "${IMG}")"; SHA="$(sha256sum < "${IMG}" | awk '{print $1}')"
+  printf 'TOP-SECRET-ROOTONLY-D1084\n' > "${T}/secret.txt"
+  "${PERL_BIN}" "${T}/feed.pl" "${IMG}" "${T}/dev_ok.bin" "${SHA}" "${SZ}" /bin/dd >"${T}/out_ok" 2>/dev/null
+  eq "T14 perl 正向写入 rc=0" "$?" "0"
+  if cmp -s "${IMG}" "${T}/dev_ok.bin"; then ok "T14 perl 正向写入内容 == 镜像"; else bad "T14 perl 正向写入内容 == 镜像"; fi
+  ln -s "${T}/secret.txt" "${T}/link.img"
+  "${PERL_BIN}" "${T}/feed.pl" "${T}/link.img" "${T}/dev_link.bin" "${SHA}" "${SZ}" /bin/dd >"${T}/out_link" 2>/dev/null; RC_L=$?
+  eq "T14 perl 符号链接镜像 rc=2" "${RC_L}" "2"
+  has "T14 perl 符号链接被拒原因" "无法安全打开安装镜像（不跟随符号链接）" "${T}/out_link"
+  eq "T14 perl 符号链接被拒不碰设备" "$(if [[ -e "${T}/dev_link.bin" ]]; then echo exists; else echo absent; fi)" "absent"
+  mkfifo "${T}/fifo.img"
+  timeout 5 "${PERL_BIN}" "${T}/feed.pl" "${T}/fifo.img" "${T}/dev_fifo.bin" "${SHA}" "${SZ}" /bin/dd >"${T}/out_fifo" 2>/dev/null; RC_F=$?
+  eq "T14 perl FIFO 镜像 rc=2（不阻塞、不被 timeout 杀）" "${RC_F}" "2"
+  has "T14 perl FIFO 被拒原因" "安装镜像不是普通文件" "${T}/out_fifo"
+  cp -f "${IMG}" "${T}/other.img"; printf 'X' | dd of="${T}/other.img" bs=1 seek=0 conv=notrunc status=none
+  "${PERL_BIN}" "${T}/feed.pl" "${T}/other.img" "${T}/dev_other.bin" "${SHA}" "${SZ}" /bin/dd >"${T}/out_other" 2>/dev/null; RC_O=$?
+  eq "T14 perl 同大小异内容 rc=2" "${RC_O}" "2"
+  has "T14 perl 同大小异内容被拒原因" "写入前镜像内容与已校验 SHA-256 不一致（可能被替换），拒绝写入" "${T}/out_other"
+  head -c 100 "${IMG}" > "${T}/short.img"
+  "${PERL_BIN}" "${T}/feed.pl" "${T}/short.img" "${T}/dev_short.bin" "${SHA}" "${SZ}" /bin/dd >"${T}/out_short" 2>/dev/null; RC_S=$?
+  eq "T14 perl 大小不符 rc=2" "${RC_S}" "2"
+  has "T14 perl 大小不符被拒原因" "写入前镜像大小（100）与已校验快照（${SZ}）不一致" "${T}/out_short"
+  "${PERL_BIN}" "${T}/feed.pl" "${IMG}" "${T}/dev_bad.bin" "not-a-sha" "${SZ}" /bin/dd >"${T}/out_badsha" 2>/dev/null; RC_B=$?
+  eq "T14 perl SHA 快照格式非法 rc=2" "${RC_B}" "2"
+  has "T14 perl SHA 快照格式非法被拒原因" "已校验镜像 SHA-256 快照无效" "${T}/out_badsha"
+  # 钉死之后换路径无效：shim dd 在 exec 前把 ${IMAGE} 换成指向 secret 的符号链接，dd 仍从已钉死的 stdin fd 读原镜像
+  mkdir -p "${T}/shim"
+  cat > "${T}/shim/dd" <<EOF
+#!/usr/bin/env bash
+mv -f "${IMG}" "${IMG}.moved" && ln -s "${T}/secret.txt" "${IMG}"
+exec /bin/dd "\$@"
+EOF
+  chmod 755 "${T}/shim/dd"
+  "${PERL_BIN}" "${T}/feed.pl" "${IMG}" "${T}/dev_shim.bin" "${SHA}" "${SZ}" "${T}/shim/dd" >"${T}/out_shim" 2>/dev/null; RC_H=$?
+  eq "T14 perl 钉死后换路径仍可写完 rc=0" "${RC_H}" "0"
+  if cmp -s "${IMG}.moved" "${T}/dev_shim.bin"; then ok "T14 perl 钉死后设备内容 == 原镜像（非替换对象）"; else bad "T14 perl 钉死后设备内容 == 原镜像（非替换对象）"; fi
+  if ! grep -q "TOP-SECRET" "${T}/dev_shim.bin" 2>/dev/null; then ok "T14 perl 钉死后设备未写入替换对象（secret）"; else bad "T14 perl 钉死后设备未写入替换对象（secret）"; fi
+else
+  echo "SKIP  T14 行为级（需 root 与带 Digest::SHA 的 perl）"
+fi
+
 # ---------------------------------------------------------------------------
 # T9 CLI 回归（不依赖 mock osascript；走真实 Perl 校验器）
 # ---------------------------------------------------------------------------

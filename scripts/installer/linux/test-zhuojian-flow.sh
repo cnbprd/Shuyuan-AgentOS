@@ -422,6 +422,80 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# T14 提权写盘镜像 fd 钉死（CR-050，D1084）：确认/复验通过后不再按路径重开 ${IMAGE} 给 dd。
+# 旧写法 `dd if="${IMAGE}" ...` 在 verify_confirmed_image 之后重新按路径打开镜像：同 uid 把 ${IMAGE} 换成
+# 符号链接（如指向 root-only 文件）或另一份同大小镜像时 root 的 dd 读走替换对象。现在 python3 优先用
+# IMG_FEED_PY 一次 O_NOFOLLOW|O_NONBLOCK 打开 + fstat 普通文件 + 大小 + 同 fd SHA-256 复核后 dup2 到 stdin
+# 再 exec dd；没有 python3 时降级 bash `exec {fd}<` + /proc/self/fd 复核 + dd if=/proc/self/fd/<fd>。
+# ---------------------------------------------------------------------------
+T="${WORK}/t14"
+mkdir -p "${T}"
+eq  "T14 旧「dd if=\${IMAGE}」直读已移除（0 处）" "$(grep -cF 'dd if="${IMAGE}" of="${DEVICE}"' "${SCRIPT}")" "0"
+has "T14 写盘改走 write_verified_image" 'write_verified_image || die "dd 写入失败"' "${SCRIPT}"
+has "T14 python 打开带 O_NOFOLLOW|O_NONBLOCK" 'flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)' "${SCRIPT}"
+has "T14 python fstat 要求普通文件" 'if not stat.S_ISREG(st.st_mode):' "${SCRIPT}"
+has "T14 python 大小快照复核" 'if st.st_size != want_size:' "${SCRIPT}"
+has "T14 python 同一 fd 重算 SHA-256 复核" 'if h.hexdigest() != want_sha:' "${SCRIPT}"
+has "T14 python 复核通过后 dup2 到 stdin" 'os.dup2(fd, 0)' "${SCRIPT}"
+has "T14 python exec dd 写设备（无 if= 参数，读 stdin）" 'os.execvp("dd", ["dd", "of=" + dev, "bs=4M", "conv=fsync", "status=progress"])' "${SCRIPT}"
+has "T14 降级路径 bash 打开 fd + /proc/self/fd 复核" 'pin_image_fd_and_check "${fd}"' "${SCRIPT}"
+has "T14 降级路径 dd 读 /proc/self/fd/<fd>" 'dd if="/proc/self/fd/${fd}" of="${DEVICE}" bs=4M conv=fsync status=progress' "${SCRIPT}"
+has "T14 降级路径 readlink 复核打开的路径" 'real="$(readlink /proc/self/fd/"${fd}" 2>/dev/null || true)"' "${SCRIPT}"
+if [[ "$(id -u)" -eq 0 ]] && command -v python3 >/dev/null 2>&1; then
+  ( source "${SCRIPT}" >/dev/null 2>&1; printf '%s' "${IMG_FEED_PY}" ) > "${T}/feed.py"
+  IMG="${T}/img.bin"; dd if=/dev/urandom of="${IMG}" bs=1024 count=96 status=none
+  SZ="$(stat -c %s "${IMG}")"; SHA="$(sha256sum < "${IMG}" | awk '{print $1}')"
+  printf 'TOP-SECRET-ROOTONLY-D1084\n' > "${T}/secret.txt"
+  # 正向：正常镜像被安全喂给 dd，写出的设备内容 == 镜像
+  python3 "${T}/feed.py" "${IMG}" "${T}/dev_ok.bin" "${SHA}" "${SZ}" >"${T}/out_ok" 2>/dev/null
+  eq "T14 python 正向写入 rc=0" "$?" "0"
+  if cmp -s "${IMG}" "${T}/dev_ok.bin"; then ok "T14 python 正向写入内容 == 镜像"; else bad "T14 python 正向写入内容 == 镜像"; fi
+  # 打开前被换成符号链接（指向 root-only 文件）→ O_NOFOLLOW/复核拒绝，不写设备
+  ln -s "${T}/secret.txt" "${T}/link.img"
+  python3 "${T}/feed.py" "${T}/link.img" "${T}/dev_link.bin" "${SHA}" "${SZ}" >"${T}/out_link" 2>/dev/null; RC_L=$?
+  eq "T14 python 符号链接镜像 rc=2" "${RC_L}" "2"
+  has "T14 python 符号链接被拒原因" "无法安全打开安装镜像（不跟随符号链接）" "${T}/out_link"
+  eq "T14 python 符号链接被拒不碰设备" "$(if [[ -e "${T}/dev_link.bin" ]]; then echo exists; else echo absent; fi)" "absent"
+  # 打开前被换成 FIFO → O_NONBLOCK 立即返回，不阻塞
+  mkfifo "${T}/fifo.img"
+  timeout 5 python3 "${T}/feed.py" "${T}/fifo.img" "${T}/dev_fifo.bin" "${SHA}" "${SZ}" >"${T}/out_fifo" 2>/dev/null; RC_F=$?
+  eq "T14 python FIFO 镜像 rc=2（不阻塞、不被 timeout 杀）" "${RC_F}" "2"
+  has "T14 python FIFO 被拒原因" "安装镜像不是普通文件" "${T}/out_fifo"
+  # 同大小不同内容（打开前被换成另一份镜像）→ 同一 fd SHA-256 复核拒绝
+  cp -f "${IMG}" "${T}/other.img"; printf 'X' | dd of="${T}/other.img" bs=1 seek=0 conv=notrunc status=none
+  python3 "${T}/feed.py" "${T}/other.img" "${T}/dev_other.bin" "${SHA}" "${SZ}" >"${T}/out_other" 2>/dev/null; RC_O=$?
+  eq "T14 python 同大小异内容 rc=2" "${RC_O}" "2"
+  has "T14 python 同大小异内容被拒原因" "写入前镜像内容与已校验 SHA-256 不一致（可能被替换），拒绝写入" "${T}/out_other"
+  # 大小不符 → 拒绝
+  head -c 100 "${IMG}" > "${T}/short.img"
+  python3 "${T}/feed.py" "${T}/short.img" "${T}/dev_short.bin" "${SHA}" "${SZ}" >"${T}/out_short" 2>/dev/null; RC_S=$?
+  eq "T14 python 大小不符 rc=2" "${RC_S}" "2"
+  has "T14 python 大小不符被拒原因" "写入前镜像大小（100）与已校验快照（${SZ}）不一致" "${T}/out_short"
+  # 钉死之后换路径无效：shim dd 在 exec 前把 ${IMAGE} 换成指向 secret 的符号链接，dd 仍从已钉死的 stdio fd 读原镜像
+  mkdir -p "${T}/shim"
+  cat > "${T}/shim/dd" <<EOF
+#!/usr/bin/env bash
+mv -f "${IMG}" "${IMG}.moved" && ln -s "${T}/secret.txt" "${IMG}"
+exec /bin/dd "\$@"
+EOF
+  chmod 755 "${T}/shim/dd"
+  PATH="${T}/shim:${PATH}" python3 "${T}/feed.py" "${IMG}" "${T}/dev_shim.bin" "${SHA}" "${SZ}" >"${T}/out_shim" 2>/dev/null; RC_H=$?
+  eq "T14 python 钉死后换路径仍可写完 rc=0" "${RC_H}" "0"
+  if cmp -s "${IMG}.moved" "${T}/dev_shim.bin"; then ok "T14 python 钉死后设备内容 == 原镜像（非替换对象）"; else bad "T14 python 钉死后设备内容 == 原镜像（非替换对象）"; fi
+  if ! grep -q "TOP-SECRET" "${T}/dev_shim.bin" 2>/dev/null; then ok "T14 python 钉死后设备未写入替换对象（secret）"; else bad "T14 python 钉死后设备未写入替换对象（secret）"; fi
+  # 降级路径（无 python3）单元：bash fd 复核正向/符号链接/同大小异内容（shim 已把 img.bin 换成链接，正向用副本）
+  cp -f "${IMG}.moved" "${T}/pin_good.img"
+  ( source "${SCRIPT}" >/dev/null 2>&1; set +e; IMAGE="${T}/pin_good.img"; IMAGE_SIZE="${SZ}"; IMAGE_SHA="${SHA}"; exec {fd}<"${IMAGE}"; pin_image_fd_and_check "${fd}" >/dev/null 2>&1; printf 'good=%s\n' "$?" ) > "${T}/pin1"
+  has "T14 降级路径 pin 正向通过" "good=0" "${T}/pin1"
+  ( source "${SCRIPT}" >/dev/null 2>&1; set +e; IMAGE="${T}/link.img"; IMAGE_SIZE="${SZ}"; IMAGE_SHA="${SHA}"; exec {fd}<"${T}/link.img"; pin_image_fd_and_check "${fd}" >/dev/null 2>&1; printf 'link=%s\n' "$?" ) > "${T}/pin2"
+  has "T14 降级路径 pin 拒符号链接" "link=1" "${T}/pin2"
+  ( source "${SCRIPT}" >/dev/null 2>&1; set +e; IMAGE="${T}/other.img"; IMAGE_SIZE="${SZ}"; IMAGE_SHA="${SHA}"; exec {fd}<"${T}/other.img"; pin_image_fd_and_check "${fd}" >/dev/null 2>&1; printf 'other=%s\n' "$?" ) > "${T}/pin3"
+  has "T14 降级路径 pin 拒同大小异内容" "other=1" "${T}/pin3"
+else
+  echo "SKIP  T14 行为级（需 root 与 python3）"
+fi
+
+# ---------------------------------------------------------------------------
 # T8 CLI 回归（不依赖 mock zenity）
 # ---------------------------------------------------------------------------
 eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.3.1"

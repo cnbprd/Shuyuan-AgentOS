@@ -2,7 +2,7 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.3.1：「铸简台」四幕小白向导 + 失败页【保存诊断】；版本口径对齐 Windows v2.3.1）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.3.1：「铸简台」四幕小白向导 + 失败页【保存诊断】；版本口径对齐 Windows v2.3.1；D1084 加固：提权写入前用 perl 把已校验镜像钉成 fd 再喂给 dd，不再按路径重开 IMAGE）
 # 双击 .app 启动：osascript 弹窗 + diskutil 枚举外接整盘 + raw DD 写入 + 读回 SHA-256 校验。
 # 镜像校验优先使用内置 Perl 校验器（macOS 自带 /usr/bin/perl），无 Perl 时降级为 shasum + GPT 签名检查。
 # 本脚本不使用任何第三方依赖；写入通过 osascript “以管理员身份运行” 提权。
@@ -85,6 +85,47 @@ while (1) {
 if ($fail) { drain_pipe(); exit 0; }
 close($h);
 exit 0;
+'
+# 镜像安全喂给器（D1084 / CR-050）。只用核心模块（Fcntl / Digest::SHA），只含双引号（整体放在 bash 单引号串里）。
+# 用法：perl -e "${IMG_FEED_PL}" -- <镜像> <raw 设备> <期望 SHA-256> <期望字节数> <dd 路径>
+#  - 打开：O_RDONLY|O_NOFOLLOW|O_NONBLOCK —— 符号链接直接 ELOOP 不跟随；FIFO 立即返回不阻塞。
+#  - 复核（都在同一个 fd 上）：普通文件、大小 == 期望字节数、整份 SHA-256 == 期望摘要；不过 → stdout 打原因、exit 2、不碰设备。
+#  - 通过后：sysseek 回 0、把同一 fd dup 到 stdin 再 exec dd（dd 从 stdin 读、写 <raw 设备>；dd 不再按路径重开镜像）。
+IMG_FEED_PL='
+use strict;
+use Fcntl ();
+my ($img, $dev, $want_sha, $want_size, $dd_bin) = @ARGV;
+sub _feed_fail { my ($m) = @_; print STDOUT $m, "\n"; exit 2; }
+if (!defined $img || $img eq "" || !defined $dev || $dev eq "" || !defined $dd_bin || $dd_bin eq "") {
+  _feed_fail("镜像安全写入参数缺失");
+}
+if (!defined $want_size || $want_size !~ /^[1-9][0-9]*$/) { _feed_fail("已校验镜像大小快照无效"); }
+if (!defined $want_sha || $want_sha !~ /^[0-9a-f]{64}$/) { _feed_fail("已校验镜像 SHA-256 快照无效"); }
+my $o_rdonly = eval { Fcntl::O_RDONLY() };
+my $o_nofollow = eval { Fcntl::O_NOFOLLOW() };
+my $o_nonblock = eval { Fcntl::O_NONBLOCK() };
+if (!defined $o_rdonly || !defined $o_nofollow || !defined $o_nonblock) {
+  _feed_fail("当前 perl 不支持 O_NOFOLLOW/O_NONBLOCK，无法安全打开安装镜像，已拒绝写入");
+}
+my $fh;
+if (!sysopen($fh, $img, $o_rdonly | $o_nofollow | $o_nonblock)) {
+  _feed_fail("无法安全打开安装镜像（不跟随符号链接）: $!");
+}
+my @st = stat($fh);
+if (!@st || ($st[2] & 0170000) != 0100000) { _feed_fail("安装镜像不是普通文件，拒绝写入"); }
+if ($st[7] != $want_size) {
+  _feed_fail("写入前镜像大小（$st[7]）与已校验快照（$want_size）不一致（可能被替换），拒绝写入");
+}
+if (!eval { require Digest::SHA; 1 }) { _feed_fail("当前 perl 缺少 Digest::SHA 模块，无法复核安装镜像，已拒绝写入"); }
+my $dig = Digest::SHA->new(256);
+$dig->addfile($fh);
+if ($dig->hexdigest ne $want_sha) { _feed_fail("写入前镜像内容与已校验 SHA-256 不一致（可能被替换），拒绝写入"); }
+if (!sysseek($fh, 0, 0)) { _feed_fail("镜像回卷失败，拒绝写入"); }
+if (!open(STDIN, "<&", $fh)) { _feed_fail("镜像 fd 重定向失败，拒绝写入"); }
+close($fh);
+exec { $dd_bin } $dd_bin, ("of=" . $dev), "bs=1048576";
+print STDOUT "无法启动 dd: $!\n";
+exit 2;
 '
 MODE="gui"
 DEVICE=""
@@ -673,15 +714,25 @@ elevated_write() {
 
   # D1059：LOG_FILE 可能在 log_file_setup_elevated 里被判不安全而置空——重定向目标绝不能是空串。
   # D1063（CR-036）：提权子进程 dd 的 stderr 也只写日志管道 fd 9（perl 接收器管道写端），不再按路径 2>> 重开。
-  local dd_err="${LOG_FILE:-/dev/null}" dd_rc=0
+  # D1084（CR-050）：确认/校验通过后不再让 dd 按路径重开 ${IMAGE}——perl 镜像喂给器（IMG_FEED_PL）
+  # 以 O_RDONLY|O_NOFOLLOW|O_NONBLOCK 打开镜像、stat 普通文件 + 大小 == --size + 同一 fd 重算 SHA-256 == --sha，
+  # 全过才把同一 fd dup 到 stdin 并 exec dd（dd 从 stdin 读、写 ${raw}）。同 uid 进程在 verify_image 之后
+  # 把 ${IMAGE} 换成符号链接（如指向 root-only 文件）或另一份镜像，dd 读到的仍是已校验的那份 inode。
+  local dd_err="${LOG_FILE:-/dev/null}" dd_rc=0 dd_bin="/bin/dd" feed_out="" perl_feed=""
+  [ -x "${dd_bin}" ] || dd_bin="$(command -v dd 2>/dev/null || echo /bin/dd)"
+  perl_feed="/usr/bin/perl"
+  [ -x "${perl_feed}" ] || perl_feed="$(command -v perl 2>/dev/null || true)"
+  if [ -z "${perl_feed}" ] || [ ! -x "${perl_feed}" ]; then
+    die "缺少 perl，无法在写入前复核安装镜像（已拒绝写入）"
+  fi
   log_info "开始写入（DD 模式，bs=1MiB）：${IMAGE} -> ${raw}"
   if [ -n "${LOG_FD}" ]; then
-    dd if="${IMAGE}" of="${raw}" bs=1048576 2>&9 || dd_rc=$?
+    feed_out="$("${perl_feed}" -e "${IMG_FEED_PL}" -- "${IMAGE}" "${raw}" "${EXPECTED_SHA}" "${EXPECTED_SIZE}" "${dd_bin}" 2>&9)" || dd_rc=$?
   else
-    dd if="${IMAGE}" of="${raw}" bs=1048576 2>>"${dd_err}" || dd_rc=$?
+    feed_out="$("${perl_feed}" -e "${IMG_FEED_PL}" -- "${IMAGE}" "${raw}" "${EXPECTED_SHA}" "${EXPECTED_SIZE}" "${dd_bin}" 2>>"${dd_err}")" || dd_rc=$?
   fi
   if [ "${dd_rc}" -ne 0 ]; then
-    die "dd 写入失败"
+    die "${feed_out:-dd 写入失败}"
   fi
   sync
   sleep 1
