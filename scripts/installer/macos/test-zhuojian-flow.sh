@@ -208,6 +208,12 @@ has  "T1 提权命令带目标盘快照" "--device '/dev/disk9'" "${T}/elevated.
 has  "T1 提权命令带镜像 sha 与大小" "--sha 'd173a88bc733d89d277f3b06efde40dd60f3fb41fdb4dbadf6ec76c8e5cc6679' --size '6308352'" "${T}/elevated.cmd"
 has  "T1 提权命令带设备身份快照" "--device-id 'node=/dev/disk9|" "${T}/elevated.cmd"
 has  "T1 提权命令带调用者 uid（D1059 收紧提权日志路径）" "--caller-uid '$(id -u)'" "${T}/elevated.cmd"
+has  "T1 提权命令走 /bin/bash -c 快照启动器（D1060 收口 D929-2）" "/bin/bash -c '" "${T}/elevated.cmd"
+has  "T1 提权命令带脚本快照参数" " sy-elev '${SCRIPT}' '" "${T}/elevated.cmd"
+hasnt "T1 提权命令不再把 .app 内脚本直接放在命令首位" "${SCRIPT}' --elevated-write" "${T}/elevated.cmd"
+has  "T1 提权命令带校验器快照参数（摘要紧随其后）" "shuyuan-verify-image.pl' '" "${T}/elevated.cmd"
+has  "T1 提权启动器对副本复核摘要" '[ "$h1" != "$2" ]' "${T}/elevated.cmd"
+has  "T1 提权启动器注入 --verify-pl 与摘要后再转交原参数" '--verify-pl "$d/shuyuan-verify-image.pl" --verify-pl-sha "$P4" "$@"' "${T}/elevated.cmd"
 eq   "T1 只调用一次提权写入" "$(wc -l < "${T}/elevated.cmd" | tr -d ' ')" "1"
 banned_scan "T1 弹窗文案无工程术语" "${T}/calls.log"
 

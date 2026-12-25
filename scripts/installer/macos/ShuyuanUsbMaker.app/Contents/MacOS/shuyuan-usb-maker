@@ -33,6 +33,9 @@ DEVICE_ID=""
 IMAGE_SIZE=0
 IMAGE_SHA=""
 VERIFY_ERR=""
+# D1060：提权子进程侧。VERIFY_PL_SHA=父进程确认阶段钉死的校验器 SHA-256（--verify-pl-sha 传入，64 位小写 hex）；
+# 提权阶段 verify_pl_setup_elevated 复核 --verify-pl 指向的文件属主 root 且摘要相等，缺失/不符即拒绝（fail-closed）。
+VERIFY_PL_SHA=""
 X_DEVICE=""
 X_IMAGE=""
 
@@ -216,6 +219,47 @@ log_file_setup_elevated() {
   return 0
 }
 
+# ---------------- D1060：提权阶段校验器钉死（收口 D929-2） ----------------
+# 文件权限位（八进制字符串；GNU stat 用 -c，BSD/macOS stat 用 -f）。
+file_mode_bits() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
+
+# 含 CR/LF 即返回 0（提权命令是单行 shell 字符串，任何字段带换行都会被拆行，必须 fail-closed）。
+has_newline() {
+  case "$1" in
+    *$'\n'*|*$'\r'*) return 0 ;;
+  esac
+  return 1
+}
+
+# 提权子进程（root）侧的校验器守门：只认「root 所有、路径链无符号链接、SHA-256 等于 --verify-pl-sha」的普通文件。
+# 该文件由提权启动器（zj_build_elevated_cmd）从 .app 复制到 root 专属 mktemp -d（0700）里；父进程确认时算好摘要并经
+# --verify-pl-sha 传入。缺摘要 / 摘要格式非法 / 属主非 root / 符号链接 / 摘要不符 → 返回 1（fail-closed）；
+# elevated_write 调 verify_image 之前必须先过这一关。
+verify_pl_setup_elevated() {
+  local pl="${VERIFY_PL}" owner got
+  if ! printf '%s' "${VERIFY_PL_SHA}" | grep -Eq '^[0-9a-f]{64}$'; then
+    VERIFY_ERR="提权阶段缺少有效的校验器摘要（--verify-pl-sha），拒绝执行"
+    return 1
+  fi
+  if [ -z "${pl}" ] || [ ! -f "${pl}" ] || [ -L "${pl}" ] || path_has_symlink "${pl}"; then
+    VERIFY_ERR="提权阶段校验器路径不安全（须为 root 专属普通文件、路径链无符号链接）: ${pl}"
+    return 1
+  fi
+  owner="$(file_owner_uid "${pl}" 2>/dev/null || true)"
+  if [ "${owner}" != "0" ]; then
+    VERIFY_ERR="提权阶段校验器不属 root: ${pl}"
+    return 1
+  fi
+  got="$(shasum -a 256 "${pl}" 2>/dev/null | awk '{print $1}')"
+  if [ "${got}" != "${VERIFY_PL_SHA}" ]; then
+    VERIFY_ERR="提权阶段校验器摘要与确认阶段不一致（确认 ${VERIFY_PL_SHA}，实际 ${got}）"
+    return 1
+  fi
+  return 0
+}
+
 # ---------------- image / disk helpers ----------------
 verify_image() {
   # 输入 $1=镜像路径；成功设置 IMAGE_SIZE / IMAGE_SHA，失败设置 VERIFY_ERR 返回 1
@@ -228,7 +272,9 @@ verify_image() {
   fi
   if [ -x /usr/bin/perl ] || command -v perl >/dev/null 2>&1; then
     local perl_bin out rc
-    perl_bin="$(command -v perl || echo /usr/bin/perl)"
+    # D1060：优先系统 /usr/bin/perl（提权阶段不跟随 PATH 里可能被注入的 perl）。
+    perl_bin="/usr/bin/perl"
+    if [ ! -x "${perl_bin}" ]; then perl_bin="$(command -v perl || echo /usr/bin/perl)"; fi
     if [ ! -f "${VERIFY_PL}" ]; then
       VERIFY_ERR="缺少内置镜像校验器: ${VERIFY_PL}"
       log_fail "${VERIFY_ERR}"
@@ -444,7 +490,16 @@ elevated_write() {
     log_fail "elevated_write 需要 root 权限"
     exit 1
   fi
+  # D1060：从 root 专属快照目录（sy-elev.XXXXXX，0700）运行时，退出（含任何 die/失败）即清掉该目录。
+  case "$(basename "$(dirname "${SELF}")")" in
+    sy-elev.*) trap 'rm -rf "$(dirname "${SELF}")" 2>/dev/null || true' EXIT ;;
+  esac
   log_file_setup_elevated
+  # D1060（收口 D929-2）：root 只运行「启动器快照到 root 专属目录里的校验器副本」——摘要必须等于确认阶段的
+  # --verify-pl-sha（64 位 hex）、属主 root、路径链无符号链接；不过即 die（fail-closed），不回落 .app 内的副本。
+  if ! verify_pl_setup_elevated; then
+    die "${VERIFY_ERR}"
+  fi
   log_info "提权写入启动：device=${DEVICE} image=${IMAGE}"
   if [ -z "${EXPECTED_DEVICE_ID}" ]; then
     die "提权写入缺少确认阶段的目标设备身份快照（--device-id），拒绝执行"
@@ -552,6 +607,8 @@ zj_classify() {
   lc="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]')"
   code="E09"
   case "${lc}" in
+    # D1060：提权启动器/子进程的完整性拒绝（stderr 带 elevated-refused 令牌）。
+    *"elevated-refused"*) code="E10" ;;
     *"not authorized"*|*"user canceled"*|*"user cancelled"*|*"canceled."*|*"-128"*|*"administrator"*|*"管理员"*|*"权限"*) code="E01" ;;
     *"unmountdisk"*|*"unmount"*|*"resource busy"*|*"busy"*|*"占用"*|*"挂载"*) code="E02" ;;
     *"容量"*|*"大于目标设备"*|*"大于"*) code="E03" ;;
@@ -564,6 +621,7 @@ zj_classify() {
     E03) msg="U 盘容量小于安装镜像，请换一个更大的 U 盘再试。" ;;
     E04) msg="这只 U 盘现在不可用，或不是外接的整盘 U 盘；请重新插好 U 盘后刷新，或换一个 U 盘。" ;;
     E05) msg="读回校验没有通过，或安装镜像不完整；请重试一次，若仍失败请换一个 U 盘。" ;;
+    E10) msg="工具文件可能被替换，或所在位置不安全，为安全起见已停止写入；请从官方下载处重新解压整个工具包后再试。" ;;
     *) msg="写入没有完成；请重试一次，若仍失败请换一个 U 盘或换一个 USB 口。" ;;
   esac
   printf '%s\t%s\n' "${code}" "${msg}"
@@ -837,9 +895,32 @@ zj_probe_write() {
   return 0
 }
 
+# ---------------- D1060：提权命令构造（收口 D929-2） ----------------
+# 旧做法：cmd="'<.app 内的 shuyuan-usb-maker>' --elevated-write ..." —— root 直接执行 .app 里的脚本与 Perl 校验器；
+# .app 放在用户可写目录时，别的本地用户替换文件即可在管理员授权时以 root 执行任意代码。
+# 新做法：root 收到的是 /bin/bash -c <固定启动器>（单行，不含用户数据）：
+#   $1=SELF $2=SELF_SHA $3=VERIFY_PL $4=VERIFY_PL_SHA $5=CALLER_UID，其后是 --elevated-write … 原样参数。
+# 启动器（root 身份）：
+#   ① pathok：SELF 与 VERIFY_PL 须为绝对路径、逐级非符号链接、逐级属主 ∈ {root, 调用者 uid}、逐级非 world-writable、
+#      目录 group-writable 仅当属主 root（如 /Applications 的 root:admin）、普通文件非 group/other-writable；否则 exit 99；
+#   ② mktemp -d（/var/run 优先、回落 /tmp）建 root 专属目录（0700），cd + pwd -P 规范化成物理路径（macOS 的 /var→/private/var、
+#      WSL 的 /var/run→/run 都是符号链接，子进程 path_has_symlink 要求路径链干净），再把两者 cat 成副本；
+#   ③ 对「副本」算 SHA-256，与 $2/$4（父进程确认时算的）比对，不等 rm -rf 后 exit 98；
+#   ④ shift 5 后 exec /bin/bash <副本脚本> --verify-pl <副本校验器> --verify-pl-sha $4 "$@"。
+# 于是 root 执行的字节是副本（root 专属目录、非 root 改不了）且被确认瞬间的摘要钉死；子进程（verify_pl_setup_elevated）再复核一次。
+# 输出单行命令（elevated.cmd 断言依赖单行与既有字段字面量）。
+zj_build_elevated_cmd() {
+  local self_sha="$1" pl_sha="$2" caller_uid="$3" launcher
+  launcher='set -u; pathok() { p=$1; u=$2; cur=""; rest=${p#/}; case $p in /*) ;; *) return 1 ;; esac; while [ -n "$rest" ]; do c=${rest%%/*}; if [ "$rest" = "$c" ]; then rest=""; else rest=${rest#*/}; fi; [ -n "$c" ] || continue; cur=$cur/$c; if [ -L "$cur" ]; then return 1; fi; o=$(/usr/bin/stat -c %u "$cur" 2>/dev/null || /usr/bin/stat -f %u "$cur" 2>/dev/null) || return 1; m=$(/usr/bin/stat -c %a "$cur" 2>/dev/null || /usr/bin/stat -f %Lp "$cur" 2>/dev/null) || return 1; m=$((0$m)); if [ "$o" != 0 ] && [ "$o" != "$u" ]; then return 1; fi; if [ $((m & 2)) -ne 0 ]; then return 1; fi; if [ -z "$rest" ]; then if [ ! -f "$cur" ]; then return 1; fi; if [ $((m & 022)) -ne 0 ]; then return 1; fi; else if [ $((m & 020)) -ne 0 ] && [ "$o" != 0 ]; then return 1; fi; fi; done; return 0; }; case "$5" in ""|*[!0-9]*) echo "elevated-refused: 调用者 uid 非法" >&2; exit 99 ;; esac; if ! pathok "$1" "$5" || ! pathok "$3" "$5"; then echo "elevated-refused: 启动文件位置或属主不安全" >&2; exit 99; fi; d=$(/usr/bin/mktemp -d /var/run/sy-elev.XXXXXX 2>/dev/null || /usr/bin/mktemp -d /tmp/sy-elev.XXXXXX) || { echo "elevated-refused: 无法建立 root 快照目录" >&2; exit 97; }; d=$(cd "$d" && /bin/pwd -P) || exit 97; /bin/chmod 700 "$d" || exit 97; /bin/cat "$1" > "$d/shuyuan-usb-maker" || exit 97; /bin/cat "$3" > "$d/shuyuan-verify-image.pl" || exit 97; h1=$(/usr/bin/shasum -a 256 "$d/shuyuan-usb-maker" | /usr/bin/awk "{print \$1}"); h2=$(/usr/bin/shasum -a 256 "$d/shuyuan-verify-image.pl" | /usr/bin/awk "{print \$1}"); if [ "$h1" != "$2" ] || [ "$h2" != "$4" ]; then /bin/rm -rf "$d"; echo "elevated-refused: 快照摘要与确认阶段不一致" >&2; exit 98; fi; P4=$4; shift 5; exec /bin/bash "$d/shuyuan-usb-maker" --verify-pl "$d/shuyuan-verify-image.pl" --verify-pl-sha "$P4" "$@"'
+  printf '/bin/bash -c %s sy-elev %s %s %s %s %s --elevated-write --device %s --image %s --log %s --sha %s --size %s --device-id %s --caller-uid %s >/dev/null 2>&1' \
+    "$(sh_quote "${launcher}")" \
+    "$(sh_quote "${SELF}")" "$(sh_quote "${self_sha}")" "$(sh_quote "${VERIFY_PL}")" "$(sh_quote "${pl_sha}")" "$(sh_quote "${caller_uid}")" \
+    "$(sh_quote "${DEVICE}")" "$(sh_quote "${IMAGE}")" "$(sh_quote "${LOG_FILE}")" "$(sh_quote "${IMAGE_SHA}")" "$(sh_quote "${IMAGE_SIZE}")" "$(sh_quote "${DEVICE_ID}")" "$(sh_quote "${caller_uid}")"
+}
+
 # 幕三 + 幕四。返回 0=完成退出、10=安全退出、11=点【止·取消】回幕二、12=再做一个/换一个 U 盘回幕一
 zj_act_write_and_finish() {
-  local dname btn res q_self q_dev q_img q_log q_sha q_size q_did q_uid cmd
+  local dname btn res self_sha pl_sha cmd
   ZJ_FAIL_ACTION=""
   while :; do
     if ! zj_probe_write; then
@@ -864,17 +945,20 @@ U 盘：${dname}（$(human_gib "${ZJ_BYTES}")）
       return 11
     fi
     log_info "幕三：用户点【准 · 开始制作】，进入管理员授权写入"
-    q_self="$(sh_quote "${SELF}")"
-    q_dev="$(sh_quote "${DEVICE}")"
-    q_img="$(sh_quote "${IMAGE}")"
-    q_log="$(sh_quote "${LOG_FILE}")"
-    q_sha="$(sh_quote "${IMAGE_SHA}")"
-    q_size="$(sh_quote "${IMAGE_SIZE}")"
-    q_did="$(sh_quote "${DEVICE_ID}")"
-    # D1059：把未提权父进程的 uid 传给 root 子进程，子进程只肯把日志写进这个 uid 所有的普通文件（收口 D929-1）。
-    q_uid="$(sh_quote "$(id -u)")"
-    cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} --device-id ${q_did} --caller-uid ${q_uid} >/dev/null 2>&1"
-    res="$(as_elevated "${cmd}")"
+    # D1060（收口 D929-2）：确认瞬间算 SELF / VERIFY_PL 的 SHA-256，交给 root 侧启动器钉死快照（见 zj_build_elevated_cmd）。
+    # 摘要算不出（非 64 位小写 hex）或待拼进单行命令的字段含 CR/LF → 拒绝提权（fail-closed）。
+    # 注：D1059 的调用者 uid 仍经 --caller-uid 传给 root 子进程（日志门禁与启动器 pathok 都用它）。
+    self_sha="$(shasum -a 256 "${SELF}" 2>/dev/null | awk '{print $1}')"
+    pl_sha="$(shasum -a 256 "${VERIFY_PL}" 2>/dev/null | awk '{print $1}')"
+    if printf '%s' "${self_sha}" | grep -Eq '^[0-9a-f]{64}$' \
+       && printf '%s' "${pl_sha}" | grep -Eq '^[0-9a-f]{64}$' \
+       && ! has_newline "${SELF}${VERIFY_PL}${DEVICE}${IMAGE}${LOG_FILE}${DEVICE_ID}${IMAGE_SHA}${IMAGE_SIZE}"; then
+      cmd="$(zj_build_elevated_cmd "${self_sha}" "${pl_sha}" "$(id -u)")"
+      res="$(as_elevated "${cmd}")"
+    else
+      log_fail "幕三：脚本/校验器摘要计算失败或待拼接字段含换行，拒绝提权"
+      res="ERR:启动文件完整性无法确认，已拒绝提权"
+    fi
     if [ "${res}" = "OK" ]; then
       log_info "幕四：写入并读回校验通过"
       btn="$(as_choice informational "第四步 · 制作完成（封验）" "启动盘已就绪，请拔出 U 盘，去 3A6000 上从 U 盘启动安装。
@@ -958,6 +1042,9 @@ main() {
       --size) [ $# -ge 2 ] || die "--size 缺少参数"; EXPECTED_SIZE="$2"; shift 2 ;;
       --device-id) [ $# -ge 2 ] || die "--device-id 缺少参数"; EXPECTED_DEVICE_ID="$2"; shift 2 ;;
       --caller-uid) [ $# -ge 2 ] || die "--caller-uid 缺少参数"; CALLER_UID="$2"; shift 2 ;;
+      # D1060（收口 D929-2）：提权子进程只认「启动器快照到 root 专属目录里的校验器副本」+ 确认阶段摘要（须成对给）。
+      --verify-pl) [ $# -ge 2 ] || die "--verify-pl 缺少参数"; VERIFY_PL="$2"; shift 2 ;;
+      --verify-pl-sha) [ $# -ge 2 ] || die "--verify-pl-sha 缺少参数"; VERIFY_PL_SHA="$2"; shift 2 ;;
       *) die "未知参数: $1" ;;
     esac
   done
