@@ -2180,14 +2180,54 @@ namespace ShuyuanUsbMaker
             Invalidate();
         }
 
+        // 整条路径逐级检查：任何一级是 junction / 符号链接（重解析点）即返回 true；查不到（尚未创建）的级跳过；
+        // 其它查询异常一律按 true（fail-closed）。
+        private static bool HasReparsePointInChain(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                while (!string.IsNullOrEmpty(full))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return true;
+                    }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                    string parent = Path.GetDirectoryName(full);
+                    if (string.IsNullOrEmpty(parent) || parent == full) break;
+                    full = parent;
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
         // 保存诊断摘要到 %LOCALAPPDATA%\ShuyuanUsbMaker\diag\（用户主动点击才写，不上传）
+        // 加固（D1056）：本程序常以管理员身份运行，而 %LOCALAPPDATA% 是普通用户可写目录——
+        //   ① 写前逐级拒绝 junction/符号链接（含诊断目录本身），被重定向即拒绝并给白话提示；
+        //   ② 文件用 FileMode.CreateNew（已存在或同名链接直接失败）创建，撞名换 -2…-200，不跟随、不覆盖。
         private void SaveDiag()
         {
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShuyuanUsbMaker", "diag");
+                string baseDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string appDir = Path.Combine(baseDir, "ShuyuanUsbMaker");
+                string dir = Path.Combine(appDir, "diag");
+                if (HasReparsePointInChain(baseDir) || HasReparsePointInChain(appDir) || HasReparsePointInChain(dir))
+                {
+                    diagSaved = "保存失败：诊断目录经过符号链接或联接点，已拒绝写入";
+                    Invalidate();
+                    return;
+                }
                 Directory.CreateDirectory(dir);
-                string file = Path.Combine(dir, "zhuojian-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
+                if (HasReparsePointInChain(dir))
+                {
+                    diagSaved = "保存失败：诊断目录经过符号链接或联接点，已拒绝写入";
+                    Invalidate();
+                    return;
+                }
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine("枢元启动盘制作 · 铸简台 诊断摘要");
                 sb.AppendLine("时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
@@ -2200,7 +2240,32 @@ namespace ShuyuanUsbMaker
                 sb.AppendLine("镜像: " + (imagePath.Length > 0 ? imagePath : "-"));
                 if (imageInfo != null) sb.AppendLine("镜像信息: " + imageInfo.Size + " bytes / sha256 " + imageInfo.Sha256);
                 sb.AppendLine("写入进度: " + progress + " / 200");
-                File.WriteAllText(file, sb.ToString(), Encoding.UTF8);
+                string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                string file = null;
+                IOException lastIo = null;
+                for (int n = 1; n <= 200 && file == null; n++)
+                {
+                    string cand = Path.Combine(dir, n == 1 ? "zhuojian-" + stamp + ".txt" : "zhuojian-" + stamp + "-" + n + ".txt");
+                    try
+                    {
+                        using (FileStream fs = new FileStream(cand, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        using (StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                        {
+                            sw.Write(sb.ToString());
+                        }
+                        file = cand;
+                    }
+                    catch (IOException ex)
+                    {
+                        lastIo = ex;
+                    }
+                    catch (UnauthorizedAccessException ex)
+                    {
+                        // 同名位置被做成目录/junction（CreateNew 对目录报拒绝访问）→ 换下一个候选名。
+                        lastIo = new IOException(ex.Message, ex);
+                    }
+                }
+                if (file == null) throw (lastIo != null ? lastIo : new IOException("没有可用的诊断文件名"));
                 diagSaved = file;
             }
             catch (Exception ex)

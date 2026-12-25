@@ -4,6 +4,8 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
+> **2026-12-25 重打包（六）**：安全加固 D1056（CR-029）——三端「铸简台」【保存诊断】写入不再跟随符号链接/junction：Linux、macOS `zj_write_diag` 改 `set -C`（`O_CREAT|O_EXCL`）直接打开候选文件（同名链接/已存在 `EEXIST` → 换 `-2…-200`，不再先 `-e/-L` 检查再 `>` 打开），Windows `SaveDiag` 逐级拒绝重解析点（`HasReparsePointInChain`）并改 `FileMode.CreateNew`；版本号不变（Linux/macOS v2.3.0、Windows v2.1.1），**以下载目录新文件与 `.sha256` 为准**（linux tar.gz `c7257a84…`、macOS zip `aff77567…`、exe `0678ce83…`）。`test-zhuojian-flow.sh` 无头流程测试 Linux 95/95、macOS 106/106；修复后竞态/链接复验 8/8、Windows C# harness 6/6。**不是真实 Linux 桌面 / macOS / UAC 提权态真机实测**。OpenHarmony HAP 仍为 v2.1.1（未重建）。
+
 > **2026-12-25 深夜重打包（五）**：macOS 包升 **v2.3.0**——「铸简台」失败页由三选一扩为四选一，新增 **【保存诊断】**：因 `display alert` 最多三个按钮，失败页改为 `choose from list` 选项面板（【重试】【换一个 U 盘】【保存诊断】【安全退出】，**默认预选【安全退出】**，取消按钮亦为“安全退出”）；选【保存诊断】把版本 / 诊断码 / 白话原因 / 原始失败原因 / 所选 U 盘身份 / 镜像路径·大小·SHA-256 / 日志最近 60 行写到 `~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<时间>.txt`（权限 `600`，`umask 077` 创建，同名自动加 `-2`…`-200` 不覆盖，写完复验非空普通文件，失败不留半成品，**只写本地不上传**，弹窗只显示路径并声明“不会自动上传”），随后回到失败页；目录不可写或是符号链接时 fail-closed（不跟随链接），弹窗“没能保存诊断文件（目录不可写）…请记下诊断码：Exx”。`test-zhuojian-flow.sh` 扩到 **106 PASS / 0 FAIL**（T3/T4/T7 改为 `list` 应答失败页并改断言；新增 T10 保存诊断×2 同秒加后缀、T11 符号链接目录拒写、T12 目录不可写），**仍是无头 mock osascript，不是真实 macOS 实测**。旧 v2.2.0 macOS 包已从下载目录移除（`release/installer/macos/` 留档）。Windows 仍 v2.1.1（已有【保存诊断】）、Linux v2.3.0（已有【保存诊断】）。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
 
 > **2026-12-25 深夜重打包（四）**：Linux 包升 **v2.3.0**——「铸简台」失败页由三选一扩为四选一，新增 **【保存诊断】**：把版本 / 诊断码 / 白话原因 / 原始失败原因 / 所选 U 盘身份 / 镜像路径·大小·SHA-256 / 日志最近 60 行写成 `$XDG_STATE_HOME/shuyuan-usb-maker/diag/zhuojian-<时间>.txt`（默认 `~/.local/state/...`，权限 `600`，只写本地不上传，同名不覆盖），保存后弹窗只显示路径；目录不可写或是符号链接时 fail-closed、白话提示“没能保存诊断文件”并回显诊断码。`test-zhuojian-flow.sh` 扩到 **95 PASS / 0 FAIL**（新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写），**仍是无头 mock zenity，不是真实 Linux 桌面实测**。旧 v2.2.0 Linux 包已从下载目录移除（`release/installer/linux/` 留档）。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
@@ -16,19 +18,19 @@
 
 | 平台 | 文件 | 版本 / 大小 | 说明 |
 | :--- | :--- | :--- | :--- |
-| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 100,864 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
+| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 101,376 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
-| Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 45,771 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
-| macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 124,888 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
+| Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 45,996 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
+| macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 125,099 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
 | OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | v2.1.1 · 252,279 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
 
 每个下载包旁均有同名 `.sha256` 校验文件：
 
 | 文件 | SHA-256 |
 | :--- | :--- |
-| `shuyuan-usb-maker.exe`（v2.1.1） | `8bdcee9aad80676d8b17fbc91e757a7efebdc8ae510451ba752a954e992cdce0` |
-| `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `74d49f7a1bf5404498fc505a4a133877f927acaca71e359c89c81a8e23d6c775` |
-| `shuyuan-usb-maker-macos-v2.3.0.zip` | `0ca9020acaa0f59ff892b81aecb0633b3011838e602bb1a74f1d17e905da54e3` |
+| `shuyuan-usb-maker.exe`（v2.1.1） | `0678ce8375765b33f2929ad93c8fa5b6cecb612ae0ed5c255561ddb00f1dbd0c` |
+| `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `c7257a84f9f8ea3b7a9c437fa50c96e46c565c84f3b345b81e7fc83c110c1d55` |
+| `shuyuan-usb-maker-macos-v2.3.0.zip` | `aff775674039c5c2fb66dfa67400b81a86424017cf734110b85da3d9744d3a6d` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |
 
 校验下载是否完整：

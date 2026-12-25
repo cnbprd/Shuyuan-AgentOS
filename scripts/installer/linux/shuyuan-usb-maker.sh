@@ -706,42 +706,52 @@ zj_diag_dir() {
 # 内容：版本 / 诊断码 / 白话原因 / 原始原因 / 所选 U 盘身份 / 镜像快照 / 最近日志。
 # 成功把文件路径打到 stdout 并返回 0；任何一步失败返回 1 且不留下半成品文件。
 zj_write_diag() {
-  local dcode="$1" dzh="$2" dir ts f n=1 tail_n=60
+  local dcode="$1" dzh="$2" dir ts f n=1 tail_n=60 made=0
   dir="$(zj_diag_dir)"
   mkdir -p -- "${dir}" 2>/dev/null || return 1
-  # 不跟随符号链接目录/文件：目录被换链时直接失败（fail-closed），写到别处比不写更糟。
+  # 不跟随符号链接目录：目录被换链时直接失败（fail-closed），写到别处比不写更糟。
   [[ -d "${dir}" && ! -L "${dir}" && -w "${dir}" ]] || return 1
   ts="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo 00000000-000000)"
-  f="${dir}/zhuojian-${ts}.txt"
-  while [[ -e "${f}" || -L "${f}" ]]; do
+  # 用 noclobber（set -C → O_CREAT|O_EXCL）直接打开候选文件：同名符号链接/已存在对象一律 EEXIST，
+  # 不跟随、不覆盖，换下一个候选名重试。不再先 -e/-L 检查再 > 打开——那中间有 TOCTOU 窗口，
+  # 在同目录预置 zhuojian-<ts>.txt -> 目标文件 的符号链接即可让 > 截断目标（D1056）。
+  while [[ "${n}" -le 200 ]]; do
+    if [[ "${n}" -eq 1 ]]; then
+      f="${dir}/zhuojian-${ts}.txt"
+    else
+      f="${dir}/zhuojian-${ts}-${n}.txt"
+    fi
+    if (
+      umask 077
+      set -C
+      {
+        printf '枢元启动盘制作 · 铸简台（Linux）诊断信息\n'
+        printf '生成时间: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
+        printf '版本: %s\n' "${VERSION}"
+        printf '诊断码: %s\n' "${dcode}"
+        printf '白话原因: %s\n' "${dzh}"
+        printf '原始原因: %s\n' "${ZJ_DIAG_DETAIL:-（未记录）}"
+        printf '所选 U 盘: %s\n' "${DEVICE:-（未选择）}"
+        printf 'U 盘容量: %s 字节\n' "${DEVICE_BYTES:-0}"
+        printf 'U 盘身份: %s\n' "${DEVICE_ID:-（未记录）}"
+        printf '安装镜像: %s\n' "${IMAGE:-（未选择）}"
+        printf '镜像大小: %s 字节\n' "${IMAGE_SIZE:-0}"
+        printf '镜像 SHA-256: %s\n' "${IMAGE_SHA:-（未计算）}"
+        printf '日志文件: %s\n' "${LOG_FILE:-（无）}"
+        printf '\n---- 最近日志（末尾 %s 行）----\n' "${tail_n}"
+        if [[ -n "${LOG_FILE}" && -f "${LOG_FILE}" && ! -L "${LOG_FILE}" ]]; then
+          tail -n "${tail_n}" -- "${LOG_FILE}" 2>/dev/null || true
+        else
+          printf '（日志文件不可读；完整日志请从终端输出获取）\n'
+        fi
+      } > "${f}" 2>/dev/null
+    ) 2>/dev/null; then
+      made=1
+      break
+    fi
     n=$((n + 1))
-    [[ "${n}" -le 200 ]] || return 1
-    f="${dir}/zhuojian-${ts}-${n}.txt"
   done
-  (
-    umask 077
-    {
-      printf '枢元启动盘制作 · 铸简台（Linux）诊断信息\n'
-      printf '生成时间: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
-      printf '版本: %s\n' "${VERSION}"
-      printf '诊断码: %s\n' "${dcode}"
-      printf '白话原因: %s\n' "${dzh}"
-      printf '原始原因: %s\n' "${ZJ_DIAG_DETAIL:-（未记录）}"
-      printf '所选 U 盘: %s\n' "${DEVICE:-（未选择）}"
-      printf 'U 盘容量: %s 字节\n' "${DEVICE_BYTES:-0}"
-      printf 'U 盘身份: %s\n' "${DEVICE_ID:-（未记录）}"
-      printf '安装镜像: %s\n' "${IMAGE:-（未选择）}"
-      printf '镜像大小: %s 字节\n' "${IMAGE_SIZE:-0}"
-      printf '镜像 SHA-256: %s\n' "${IMAGE_SHA:-（未计算）}"
-      printf '日志文件: %s\n' "${LOG_FILE:-（无）}"
-      printf '\n---- 最近日志（末尾 %s 行）----\n' "${tail_n}"
-      if [[ -n "${LOG_FILE}" && -f "${LOG_FILE}" && ! -L "${LOG_FILE}" ]]; then
-        tail -n "${tail_n}" -- "${LOG_FILE}" 2>/dev/null || true
-      else
-        printf '（日志文件不可读；完整日志请从终端输出获取）\n'
-      fi
-    } > "${f}"
-  ) 2>/dev/null || { rm -f -- "${f}" 2>/dev/null; return 1; }
+  [[ "${made}" -eq 1 ]] || return 1
   [[ -f "${f}" && ! -L "${f}" && -s "${f}" ]] || { rm -f -- "${f}" 2>/dev/null; return 1; }
   chmod 600 -- "${f}" 2>/dev/null || true
   printf '%s' "${f}"
