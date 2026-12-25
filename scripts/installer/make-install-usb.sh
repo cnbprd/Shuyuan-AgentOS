@@ -6,6 +6,9 @@
 # 默认把预构建的 raw 镜像以 DD 模式写入整块 U 盘；只支持 GPT + UEFI 启动。
 # 设计原则：默认只做 raw 镜像的 DD 写入，强制安全校验，支持干跑，
 #           不写死盘符，不依赖 Python；手动分区/组装只是备选。
+# D1085（CR-051，CR-050 同类）：确认/复验通过后不再按路径 dd if="${IMAGE}" 重开镜像——
+#   改为钉死已校验的 fd（有 python3 用 IMG_FEED_PY，无 python3 降级 bash /proc/self/fd 复核），
+#   dd 只从 stdin 读、只写 of="${DEVICE}"；镜像为符号链接时前置拒绝（与铸简台 D1081 同口径）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,6 +57,67 @@ require_cmd() {
     command -v "$c" >/dev/null 2>&1 || die "缺少命令: $c"
   done
 }
+
+# 镜像安全喂给 dd（D1085 / CR-051，与 Linux 铸简台 D1084 / CR-050 同款）。只用标准库、只含双引号（整体放在 bash 单引号串里，不做展开）。
+# 用法：python3 -c "${IMG_FEED_PY}" <镜像> <设备> <期望 SHA-256> <期望字节数>
+#  - 打开：O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK —— 符号链接直接 ELOOP 不跟随；FIFO 立刻返回不阻塞。
+#  - 复核（都在同一个 fd 上）：普通文件、大小 == 期望字节数、整份 SHA-256 == 期望摘要；不过 → stdout 打原因、exit 2、不碰设备。
+#  - 通过后：lseek 回 0、清 O_NONBLOCK、dup2 到 stdin，exec dd 从同一个已校验的 inode 读、写 <设备>
+#    （dd 不再按路径重开镜像：校验后把 IMAGE 换成符号链接/另一份文件也读不到替换对象）。
+IMG_FEED_PY='
+import os, sys, stat, hashlib
+
+def _fail(msg):
+    sys.stdout.write(msg + "\n")
+    sys.stdout.flush()
+    sys.exit(2)
+
+def _main():
+    if len(sys.argv) != 5:
+        _fail("镜像安全写入参数缺失")
+    img, dev, want_sha, want_size = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+    try:
+        want_size = int(want_size)
+    except ValueError:
+        _fail("已校验镜像大小快照无效")
+    if len(want_sha) != 64 or any(c not in "0123456789abcdef" for c in want_sha):
+        _fail("已校验镜像 SHA-256 快照无效")
+    flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(img, flags)
+    except OSError as e:
+        _fail("无法安全打开安装镜像（不跟随符号链接）: %s: %s" % (img, e.strerror))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            _fail("安装镜像不是普通文件，拒绝写入")
+        if st.st_size != want_size:
+            _fail("写入前镜像大小（%d）与已校验快照（%d）不一致（可能被替换），拒绝写入" % (st.st_size, want_size))
+        h = hashlib.sha256()
+        while True:
+            try:
+                buf = os.read(fd, 1048576)
+            except InterruptedError:
+                continue
+            if not buf:
+                break
+            h.update(buf)
+        if h.hexdigest() != want_sha:
+            _fail("写入前镜像内容与已校验 SHA-256 不一致（可能被替换），拒绝写入")
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.set_blocking(fd, True)
+        os.dup2(fd, 0)
+        if fd != 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        os.execvp("dd", ["dd", "of=" + dev, "bs=4M", "conv=fsync", "status=progress"])
+    except OSError as e:
+        _fail("镜像写入失败: %s" % (e,))
+
+_main()
+'
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -219,6 +283,12 @@ check_device() {
 
 # 2. 镜像检查
 check_image() {
+  # D1085（CR-051）：镜像本身是符号链接（含悬空）时直接拒绝，与铸简台（D1081）同口径——
+  # 不能通过链接把校验/写入目标调到别处。只判最终组件；父目录里的符号链接随后由 readlink -f 规范化。
+  if [[ -L "${IMAGE}" ]]; then
+    die "镜像文件不能是符号链接: ${IMAGE}"
+  fi
+  IMAGE="$(readlink -f -- "${IMAGE}" 2>/dev/null || printf '%s' "${IMAGE}")"
   [[ -f "${IMAGE}" ]] || die "镜像不存在: ${IMAGE}"
   IMAGE_SIZE="$(stat -c '%s' "${IMAGE}")"
   [[ "${IMAGE_SIZE}" -gt 0 ]] || die "镜像为空: ${IMAGE}"
@@ -266,6 +336,56 @@ assemble_image() {
   die "--assemble 当前为未启用骨架（不替代预构建镜像）；请先运行 scripts/installer/build-install-usb-image.sh，再用 --image 指定 raw 镜像"
 }
 
+# D1085（CR-051，CR-050 同类）：确认/复验通过后不再按路径重开 ${IMAGE} 给 dd —— 校验的是哪一份 inode，写进 U 盘的就必须是同一份。
+# 同 uid 进程在 verify_confirmed_image 之后把 ${IMAGE} 换成符号链接（如指向 root-only 文件）或另一份同大小镜像时：
+# 旧版 root 的 dd 跟着路径读走替换对象（root 文件内容被写进攻击者可读的 U 盘 / 确认过的镜像被偷换 / 换 FIFO 阻塞）。
+# 两种打开方式都只认「已校验的规范化路径 + 普通文件 + IMAGE_SIZE + 同一对象重算 SHA-256 == IMAGE_SHA」：
+#   - 有 python3：IMG_FEED_PY 一次 O_NOFOLLOW|O_NONBLOCK 打开并复核，再 dup2 到 stdin 让 dd 从同一 fd 读（符号链接 ELOOP、FIFO 不阻塞）；
+#   - 没有 python3（降级环境，本脚本不依赖 Python）：bash `exec {fd}<` + /proc/self/fd/<fd> 复核（readlink / 类型 / 大小 / sha256sum），dd if=/proc/self/fd/<fd>；
+#     该降级路径打开时不带 O_NONBLOCK：打开前被换成 FIFO 时 root 会阻塞（同 uid 可做的 DoS；不写穿、不泄露）。
+pin_image_fd_and_check() {
+  local fd="$1" real ft sz got
+  real="$(readlink /proc/self/fd/"${fd}" 2>/dev/null || true)"
+  real="${real% (deleted)}"
+  if [[ -z "${real}" || "${real}" != "${IMAGE}" ]]; then
+    warn "写入前镜像路径复核未通过（打开的已不是已校验的镜像文件，可能被替换为符号链接）: ${real:-unknown}"
+    return 1
+  fi
+  ft="$(stat -L -c '%F' /proc/self/fd/"${fd}" 2>/dev/null || true)"
+  [[ "${ft}" == "regular file" ]] || { warn "写入前镜像不是普通文件（${ft:-unknown}），拒绝写入"; return 1; }
+  sz="$(stat -L -c '%s' /proc/self/fd/"${fd}" 2>/dev/null || true)"
+  [[ "${sz}" == "${IMAGE_SIZE}" ]] || { warn "写入前镜像大小（${sz:-unknown}）与已校验快照（${IMAGE_SIZE}）不一致，拒绝写入"; return 1; }
+  got="$(sha256sum < /proc/self/fd/"${fd}" 2>/dev/null | awk '{print $1}')" || got=""
+  [[ "${got}" == "${IMAGE_SHA}" ]] || { warn "写入前镜像内容与已校验 SHA-256 不一致（可能被替换），拒绝写入"; return 1; }
+  return 0
+}
+
+# 把已校验的镜像写进设备：dd 的数据来源只能是「已校验的那一份 inode」。
+write_verified_image() {
+  local py_bin="" fd="" out="" rc=0
+  py_bin="/usr/bin/python3"
+  [[ -x "${py_bin}" ]] || py_bin="$(command -v python3 2>/dev/null || true)"
+  if [[ -n "${py_bin}" && -x "${py_bin}" ]]; then
+    out="$("${py_bin}" -c "${IMG_FEED_PY}" "${IMAGE}" "${DEVICE}" "${IMAGE_SHA}" "${IMAGE_SIZE}")" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+      die "写入前镜像复核未通过（${out:-python3 退出码 ${rc}}），已拒绝写入"
+    fi
+    return 0
+  fi
+  warn "未找到 python3：镜像改走 bash fd 降级钉死路径"
+  exec {fd}<"${IMAGE}" || die "无法打开安装镜像: ${IMAGE}"
+  if ! pin_image_fd_and_check "${fd}"; then
+    # 注意：这里只能写裸 `exec {fd}<&-`。写成 `exec {fd}<&- 2>/dev/null || true` 会把「无命令的 exec」的
+    # 重定向永久作用到 shell 自身：stderr 从此指向 /dev/null，后面的 [WARN]/[FAIL]（含 die）全部被吞掉（D1085 实测踩过）。
+    exec {fd}<&-
+    die "写入前镜像复核未通过，已拒绝写入"
+  fi
+  dd if="/proc/self/fd/${fd}" of="${DEVICE}" bs=4M conv=fsync status=progress
+  rc=$?
+  exec {fd}<&-
+  return "${rc}"
+}
+
 # 4. 写入
 write_image() {
   verify_device_identity
@@ -291,7 +411,8 @@ write_image() {
   verify_confirmed_image
 
   info "开始写入（DD 模式，bs=4M，conv=fsync）..."
-  dd if="${IMAGE}" of="${DEVICE}" bs=4M conv=fsync status=progress
+  # D1085（CR-051）：dd 不再按路径重开 ${IMAGE}；先钉死已校验的 fd 并复核（详见 write_verified_image）。
+  write_verified_image || die "dd 写入失败"
   sync
   command -v blockdev >/dev/null 2>&1 && blockdev --flushbufs "${DEVICE}" 2>/dev/null || true
 
