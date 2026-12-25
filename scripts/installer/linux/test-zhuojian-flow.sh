@@ -363,6 +363,33 @@ if [[ -L "${T}/state/shuyuan-usb-maker/diag" ]]; then ok "T11 原有符号链接
 banned_scan "T11 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
 
 # ---------------------------------------------------------------------------
+# T12 提权链（CR-034）：pkexec 不再直接执行用户可写脚本/校验器，改 /bin/bash -c 固定快照启动器
+# ---------------------------------------------------------------------------
+T="${WORK}/t12"
+mkdir -p "${T}"
+has   "T12 提权经 /bin/bash -c 启动器" '/bin/bash -c "$(zj_elev_launcher)" sy-elev' "${SCRIPT}"
+hasnt "T12 pkexec 不再直接执行 SELF" '"${pkexec_bin}" "${SELF}" --device' "${SCRIPT}"
+has   "T12 提权参数带脚本摘要与调用者 uid" '"${SELF}" "${self_sha}" "${verify_py}" "${py_sha}" "$(id -u)"' "${SCRIPT}"
+has   "T12 启动器注入 --verify-py 与摘要后转交原参数" '--verify-py "$d/shuyuan-verify-image.py" --verify-py-sha "$P4" "$@"' "${SCRIPT}"
+has   "T12 启动器校验脚本路径属主/权限" 'pathok "$P_SELF" "$caller"' "${SCRIPT}"
+has   "T12 启动器对副本复核脚本摘要" '[ "$h1" != "$P_SHA" ]' "${SCRIPT}"
+has   "T12 启动器对副本复核校验器摘要" '[ "$h2" != "$P_PYSHA" ]' "${SCRIPT}"
+has   "T12 root 侧复核校验器摘要（verify_py_setup_elevated → die VERIFY_ERR）" 'die "${VERIFY_ERR}"' "${SCRIPT}"
+has   "T12 main 解析 --verify-py-sha" '--verify-py-sha) [[ $# -ge 2 ]]' "${SCRIPT}"
+has   "T12 提权失败翻译为诊断码 E10" '*elevated-refused*' "${SCRIPT}"
+has   "T12 快照副本身份退出清快照目录" 'sy-elev.*) trap' "${SCRIPT}"
+( source "${SCRIPT}" >/dev/null 2>&1; zj_elev_launcher ) > "${T}/launcher.sh" 2>/dev/null
+bash -n "${T}/launcher.sh"
+eq    "T12 提权启动器 bash -n 语法" "$?" "0"
+has   "T12 启动器含 pathok 函数" 'pathok() {' "${T}/launcher.sh"
+has   "T12 启动器含摘要不符 exit 98" 'exit 98' "${T}/launcher.sh"
+has   "T12 启动器含路径/身份不过 exit 99" 'exit 99' "${T}/launcher.sh"
+has   "T12 启动器快照目录 0700 且落 /run（回落 /tmp）" 'mktemp -d /run/sy-elev.XXXXXX' "${T}/launcher.sh"
+has   "T12 启动器属主只认 root 或调用者" '[ "$owner" = 0 ] || [ "$owner" = "$caller" ]' "${T}/launcher.sh"
+has   "T12 启动器拒 world-writable 与文件组/其它写" '[ $((m & 022)) -ne 0 ] && return 1' "${T}/launcher.sh"
+has   "T12 启动器取 PKEXEC_UID 优先" 'caller="${PKEXEC_UID:-$5}"' "${T}/launcher.sh"
+
+# ---------------------------------------------------------------------------
 # T8 CLI 回归（不依赖 mock zenity）
 # ---------------------------------------------------------------------------
 eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.3.0"

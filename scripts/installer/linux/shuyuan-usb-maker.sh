@@ -37,6 +37,10 @@ DEVICE_ID=""
 EXPECTED_DEVICE_ID=""
 EXPECTED_IMAGE_SHA=""
 EXPECTED_IMAGE_SIZE=""
+# 提权子进程的校验器路径与 SHA-256（由提权启动器注入 --verify-py/--verify-py-sha；root 侧见 verify_py_setup_elevated）。
+VERIFY_PY=""
+VERIFY_PY_SHA=""
+VERIFY_ERR=""
 
 usage() {
   cat <<'EOF'
@@ -114,6 +118,56 @@ die()  {
   exit 1
 }
 
+# 字符串含 CR/LF 返回 0（拼进提权参数或日志前做单行校验）。
+has_newline() {
+  case "$1" in
+    *$'\n'*|*$'\r'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 绝对路径逐级检查是否存在符号链接；是/相对路径返回 0，干净返回 1。
+path_has_symlink() {
+  local p="$1" rest cur=""
+  case "${p}" in /*) ;; *) return 0 ;; esac
+  rest="${p#/}"
+  while [[ -n "${rest}" ]]; do
+    if [[ "${rest}" == */* ]]; then
+      cur="${cur}/${rest%%/*}"; rest="${rest#*/}"
+    else
+      cur="${cur}/${rest}"; rest=""
+    fi
+    [[ -L "${cur}" ]] && return 0
+  done
+  return 1
+}
+
+# root 侧（pkexec 提权子进程）在运行校验器前复核：摘要是 64 位小写 hex、路径是普通文件、
+# 不是符号链接、路径链干净、属主是 root、当前 sha256sum 与摘要一致。任一不过返回 1 并设 VERIFY_ERR。
+verify_py_setup_elevated() {
+  VERIFY_ERR=""
+  if [[ ! "${VERIFY_PY_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+    VERIFY_ERR="校验器摘要缺失或格式无效，拒绝以管理员身份运行校验器"
+    return 1
+  fi
+  if [[ -z "${VERIFY_PY}" || ! -f "${VERIFY_PY}" || -L "${VERIFY_PY}" ]] || path_has_symlink "${VERIFY_PY}"; then
+    VERIFY_ERR="校验器路径不安全或不存在，拒绝以管理员身份运行校验器"
+    return 1
+  fi
+  local owner got
+  owner="$(stat -c '%u' -- "${VERIFY_PY}" 2>/dev/null || true)"
+  if [[ "${owner}" != "0" ]]; then
+    VERIFY_ERR="校验器不属 root，拒绝以管理员身份运行校验器"
+    return 1
+  fi
+  got="$(sha256sum -- "${VERIFY_PY}" 2>/dev/null | awk '{print $1}')"
+  if [[ "${got}" != "${VERIFY_PY_SHA}" ]]; then
+    VERIFY_ERR="校验器摘要与确认阶段不一致，拒绝以管理员身份运行校验器"
+    return 1
+  fi
+  return 0
+}
+
 require_cmd() {
   local c
   for c in "$@"; do
@@ -139,6 +193,11 @@ find_default_image() {
 
 find_verify_py() {
   local cand
+  # 提权启动器注入的快照校验器（root 所有、摘要已在 verify_py_setup_elevated 复核）优先。
+  if [[ -n "${VERIFY_PY}" ]]; then
+    printf '%s\n' "${VERIFY_PY}"
+    return 0
+  fi
   for cand in \
     "${SCRIPT_DIR}/shuyuan-verify-image.py" \
     "${SCRIPT_DIR}/../common/shuyuan-verify-image.py" \
@@ -404,15 +463,25 @@ verify_image() {
   IMAGE="$(readlink -f -- "${IMAGE}" 2>/dev/null || printf '%s' "${IMAGE}")"
   [[ -f "${IMAGE}" ]] || { warn "镜像不存在: ${IMAGE}"; return 1; }
 
-  local verify_py json
+  # root 侧（pkexec 提权子进程，CR-034）：带了 --verify-py/--verify-py-sha 就先复核来源与摘要；
+  # 不过直接 die（fail-closed），既不回落自定义路径，也不静默降级。
+  if [[ "${EUID}" -eq 0 && ( -n "${VERIFY_PY}" || -n "${VERIFY_PY_SHA}" ) ]]; then
+    if ! verify_py_setup_elevated; then
+      die "${VERIFY_ERR}"
+    fi
+  fi
+
+  local verify_py json py_bin
   if verify_py="$(find_verify_py)"; then
-    if command -v python3 >/dev/null 2>&1; then
-      if ! json="$(python3 "${verify_py}" "${IMAGE}" --json 2>&1)"; then
+    py_bin="/usr/bin/python3"
+    [[ -x "${py_bin}" ]] || py_bin="$(command -v python3 || true)"
+    if [[ -n "${py_bin}" ]]; then
+      if ! json="$("${py_bin}" "${verify_py}" "${IMAGE}" --json 2>&1)"; then
         warn "镜像校验失败: ${json}"
         return 1
       fi
-      IMAGE_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<<"${json}")"
-      IMAGE_SIZE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["size"])' <<<"${json}")"
+      IMAGE_SHA="$("${py_bin}" -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<<"${json}")"
+      IMAGE_SIZE="$("${py_bin}" -c 'import json,sys; print(json.load(sys.stdin)["size"])' <<<"${json}")"
       info "镜像校验通过: ${IMAGE}（${IMAGE_SIZE} bytes, SHA-256 ${IMAGE_SHA}）"
       return 0
     fi
@@ -663,6 +732,7 @@ zj_info() {
 zj_classify() {
   local m="${1:-}"
   case "${m}" in
+    *elevated-refused*|*启动文件完整性*|*校验器摘要*|*校验器路径*|*校验器不属*) printf 'E10\t工具文件可能被替换，或所在位置不安全，为安全起见已停止写入；请从官方下载处重新解压整个工具包后再试。' ;;
     *系统盘*)                       printf 'E04\t这是系统盘，不能写入；请换一个 U 盘。' ;;
     *管理员*|*权限*|*sudo*|*root*)  printf 'E01\t需要管理员权限来写入 U 盘，请允许后重试。' ;;
     *挂载*|*占用*|*holder*|*swap*|*LVM*|*crypt*|*LUKS*|*RAID*|*ZFS*) printf 'E02\tU 盘正被其他程序使用，请关闭文件窗口后重试。' ;;
@@ -876,15 +946,104 @@ zj_act_pick_image() {
   done
 }
 
+# 提权启动器（root 侧由 /bin/bash -c 执行；CR-034，收口 D1010。与 macOS CR-033 同一套口径）。
+# 参数：$1 脚本路径 $2 脚本 SHA-256 $3 校验器路径(可空) $4 校验器 SHA-256(可空) $5 调用者 uid，其后为原样转交的 --device …
+# ① 路径链校验：绝对路径、无符号链接、无 . / .. / 空段、无 CR/LF；逐级属主为 root 或调用者；
+#    逐级非 world-writable；目录 group-writable 仅当属主 root；普通文件禁止 group/other-writable。
+# ② 复制两份文件到 0700 快照目录（/run，回落 /tmp；pwd -P 规范化）并对副本复核 SHA-256。
+# ③ exec 快照副本并注入 --verify-py / --verify-py-sha。拒绝时 stderr 打 elevated-refused 并 exit 98/99。
+zj_elev_launcher() {
+  cat <<'LAUNCHER'
+set -u
+pathok() {
+  local p="$1" caller="$2" rest cur owner m
+  case "$p" in /*) ;; *) return 1 ;; esac
+  case "$p" in *"//"*|*"/../"*|*"/./"*|*/..|*/.|*$'\n'*|*$'\r'*) return 1 ;; esac
+  rest="${p#/}"; cur=""
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      */*) cur="$cur/${rest%%/*}"; rest="${rest#*/}" ;;
+      *)   cur="$cur/$rest"; rest="" ;;
+    esac
+    [ -L "$cur" ] && return 1
+    [ -e "$cur" ] || return 1
+    owner=$(stat -c %u -- "$cur" 2>/dev/null) || return 1
+    [ "$owner" = 0 ] || [ "$owner" = "$caller" ] || return 1
+    m=$(stat -c %a -- "$cur" 2>/dev/null) || return 1
+    case "$m" in ''|*[!0-7]*) return 1 ;; esac
+    m=$((0$m))
+    [ $((m & 2)) -ne 0 ] && return 1
+    if [ -d "$cur" ]; then
+      if [ $((m & 020)) -ne 0 ] && [ "$owner" != 0 ]; then return 1; fi
+    elif [ -f "$cur" ]; then
+      [ $((m & 022)) -ne 0 ] && return 1
+    else
+      return 1
+    fi
+  done
+  [ -f "$p" ] && [ ! -L "$p" ]
+}
+[ "$#" -ge 5 ] || { echo "elevated-refused: 参数不足" >&2; exit 99; }
+[ "$(id -u)" = 0 ] || { echo "elevated-refused: 未取得管理员权限" >&2; exit 99; }
+P_SELF="$1"; P_SHA="$2"; P_PY="$3"; P_PYSHA="$4"
+caller="${PKEXEC_UID:-$5}"
+case "$caller" in ''|*[!0-9]*) echo "elevated-refused: 调用者身份无效" >&2; exit 99 ;; esac
+case "$P_SHA" in ''|*[!0-9a-f]*) echo "elevated-refused: 启动文件摘要格式无效" >&2; exit 99 ;; esac
+[ "${#P_SHA}" -eq 64 ] || { echo "elevated-refused: 启动文件摘要格式无效" >&2; exit 99; }
+if [ -n "$P_PY" ] || [ -n "$P_PYSHA" ]; then
+  case "$P_PYSHA" in ''|*[!0-9a-f]*) echo "elevated-refused: 校验器摘要格式无效" >&2; exit 99 ;; esac
+  [ "${#P_PYSHA}" -eq 64 ] || { echo "elevated-refused: 校验器摘要格式无效" >&2; exit 99; }
+  [ -n "$P_PY" ] || { echo "elevated-refused: 校验器路径缺失" >&2; exit 99; }
+fi
+pathok "$P_SELF" "$caller" || { echo "elevated-refused: 启动文件位置或属主不安全" >&2; exit 99; }
+if [ -n "$P_PY" ]; then
+  pathok "$P_PY" "$caller" || { echo "elevated-refused: 校验器位置或属主不安全" >&2; exit 99; }
+fi
+d=$(mktemp -d /run/sy-elev.XXXXXX 2>/dev/null || mktemp -d /tmp/sy-elev.XXXXXX) || { echo "elevated-refused: 无法创建安全快照目录" >&2; exit 97; }
+d=$(cd "$d" && pwd -P) || { rm -rf "$d"; echo "elevated-refused: 快照目录异常" >&2; exit 97; }
+trap 'rm -rf -- "$d" 2>/dev/null || true' EXIT
+chmod 700 "$d" || { echo "elevated-refused: 快照目录权限异常" >&2; exit 97; }
+cat -- "$P_SELF" > "$d/shuyuan-usb-maker.sh" || { echo "elevated-refused: 无法建立快照" >&2; exit 97; }
+h1=$(sha256sum -- "$d/shuyuan-usb-maker.sh" | awk '{print $1}')
+if [ "$h1" != "$P_SHA" ]; then echo "elevated-refused: 快照摘要与确认阶段不一致" >&2; exit 98; fi
+P4="$P_PYSHA"
+if [ -n "$P_PY" ]; then
+  cat -- "$P_PY" > "$d/shuyuan-verify-image.py" || { echo "elevated-refused: 无法建立快照" >&2; exit 97; }
+  h2=$(sha256sum -- "$d/shuyuan-verify-image.py" | awk '{print $1}')
+  if [ "$h2" != "$P_PYSHA" ]; then echo "elevated-refused: 快照摘要与确认阶段不一致" >&2; exit 98; fi
+  shift 5
+  exec /bin/bash "$d/shuyuan-usb-maker.sh" --verify-py "$d/shuyuan-verify-image.py" --verify-py-sha "$P4" "$@"
+fi
+shift 5
+exec /bin/bash "$d/shuyuan-usb-maker.sh" "$@"
+LAUNCHER
+}
+
 # 启动写入子进程（非 root 时经 pkexec 提权）。子进程带 --expect-* 快照重新校验设备身份与镜像，
-# 不信任界面上的显示值。成功设置 ZJ_CHILD_PID 并返回 0；找不到 pkexec 返回 1。
+# 不信任界面上的显示值。非 root 时不再让 pkexec 直接执行用户可写脚本/校验器（CR-034）：
+# 确认后对 SELF 与校验器算 SHA-256，经 /bin/bash -c 固定启动器交由 root 复核路径并快照后 exec 副本。
+# 成功设置 ZJ_CHILD_PID 并返回 0；找不到 pkexec 返回 1；启动文件完整性无法确认返回 2（fail-closed）。
 zj_spawn_writer() {
-  local logf="$1" verify_flag="--verify" pkexec_bin=""
+  local logf="$1" verify_flag="--verify" pkexec_bin="" verify_py="" self_sha="" py_sha=""
   [[ "${VERIFY}" -eq 1 ]] || verify_flag="--no-verify"
   if [[ "${EUID}" -ne 0 ]]; then
     pkexec_bin="$(command -v pkexec || true)"
     [[ -n "${pkexec_bin}" ]] || return 1
-    "${pkexec_bin}" "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
+    verify_py="$(find_verify_py || true)"
+    self_sha="$(sha256sum -- "${SELF}" 2>/dev/null | awk '{print $1}')"
+    py_sha=""
+    if [[ -n "${verify_py}" ]]; then
+      py_sha="$(sha256sum -- "${verify_py}" 2>/dev/null | awk '{print $1}')"
+    fi
+    if [[ ! "${self_sha}" =~ ^[0-9a-f]{64}$ ]] \
+       || { [[ -n "${verify_py}" ]] && [[ ! "${py_sha}" =~ ^[0-9a-f]{64}$ ]]; } \
+       || has_newline "${SELF}${verify_py}${DEVICE}${IMAGE}${logf}${EXPECTED_DEVICE_ID}${EXPECTED_IMAGE_SHA}${EXPECTED_IMAGE_SIZE}"; then
+      log "铸简台：启动文件完整性无法确认，已拒绝提权"
+      return 2
+    fi
+    "${pkexec_bin}" /bin/bash -c "$(zj_elev_launcher)" sy-elev \
+      "${SELF}" "${self_sha}" "${verify_py}" "${py_sha}" "$(id -u)" \
+      --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
       --expect-device-id "${EXPECTED_DEVICE_ID}" --expect-sha "${EXPECTED_IMAGE_SHA}" --expect-size "${EXPECTED_IMAGE_SIZE}" >/dev/null 2>&1 &
   else
     "${SELF}" --device "${DEVICE}" --image "${IMAGE}" "${verify_flag}" --yes --log "${logf}" \
@@ -897,7 +1056,7 @@ zj_spawn_writer() {
 # 幕三 · 铭刻（开始制作）+ 幕四 · 封验（读回校验完成）。
 # 返回：0=完成；10=安全退出；11=回幕二（确认页点了【止】）；12=回幕一（换 U 盘 / 再做一个）。
 zj_act_write_and_finish() {
-  local code_zh code zh m pick dmodel dsize text logf pid wrc fifo_dir fifo zpid fail_line done_note
+  local code_zh code zh m pick dmodel dsize text logf pid wrc fifo_dir fifo zpid fail_line done_note spawn_rc
   while :; do
     # 1) 设备预检：系统盘 / 已挂载 / 被占用 / 非 U 盘 / 容量过小，全部在子 shell 里判。
     if ! zj_probe_target; then
@@ -974,7 +1133,17 @@ zj_act_write_and_finish() {
     fi
     : > "${logf}" 2>/dev/null || true
     [[ "${logf}" == "/dev/null" ]] || chmod 600 "${logf}" 2>/dev/null || true
-    if ! zj_spawn_writer "${logf}"; then
+    zj_spawn_writer "${logf}"; spawn_rc=$?
+    if [[ "${spawn_rc}" -eq 2 ]]; then
+      log "铸简台：启动文件完整性无法确认，已拒绝提权 code=E10"
+      ZJ_DIAG_DETAIL="elevated-refused: 启动文件完整性无法确认（摘要/换行校验未通过）"
+      pick="$(zj_fail_choice "E10" "工具文件可能被替换，或所在位置不安全，为安全起见已停止写入；请从官方下载处重新解压整个工具包后再试。")"
+      case "${pick}" in
+        retry) continue ;;
+        swap)  return 12 ;;
+        *)     return 10 ;;
+      esac
+    elif [[ "${spawn_rc}" -ne 0 ]]; then
       log "铸简台：写入子进程启动失败"
       zj_info "$(printf '无法启动写入程序，请重新打开本工具再试。')" 知道了 || true
       return 10
@@ -1016,6 +1185,10 @@ zj_act_write_and_finish() {
     # 7) 失败兜底：取子进程日志里最后一条 FAIL，翻成白话 + 诊断码；给【重试】【换一个 U 盘】【安全退出】。
     fail_line="$(grep -a '] FAIL ' "${logf}" 2>/dev/null | tail -n 1 | sed 's/^.*] FAIL //' || true)"
     [[ -n "${fail_line}" ]] || fail_line="$(tail -n 20 "${logf}" 2>/dev/null || true)"
+    # 提权启动器拒绝了不安全的启动文件（exit 98 摘要不符 / 99 路径或身份不过）：翻成 E10 白话。
+    if [[ "${wrc}" -eq 98 || "${wrc}" -eq 99 ]]; then
+      fail_line="elevated-refused: 启动文件位置、属主或摘要复核未通过（提权阶段退出码 ${wrc}）"
+    fi
     code_zh="$(zj_classify "${fail_line}")"
     code="${code_zh%%$'\t'*}"; zh="${code_zh#*$'\t'}"
     log "铸简台：写入失败 rc=${wrc} code=${code} reason=${fail_line}"
@@ -1082,6 +1255,9 @@ parse_args() {
       --expect-device-id) [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数"; EXPECTED_DEVICE_ID="$2"; shift 2 ;;
       --expect-sha) [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数"; EXPECTED_IMAGE_SHA="$2"; shift 2 ;;
       --expect-size) [[ $# -ge 2 && -n "$2" ]] || die "$1 缺少参数"; EXPECTED_IMAGE_SIZE="$2"; shift 2 ;;
+      # 内部参数：提权启动器注入的快照校验器路径与摘要（root 侧在 verify_image 里复核，见 verify_py_setup_elevated）。
+      --verify-py) [[ $# -ge 2 ]] || die "$1 缺少参数"; VERIFY_PY="$2"; shift 2 ;;
+      --verify-py-sha) [[ $# -ge 2 ]] || die "$1 缺少参数"; VERIFY_PY_SHA="$2"; shift 2 ;;
       --version) printf 'shuyuan-usb-maker (Linux) %s\n' "${VERSION}"; exit 0 ;;
       -h|--help) usage; exit 0 ;;
       *) die "未知参数: $1" ;;
@@ -1097,6 +1273,10 @@ parse_args() {
 
 main() {
   parse_args "$@"
+  # 以提权启动器快照副本运行（SCRIPT_DIR 形如 sy-elev.XXXXXX）：退出时清掉快照目录（root 所有、0700）。
+  case "$(basename -- "${SCRIPT_DIR}")" in
+    sy-elev.*) trap 'rm -rf -- "${SCRIPT_DIR}" 2>/dev/null || true' EXIT ;;
+  esac
   log_file_setup
 
   if [[ "${LIST_ONLY}" -eq 1 ]]; then

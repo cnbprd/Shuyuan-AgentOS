@@ -4,6 +4,8 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
+> **2026-12-25 重打包（十一）**：安全加固 D1061（CR-034，仅 Linux 端）——「铸简台」提权命令不再让 root 直接执行用户可写目录里的 `shuyuan-usb-maker.sh` 与 `shuyuan-verify-image.py`：父进程确认瞬间算两者 SHA-256（非 64 位 hex 或字段含 CR/LF 即拒绝提权），提权改 `pkexec /bin/bash -c '<固定启动器>' sy-elev '<SELF>' '<SELF_SHA>' '<VERIFY_PY>' '<PY_SHA>' '<uid>' --device …`；启动器（root）先 `pathok`（绝对路径、逐级非符号链接、属主 ∈ {root, 调用者}、非 world-writable、目录 group-writable 仅当属主 root、文件非 group/other-writable；调用者优先 `PKEXEC_UID`），再把两份文件快照到 `0700` 的 `/run/sy-elev.XXXXXX`（回落 `/tmp`）并复核 `sha256sum`（不符 exit 98；路径/身份不过 exit 99，stderr `elevated-refused`），最后 `exec` 快照副本并注入 `--verify-py/--verify-py-sha`；子进程 root 侧 `verify_py_setup_elevated` 复核（摘要 64 位 hex、普通文件、非符号链接、属主 root、`sha256sum` 一致，否则 `die`），退出时 `trap` 清快照目录；新增诊断码 `E10`（“工具文件可能被替换，或所在位置不安全……”）。验证：`d1061_verify.sh` **54 PASS / 0 FAIL**（旧版 root 执行恶意校验器/主脚本复现），`test-zhuojian-flow.sh` **114 PASS / 0 FAIL**（T12 新增 19 条）。Linux 包 `shuyuan-usb-maker-linux-v2.3.0.tar.gz` 46,492 B → **49,533 B**，sha256 `3cd1f69bb685e8e2d6062f10e5b98857535c2ff8f7f9e67face6849005fed581`（包内主脚本 62,089 B / 1324 行）；Windows exe、macOS zip、OpenHarmony HAP 未重建。
+
 > **2026-12-25 重打包（十）**：安全加固 D1060（CR-033，仅 macOS 端）——「铸简台」提权命令不再让 root 直接执行 `.app` 里用户可写的脚本与 Perl 校验器：父进程确认瞬间算 `SELF`/`VERIFY_PL` 的 SHA-256，提权命令改为 `/bin/bash -c` 固定启动器（`pathok` 查绝对路径/逐级非符号链接/属主 ∈ {root, 调用者}/非 world-writable/目录 group-writable 仅当属主 root/文件非 group/other-writable → `mktemp -d` 0700 快照两文件 → 对副本复核摘要 → `exec` 副本并注入 `--verify-pl/--verify-pl-sha`）；子进程 `verify_pl_setup_elevated` 复核属主 root/非符号链接/摘要，缺摘要或摘要不符即拒；失败页新增诊断码 E10（“工具文件可能被替换，或所在位置不安全…”）。macOS zip 126,237 B → **128,789 B**，sha256 `5d6fe42a9e36dd848e14dff25ba47afb836a295f8d9066c41cc03f50cf195a23`（版本号仍 v2.3.0，**以下载目录新文件与 `.sha256` 为准**）；Linux tar.gz / Windows exe / OpenHarmony HAP 源码未改未重建。`test-zhuojian-flow.sh` 113/113（T1 新增 6 条提权启动器断言）；`d1060_verify.sh` 37/37（旧版恶意校验器/恶意主脚本被 root 执行复现，新版全拦）。**不是真实 macOS 实测**。
 
 > **2026-12-25 重打包（九）**：安全加固 D1059（CR-032，仅 macOS 端）——「铸简台」提权子进程（root）不再信任 `--log`：`log_line()` 把换行压成空格并加门（`MODE=elevated` 且未通过 `log_file_setup_elevated` 前不写任何文件，含参数解析报错）；`log_file_setup_elevated` 要求 `--log` 为「调用者（新参数 `--caller-uid`）所有的、已存在的普通文件、路径链无符号链接」，否则丢弃文件日志只写 stderr（不 mkdir/touch/chmod/新建）；父进程提权命令追加 `--caller-uid "$(id -u)"`。macOS zip 125,099 B → **126,237 B**，sha256 `4715dfe6939759f4e61416909c80e5d0dd309f649ef1fe210b70f98e1fc78592`（版本号仍 v2.3.0，**以下载目录新文件与 `.sha256` 为准**）；Linux tar.gz / Windows exe / OpenHarmony HAP 源码未改未重建。`test-zhuojian-flow.sh` 107/107；`d1059_verify.sh` 31/31（旧版 5 项泄漏基线全部被拦下）。**不是真实 macOS 实测**。
@@ -28,7 +30,7 @@
 | :--- | :--- | :--- | :--- |
 | Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 102,912 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
-| Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 46,492 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
+| Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 49,533 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
 | macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 128,789 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
 | OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | v2.1.1 · 252,279 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
 
@@ -37,7 +39,7 @@
 | 文件 | SHA-256 |
 | :--- | :--- |
 | `shuyuan-usb-maker.exe`（v2.1.1） | `7c93d1d8c63b5b10f3e676e34a8d402ddd6084f1d591c53279e44626821e6018` |
-| `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `049737153ed83be39dd567af47d7f214eee8afee2ebf958b04884ead62bbb5d3` |
+| `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `3cd1f69bb685e8e2d6062f10e5b98857535c2ff8f7f9e67face6849005fed581` |
 | `shuyuan-usb-maker-macos-v2.3.0.zip` | `5d6fe42a9e36dd848e14dff25ba47afb836a295f8d9066c41cc03f50cf195a23` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |
 
@@ -86,11 +88,11 @@ shuyuan-usb-maker --gui      # 铸简台四幕向导（需要 zenity）；无 ze
 ```
 
 - **铸简台四幕（`--gui`）**：**选择 U 盘**（选玉；只列 USB 整盘，型号/容量/序列号，系统盘与其他非 U 盘不显示；单盘默认选中、多盘必须点选；无盘可【刷新】）→ **选择安装镜像**（验卷；自动找到 `shuyuan-install-usb.img` 先校验，通过显示“镜像检查通过”，坏了白话提示并可改选）→ **开始制作**（铭刻；朱砂警示“将清空这只 U 盘的全部数据”，**默认焦点【止 · 取消】**，必须亲自点【准 · 开始制作】；随后 `pkexec` 弹系统授权框，进入不可取消的脉冲进度条“请勿拔出 U 盘，也不要关闭本窗口……”）→ **制作完成**（封验；写后读回 SHA-256 通过才显示“启动盘已就绪，请拔出 U 盘”，可【完成】或【再做一个】）。
-- **失败兜底**：设备预检（系统盘/已挂载/被占用/非 U 盘/容量）或写盘/读回失败 → 白话原因 + 诊断码 E01–E09，四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】。弹窗不出现 `/dev/sdX`、DD、ISO、GPT、EF00、GRUB、Secure Boot、CSM、UEFI、INSTALL 等工程术语。
+- **失败兜底**：设备预检（系统盘/已挂载/被占用/非 U 盘/容量）或写盘/读回失败 → 白话原因 + 诊断码 E01–E10（含 `E10`：工具文件可能被替换/位置不安全，拒绝提权写入），四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】。弹窗不出现 `/dev/sdX`、DD、ISO、GPT、EF00、GRUB、Secure Boot、CSM、UEFI、INSTALL 等工程术语。
 - **【保存诊断】（v2.3.0）**：把版本 / 诊断码 / 白话原因 / 原始失败原因（工程细节）/ 所选 U 盘型号·容量·身份串 / 镜像路径·大小·SHA-256 / 日志最近 60 行写到本机 `$XDG_STATE_HOME/shuyuan-usb-maker/diag/zhuojian-<时间>.txt`（默认 `~/.local/state/...`，权限 `600`，同名自动加后缀，只写本地、不自动上传），弹窗只显示保存路径；目录不可写或是符号链接时 fail-closed（不跟随链接、不留半成品）并白话提示“没能保存诊断文件”+ 诊断码，随后回到失败页可继续选。
-- 命令行（保留）：`--list`、`--check-image --image <img>`、`--device /dev/sdX --image <img> --dry-run`、`--verify/--no-verify`、`--yes`、`--allow-non-usb`、`--log`、`--version`。
+- 命令行（保留）：`--list`、`--check-image --image <img>`、`--device /dev/sdX --image <img> --dry-run`、`--verify/--no-verify`、`--yes`、`--allow-non-usb`、`--log`、`--version`；内部参数 `--verify-py <path>`、`--verify-py-sha <64位hex>`（提权启动器注入的快照校验器与摘要，root 侧复核后才运行，直调缺摘要/错摘要/非 root 属主/符号链接一律拒绝）。
 - 安全校验（图形与命令行同一套函数）：整盘、拒绝 loop/ram/zram/sr/dm/md/nbd、默认仅 USB、拒绝已挂载/swap/LVM/LUKS/RAID/ZFS/BCache、排除 `/ /boot /boot/efi /home /usr /var` 根盘、容量 ≥ 4 GiB、镜像不在目标盘上；`--expect-device-id/--expect-sha/--expect-size` 把确认时的快照交给提权子进程复核；写入后 `partprobe`/`sgdisk` 检查 p1 `EF00`。
-- 测试：`test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩，T1–T11）**95 PASS / 0 FAIL**（v2.3.0 新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写）；**未在真实 Linux 桌面 + 真 U 盘实测 GUI/写入，zenity 弹窗外观与按钮行为待真机验证**。
+- 测试：`test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩，T1–T12）**114 PASS / 0 FAIL**（v2.3.0 新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写；D1061 新增 T12 提权链 19 条：`/bin/bash -c` 固定启动器、摘要参数、`pathok`、`h1/h2` 复核、`E10`、`sy-elev.*) trap` 等 + 启动器 `bash -n`）；**未在真实 Linux 桌面 + 真 U 盘实测 GUI/写入，zenity 弹窗外观与按钮行为待真机验证**。
 - 详见 [`scripts/installer/linux/README.md`](../../scripts/installer/linux/README.md)。
 
 ### macOS 11+（v2.3.0）

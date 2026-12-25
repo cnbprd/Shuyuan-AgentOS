@@ -23,7 +23,7 @@ cd shuyuan-usb-maker-linux-v2.3.0
 
 ## 图形界面：铸简台（`--gui`）
 
-四幕古典副标只作氛围（选玉 / 验卷 / 铭刻 / 封验），界面主文案全部是白话；`/dev/sdX`、DD、ISO、GPT、EF00、GRUB、Secure Boot、CSM、UEFI、INSTALL 等工程术语不出现在弹窗里（只进日志与诊断码 E01–E09）。
+四幕古典副标只作氛围（选玉 / 验卷 / 铭刻 / 封验），界面主文案全部是白话；`/dev/sdX`、DD、ISO、GPT、EF00、GRUB、Secure Boot、CSM、UEFI、INSTALL 等工程术语不出现在弹窗里（只进日志与诊断码 E01–E10）。
 
 | 幕 | 白话主标题 | 你会看到 | 需要做什么 |
 | :--- | :--- | :--- | :--- |
@@ -53,6 +53,8 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 
 默认启用写后读回校验（`--verify`）；`--no-verify` 可关闭（不推荐）。`--gui` 模式同样遵守 `--no-verify`（会传给提权子进程，进度与完成提示明确显示已关闭读回校验；D677 前 GUI 子进程曾写死 `--verify` 导致该选项被忽略）。
 
+内部参数（不经用户手输）：`--verify-py <path>` 与 `--verify-py-sha <64位hex>` —— 由提权启动器注入快照校验器路径与 SHA-256；root 侧 `verify_image` 在运行校验器前用 `verify_py_setup_elevated` 复核（摘要 64 位小写 hex、普通文件、`! -L`、`path_has_symlink` 不命中、属主 root、`sha256sum` 一致），任一不过即 `die`（fail-closed，不回落自定义路径、不降级）。
+
 ## 安全约束（与 Windows 版对齐并加强）
 
 - 只接受整盘块设备；拒绝分区（`/dev/sdb1`）、`loop/ram/zram/sr/dm-/md/nbd` 等虚拟设备。
@@ -66,6 +68,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 - 镜像校验：≥4096 B 且 512 字节整数倍、MBR 55AA、`EFI PART`、主 GPT 头 CRC32、分区表项 CRC32、p1 EFI System GUID、`alternateLBA = 总扇区-1`、备份 GPT 头 CRC32；若存在 `<image>.sha256` 必须匹配，否则仍计算 SHA-256 并警告。
 - 写入命令：`dd if=镜像 of=整盘 bs=4M conv=fsync status=progress`，随后 `sync`、`blockdev --flushbufs`、`partprobe`/`blockdev --rereadpt`，并用 `sgdisk` 复核 p1 = EF00；读回用 `dd if=整盘 bs=4M iflag=count_bytes,skip_bytes count=镜像大小 | sha256sum` 与镜像 SHA-256 比对。
 - 日志：`~/.local/state/shuyuan-usb-maker/usb-maker.log`（可用 `--log` 或 `SHUYUAN_USB_MAKER_LOG` 覆盖；铸简台写盘前会清空该日志再写入本次记录）。铸简台写盘日志若状态目录建不出来（HOME 缺失/只读等），改 `mktemp` 随机名 `$TMPDIR/shuyuan-usb-zj.XXXXXX.log`（`O_EXCL`、0600；失败则只写 `/dev/null`），不再退回可预测的 `/tmp/…$$` 固定名；`pkexec` 提权子进程（`PKEXEC_UID` 存在）只向「调用者自己的普通文件」追加日志，符号链接 / 非本属主 / 不存在的 `--log` 路径一律丢弃文件日志（只留 stderr）；`ZJ_ERR_FILE` 在 `mktemp` 失败时回退 `/dev/null`。
+- 提权链（D1061，CR-034，收口旧账 D1010）：`pkexec` 不再直接执行用户可写目录里的 `shuyuan-usb-maker.sh` / `shuyuan-verify-image.py`。确认后父进程对 `SELF` 与 `find_verify_py` 结果算 SHA-256（须 64 位小写 hex；算不出或 `SELF/verify_py/DEVICE/IMAGE/logf/EXPECTED_*` 含 CR/LF 即拒绝提权、`zj_spawn_writer` 返回 2、不调用 pkexec），再 `pkexec /bin/bash -c "$(zj_elev_launcher)" sy-elev "<SELF>" "<SELF_SHA>" "<VERIFY_PY>" "<PY_SHA>" "<uid>" --device …`；启动器（root）`pathok`（绝对路径、拒 `//`/`/../`/`/./`/CR/LF、逐级 `-L` 拒、逐级属主 ∈ {root, `PKEXEC_UID` 或 `$5` 调用者}、拒 world-writable、目录 group-writable 仅当属主 root、普通文件拒 `m&022`）→ `mktemp -d /run/sy-elev.XXXXXX`（回落 `/tmp`）`cd + pwd -P` + `trap rm -rf EXIT` + `chmod 700` → `cat` 两份副本 → `sha256sum` 与确认阶段摘要比对（不符 exit 98，stderr `elevated-refused: 快照摘要与确认阶段不一致`；路径/身份不过 exit 99）→ `shift 5; exec /bin/bash "$d/shuyuan-usb-maker.sh" --verify-py "$d/shuyuan-verify-image.py" --verify-py-sha "$P4" "$@"`。子进程 `main` 识别 `SCRIPT_DIR` 形如 `sy-elev.*` 时 `trap 'rm -rf -- "${SCRIPT_DIR}"' EXIT`；`find_verify_py` 优先 `VERIFY_PY`；`py_bin` 优先 `/usr/bin/python3`；`zj_classify` / `zj_act_write_and_finish` 对拒绝（spawn 返回 2、子进程退出码 98/99）翻成白话诊断码 `E10`：“工具文件可能被替换，或所在位置不安全，为安全起见已停止写入；请从官方下载处重新解压整个工具包后再试。” 说明：polkit 授权框里程序名会显示 `/bin/bash`（系统通用提示）；家目录/安装目录若为组可写（如 umask 002 产生的 775）会被 `pathok` 拒（`E10`），`chmod g-w` 即可。
 
 ## 校验说明
 
@@ -78,7 +81,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 - 2026-12-21 新增 mock `lsblk/findmnt/df/blockdev` 旧/新对比 harness `14/14 PASS`：挂载/FSTYPE/TYPE/NAME 查询失败、挂载 10 万行 SIGPIPE、findmnt/df 失败、根盘设备链失败、btrfs 镜像在目标盘等旧版放行场景现均拒绝；GUI 预检失败弹出 zenity 错误框。该结果仍是 mock，不是真实 U 盘写入证据。
 - 2026-12-21 新增确认后目标盘/源镜像 TOCTOU 旧/新对比 harness `23/23 PASS`（10 组交互场景：序列号/型号/容量/devno/传输类型/WWN 变化、身份查询失败、镜像内容篡改/追加字节，旧版 `0 yes` 仍写盘、新版 `1 no` 拒绝；GUI 子进程 `--expect-*` 快照交接 7 项；另 6 项拒绝原因断言）。该结果仍是 mock，不是真实 U 盘写入证据。
 - 2026-12-25 铸简台 v2.2.0 新增 `test-zhuojian-flow.sh`（mock zenity 队列应答 + 设备函数桩）**62 PASS / 0 FAIL**：四幕弹窗顺序与白话文案、单盘默认预选、朱砂确认默认焦点在【止】、确认页点【止】回验卷幕、读回失败→E05 兜底→【换一个 U 盘】回幕一、设备已挂载→E02→【重试】→【安全退出】、无 U 盘【刷新】、坏镜像→选其他→好镜像完成、容量不足→E03、弹窗文案禁词扫描、CLI `--version`/`--check-image` 回归。**该结果仍是 mock zenity + 桩设备，不是真实桌面环境下的 zenity 弹窗实测**。
-- 2026-12-25 铸简台 v2.3.0 在同上 harness 扩到 **95 PASS / 0 FAIL**：新增 T9（写失败 E05 → 失败页选【保存诊断】→ 弹窗告知路径并声明不上传 → 回到失败页 → 换盘 → 取消；断言诊断文件只生成 1 份、`stat` 权限 `600`、内容含版本 `2.3.0`/诊断码 `E05`/白话原因/原始原因/所选 U 盘与身份串/镜像文件名与 64 位 SHA-256/最近日志段含 `FAIL` 行）、T10（`XDG_STATE_HOME` 指向不可写 `/proc/...` → 白话“没能保存诊断文件”+ 诊断码 → 回失败页可安全退出）、T11（诊断目录被换成符号链接 → fail-closed，链接目标 0 文件、状态目录 0 诊断文件、原链接未被替换）。仍为 mock zenity + 桩设备，**非真实桌面实测**。
+- 2026-12-25 铸简台 v2.3.0 + D1061 在同上 harness 扩到 **114 PASS / 0 FAIL**：新增 T12 提权链 19 条（`/bin/bash -c "$(zj_elev_launcher)" sy-elev`、`hasnt` pkexec 直接执行 SELF、摘要与 uid 参数、启动器注入 `--verify-py/--verify-py-sha`、`pathok`、`h1/h2` 复核、`die "${VERIFY_ERR}"`、`--verify-py-sha` 解析、E10、`sy-elev.*) trap`；启动器 `bash -n` 与文本断言）；`d1061_verify.sh`（WSL root + `setpriv` uid1000/501，mock pkexec 记录 NUL 分隔 argv、root 侧设 `PKEXEC_UID` 执行）**54 PASS / 0 FAIL**：旧版 `old_A_malicious_verifier_ran_as_root=1` / `old_B_malicious_script_ran_as_root=1` 复现；新版别人属主 app/777 目录/确认后换文件/符号链接/组可写/`PKEXEC_UID` 不一致 → 99 或 98 且 marker 未出现；正向（自己的 app 未篡改、root 属主 pkg 形态）→ 日志 `镜像校验通过` 后停在「不是块设备」；直调 `--verify-py/--verify-py-sha` 缺摘要/错摘要/非 hex/非 root 属主/符号链接/只给摘要全拒；父进程字段含换行 → rc=2 且 pkexec 未被调用。原 v2.3.0 摘要（保留）：2026-12-25 铸简台 v2.3.0 在同上 harness 扩到 **95 PASS / 0 FAIL**：新增 T9（写失败 E05 → 失败页选【保存诊断】→ 弹窗告知路径并声明不上传 → 回到失败页 → 换盘 → 取消；断言诊断文件只生成 1 份、`stat` 权限 `600`、内容含版本 `2.3.0`/诊断码 `E05`/白话原因/原始原因/所选 U 盘与身份串/镜像文件名与 64 位 SHA-256/最近日志段含 `FAIL` 行）、T10（`XDG_STATE_HOME` 指向不可写 `/proc/...` → 白话“没能保存诊断文件”+ 诊断码 → 回失败页可安全退出）、T11（诊断目录被换成符号链接 → fail-closed，链接目标 0 文件、状态目录 0 诊断文件、原链接未被替换）。仍为 mock zenity + 桩设备，**非真实桌面实测**。
 - **未在真实 Linux 桌面 + 真实 U 盘上实测 GUI 与写入**；`pkexec` 授权弹窗、zenity 弹窗实际外观/按钮行为（`--ok-label`/`--cancel-label`/`--default-cancel`/`--list`、`--radiolist` 隐藏列）、zenity 进度条和真实块设备读回需在目标 Linux 发行版上验证。不要拿装有数据的硬盘测试。
 
 ## 常见问题
