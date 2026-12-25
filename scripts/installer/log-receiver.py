@@ -32,14 +32,17 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import shutil
+import socket
 import ssl
 import stat
 import sys
 import tarfile
 import tempfile
+import threading
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -58,6 +61,19 @@ REQUIRED = ("meta.txt", "install.log", "dmesg.txt", "probe.txt")
 REPORT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 CFG = {"storage": "./received-logs", "token": ""}
+
+# ---- 连接/请求时长与并发上限（D1054 远程可用性加固）----
+# 旧版把 TLS 握手放在 serve_forever 主线程的 accept() 里（wrap_socket 默认
+# do_handshake_on_connect=True，监听 socket 又没有超时）：一条只建连、不发 ClientHello 的
+# TCP 连接就能把整个监听循环永远卡住，/healthz 与所有上传一起挂死。
+# 明文模式则既没有 Handler.timeout（无空闲超时）、也没有并发上限与请求总时长上限：
+# 只发半截请求头、或声明 32 MiB 只发 1 字节，线程与 32 MiB 请求体缓冲就被永久占住。
+# 下面五个默认值把每种占用都变成有界的（超限快速 503；到点 shutdown 让阻塞读立刻返回）。
+DEFAULT_MAX_CONNECTIONS = 64        # 全局同时在处理的连接数上限（含 TLS 握手/慢请求）
+DEFAULT_MAX_PER_IP = 16             # 单个源 IP 同时占用的连接数上限
+DEFAULT_HANDSHAKE_TIMEOUT = 10.0    # TLS 握手超时（秒）
+DEFAULT_IDLE_TIMEOUT = 30.0         # 单次读/写空闲超时（秒），慢请求头在无数据后由它踢掉
+DEFAULT_REQUEST_DEADLINE = 300.0    # 单个连接从接受到响应的总时长硬上限（秒）
 
 
 class ApiError(Exception):
@@ -367,8 +383,131 @@ def store_bundle(body, report_id, sha_header):
         shutil.rmtree(staging, ignore_errors=True)
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """有界并发 + TLS 握手在工作线程里做的 HTTP(S) 服务器（D1054）。
+
+    - 监听 socket 始终是明文 TCP：`ctx.wrap_socket(..., server_side=True)` 在旧版里由
+      `SSLSocket.accept()` 于 serve_forever 主线程同步握手，一个空闲 TCP 连接就能卡住 accept；
+      现在握手挪到 process_request_thread，并带 handshake_timeout；
+    - 全局 max_connections 与单源 IP max_per_ip 两道闸：超限不回业务、立即 503（TLS 未握手则直关）；
+    - 每个连接由 Handler 的总时长定时器兜底：到点 shutdown(SHUT_RDWR)，阻塞中的 read 立刻返回。
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 128
+
+    def __init__(self, server_address, request_handler, tls_context=None,
+                 max_connections=DEFAULT_MAX_CONNECTIONS, max_per_ip=DEFAULT_MAX_PER_IP,
+                 handshake_timeout=DEFAULT_HANDSHAKE_TIMEOUT,
+                 request_deadline=DEFAULT_REQUEST_DEADLINE):
+        self.tls_context = tls_context
+        self.max_connections = max_connections
+        self.max_per_ip = max_per_ip
+        self.handshake_timeout = handshake_timeout
+        self.request_deadline = request_deadline
+        self._slots = threading.BoundedSemaphore(max_connections)
+        self._peers = {}
+        self._peers_lock = threading.Lock()
+        super().__init__(server_address, request_handler)
+
+    def _release_slot(self, ip):
+        with self._peers_lock:
+            n = self._peers.get(ip, 0) - 1
+            if n > 0:
+                self._peers[ip] = n
+            else:
+                self._peers.pop(ip, None)
+        self._slots.release()
+
+    def _reject_overloaded(self, request):
+        # 明文连接回一个最短 503 让客户端/反代看得出是过载；TLS 尚未握手，发什么都是乱码，直接关。
+        if self.tls_context is None:
+            try:
+                request.settimeout(1.0)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                b"Connection: close\r\nRetry-After: 1\r\n"
+                                b"Content-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+        self.shutdown_request(request)
+
+    def process_request(self, request, client_address):
+        ip = client_address[0] if client_address else ""
+        with self._peers_lock:
+            if self._peers.get(ip, 0) >= self.max_per_ip or not self._slots.acquire(blocking=False):
+                over = True
+            else:
+                self._peers[ip] = self._peers.get(ip, 0) + 1
+                over = False
+        if over:
+            self._reject_overloaded(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            # 线程起不来（如线程数耗尽）也要归还槽位并关闭连接，不能让 accept 循环挂掉。
+            self._release_slot(ip)
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, client_address):
+        ip = client_address[0] if client_address else ""
+        conn = request
+        try:
+            if self.tls_context is not None:
+                request.settimeout(self.handshake_timeout)
+                try:
+                    conn = self.tls_context.wrap_socket(request, server_side=True)
+                except (OSError, ssl.SSLError, ValueError):
+                    self.shutdown_request(request)
+                    return
+            try:
+                self.finish_request(conn, client_address)
+            except Exception:
+                self.handle_error(conn, client_address)
+            finally:
+                self.shutdown_request(conn)
+        finally:
+            self._release_slot(ip)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "sy-log-receiver/1"
+    timeout = DEFAULT_IDLE_TIMEOUT  # StreamRequestHandler.setup() 会把它设成 socket 超时
+
+    def setup(self):
+        super().setup()
+        self._deadline_lock = threading.Lock()
+        self._conn_done = False
+        self._deadline_timer = None
+        deadline = getattr(self.server, "request_deadline", DEFAULT_REQUEST_DEADLINE)
+        if deadline and deadline > 0:
+            timer = threading.Timer(deadline, self._expire_request)
+            timer.daemon = True
+            self._deadline_timer = timer
+            timer.start()
+
+    def _expire_request(self):
+        # 到点从定时器线程 shutdown 连接：阻塞在 recv 上的读立即返回，线程与槽位随之释放。
+        # 覆盖慢请求头、慢请求体、慢响应写——任何阶段都不能把连接无限期占住。
+        # 与 finish() 共用一把锁：定时器线程正在 shutdown 时 finish() 会等它做完再返回，
+        # 连接随后才由 process_request_thread 关闭——不给「fd 刚 close 就被复用成新连接、
+        # 定时器 shutdown 到别人头上」留窗口。
+        with self._deadline_lock:
+            if self._conn_done:
+                return
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def finish(self):
+        with self._deadline_lock:
+            self._conn_done = True
+            timer = getattr(self, "_deadline_timer", None)
+            if timer is not None:
+                timer.cancel()
+        super().finish()
 
     def log_message(self, fmt, *args):  # 统一走一行式日志
         sys.stdout.write("[log-receiver] %s - %s\n" % (self.address_string(), fmt % args))
@@ -376,11 +515,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_json(self, code, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            # 对端已断开或连接已被总时长定时器 shutdown：写不出去不是服务端错误，安静关连接。
+            self.close_connection = True
+
+    def _request_path(self):
+        try:
+            return urlsplit(self.path).path
+        except ValueError:
+            return None
 
     def _authorized(self):
         token = CFG["token"]
@@ -398,14 +547,14 @@ class Handler(BaseHTTPRequestHandler):
         return hmac.compare_digest(got_bytes, want_bytes)
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        path = self._request_path()
         if path in ("/healthz", "/health"):
             self._send_json(200, {"ok": True, "service": "sy-log-receiver"})
         else:
             self._send_json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
-        path = urlsplit(self.path).path
+        path = self._request_path()
         if path != "/v1/install-logs":
             self._send_json(404, {"ok": False, "error": "not found"})
             return
@@ -423,9 +572,17 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             self._send_json(413, {"ok": False, "error": "body exceeds %d bytes" % MAX_BODY})
             return
-        body = self.rfile.read(length)
+        try:
+            body = self.rfile.read(length)
+        except (OSError, ValueError):
+            # 读请求体途中被总时长定时器 shutdown / 对端断开：这条连接直接结束，不再回写。
+            self.close_connection = True
+            return
         if len(body) != length:
+            # 短读：要么对端提前断开，要么连接已被总时长定时器 shutdown。回完 400 必须关连接，
+            # 不能让 keep-alive 循环拿半截请求体继续解析下一轮。
             self._send_json(400, {"ok": False, "error": "short body"})
+            self.close_connection = True
             return
         report_id = (self.headers.get("X-Sy-Report-Id") or "").strip()
         if not REPORT_ID_RE.match(report_id) or report_id in (".", ".."):
@@ -451,21 +608,45 @@ def main(argv=None):
                     help="Bearer token；空=不鉴权；默认取环境变量 SY_LOG_TOKEN")
     ap.add_argument("--tls-cert", default="", help="PEM 证书链路径；与 --tls-key 同给时直接提供 HTTPS")
     ap.add_argument("--tls-key", default="", help="PEM 私钥路径；与 --tls-cert 同给时直接提供 HTTPS")
+    ap.add_argument("--max-connections", type=int, default=DEFAULT_MAX_CONNECTIONS,
+                    help="同时在处理的连接数上限（默认 %d；超限立即 503）" % DEFAULT_MAX_CONNECTIONS)
+    ap.add_argument("--max-per-ip", type=int, default=DEFAULT_MAX_PER_IP,
+                    help="单个源 IP 同时占用的连接数上限（默认 %d）" % DEFAULT_MAX_PER_IP)
+    ap.add_argument("--handshake-timeout", type=float, default=DEFAULT_HANDSHAKE_TIMEOUT,
+                    help="TLS 握手超时秒数（默认 %g）" % DEFAULT_HANDSHAKE_TIMEOUT)
+    ap.add_argument("--idle-timeout", type=float, default=DEFAULT_IDLE_TIMEOUT,
+                    help="单次读/写空闲超时秒数（默认 %g）" % DEFAULT_IDLE_TIMEOUT)
+    ap.add_argument("--request-deadline", type=float, default=DEFAULT_REQUEST_DEADLINE,
+                    help="单个连接从接受到响应的总时长上限秒数（默认 %g）" % DEFAULT_REQUEST_DEADLINE)
     args = ap.parse_args(argv)
+    if args.max_connections < 1:
+        ap.error("--max-connections must be >= 1")
+    if args.max_per_ip < 1:
+        ap.error("--max-per-ip must be >= 1")
+    for _name in ("handshake_timeout", "idle_timeout", "request_deadline"):
+        _val = getattr(args, _name)
+        if not math.isfinite(_val) or _val <= 0:
+            ap.error("--%s must be a positive finite number" % _name.replace("_", "-"))
 
     CFG["storage"] = os.path.abspath(args.dir)
     CFG["token"] = args.token or ""
-    os.makedirs(CFG["storage"], exist_ok=True)
     if bool(args.tls_cert) != bool(args.tls_key):
         ap.error("--tls-cert and --tls-key must be given together")
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
+    os.makedirs(CFG["storage"], exist_ok=True)
     scheme = "http"
+    tls_ctx = None
     if args.tls_cert and args.tls_key:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(args.tls_cert, args.tls_key)
-        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls_ctx.load_cert_chain(args.tls_cert, args.tls_key)
         scheme = "https"
+    Handler.timeout = args.idle_timeout
+    # 监听 socket 不再 wrap：TLS 握手在 BoundedThreadingHTTPServer.process_request_thread 里做，
+    # 空闲 TCP 连接最多占一个 worker 槽 + handshake_timeout 秒，不会卡住 accept 循环。
+    httpd = BoundedThreadingHTTPServer(
+        (args.host, args.port), Handler, tls_context=tls_ctx,
+        max_connections=args.max_connections, max_per_ip=args.max_per_ip,
+        handshake_timeout=args.handshake_timeout, request_deadline=args.request_deadline)
     print("[log-receiver] listening on %s://%s:%d dir=%s auth=%s tls=%s" % (
         scheme, args.host, args.port, CFG["storage"],
         "on" if CFG["token"] else "off", "on" if scheme == "https" else "off"), flush=True)

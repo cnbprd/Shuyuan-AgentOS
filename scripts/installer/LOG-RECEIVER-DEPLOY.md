@@ -98,6 +98,26 @@ SY_LOG_TOKEN=<TOKEN> bash scripts/installer/upload-install-log.sh <report-dir>
 - 报告含 `dmesg.txt`，可能带磁盘序列号/UUID/MAC：存储盘与备份按内部敏感数据管理，不对外公开。
 - 建议限制：单请求 body ≤ 32 MiB（接收器内置）、解包 ≤ 64 MiB、成员 ≤ 200；接收器对 gzip 解压流另有硬上限（单次 `read` ≤ 1 MiB、累计解压 ≤ 72 MiB = 64 MiB 解包上限 + 8 MiB 头部/对齐余量），避免 GNU longname/PAX 扩展头在成员校验前按声明大小放大内存，超限返回 413；写入磁盘前做 sha256 校验（请求头 `X-Sy-Sha256` 不匹配返回 400）。
 
+### 5.1 连接与请求上限（2026-12-25，D1055 / CR-027）
+
+旧版只有 body/解压上限，没有连接与时间上限：TLS 直连形态下 `wrap_socket(listen_socket)` 的握手在
+`serve_forever` 主线程里做，一条只建连不发 ClientHello 的 TCP 连接就能卡死整个监听；明文形态没有
+空闲超时、并发上限与请求总时长上限，慢连接可永久占住线程与 32 MiB 请求体缓冲。现默认值（可用同名
+命令行参数覆盖）：
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `--max-connections` | 64 | 全局同时在处理的连接数上限（含 TLS 握手、慢请求）；超限明文回 `503 Service Unavailable` 并关连接，TLS 未握手直接关 |
+| `--max-per-ip` | 16 | 单个源 IP 同时占用的连接数上限；超限同样 503 |
+| `--handshake-timeout` | 10 s | TLS 握手超时（握手在工作线程执行，不再阻塞 accept） |
+| `--idle-timeout` | 30 s | 单次读/写空闲超时（慢请求头在无数据 30 s 后被踢掉） |
+| `--request-deadline` | 300 s | 单个连接从接受到响应的总时长硬上限（到点 `shutdown` 连接，线程与槽位释放） |
+
+边界：这些上限只挡单源慢连接与资源无界增长；**多 IP 分布式洪泛仍可打满 64 槽**——公网暴露请保持
+形态 A（反代负责限流/缓冲慢客户端），并把 `--request-deadline` 按链路速度调整（到点会掐掉超慢但合法的
+大包上传）。上传端 `upload-install-log.sh` 自 2026-12-25 起不再把 Bearer token 放进 curl 命令行
+（写到私有 TMP 下 0600 `curl.cfg`，由 `curl -K` 读取）。
+
 ## 6. 排障
 
 | 现象 | 排查 |
@@ -107,4 +127,5 @@ SY_LOG_TOKEN=<TOKEN> bash scripts/installer/upload-install-log.sh <report-dir>
 | 400 `sha256 mismatch` / `unsafe member path` / `member path (component) too long` / `too many members` / `missing or empty required file` / `corrupt tar.gz` | 报告包被改动、截断/损坏、条目/路径超限或非安装器产出，重新从 U 盘收集，勿编辑原始日志；上传脚本已提前拦截 >199 条目与 >20 MiB |
 | 413 `body exceeds` / `decompressed tar stream too large` | 报告异常过大（目录 > 20 MiB 上传脚本已先拒绝），或 tar 头/扩展头声明解压体积超限（单次读取 >1 MiB 或累计解压 >72 MiB）；检查日志是否暴涨或包是否为安装器产出 |
 | 502/504 | 反代连不上 `127.0.0.1:8080`：`systemctl status sy-log-receiver`、`journalctl -u sy-log-receiver` |
+| 503 `Service Unavailable` | 连接数超过上限（默认全局 64 / 单 IP 16）或慢连接占满槽位：等几秒重试；频繁出现说明被刷或 `--max-connections` 太小 |
 | 脚本 exit 4 且重试 3 次 | 网络不通/服务未起/TLS 失败；看 `curl` 报错与接收器日志 |

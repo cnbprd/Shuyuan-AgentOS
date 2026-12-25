@@ -906,3 +906,65 @@ Child process shuyuan_guard_native(pid 179)  exit with code : 0
 2026-12-10 用 QEMU 8.1.5 + LoongArch EDK2 实际加载 `release/7a2000-stage1-boot-20261209/vmlinux.efi`，串口出现 `EFI stub`、`Linux version 6.6.76`、`Run /init` 和 init 第一阶段；失败点是测试盘没有 `nvme0n1p2/p3/p7`，不是 EFI 镜像格式。证据归档：`release/7a2000-stage1-boot-20261209/qemu-efi-boot-20261210.log`。
 
 `[本机 QEMU 实测]` 置信度 10/10；真机是否因固件/内存映射/28.7 MB 镜像加载失败仍未验证，不能由 QEMU 结果外推。
+
+## CR-027（2026-12-25）：log-receiver 远程可用性漏洞——一条空闲 TCP 连接卡死 TLS 监听 / 慢连接永久占线程与 32 MiB 缓冲
+
+> **2026-12-25 关闭（CR-027）：安装失败日志归集端（`scripts/installer/log-receiver.py`）的两条远程 DoS 面**
+>
+> ① **TLS 直连形态（部署指南形态 B）**：旧版 `httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)`
+> 之后，`SSLSocket.accept()` 在 `serve_forever` 主线程里同步执行 TLS 握手
+> （`do_handshake_on_connect=True`，监听 socket 又没有超时）。一条只建连、不发 ClientHello 的
+> 普通 TCP 连接就让 accept 循环永远阻塞：`GET /healthz` 与全部上传一起挂死，直到该连接断开。
+> ② **明文形态**：`Handler.timeout` 未设（`StreamRequestHandler.setup()` 不设 socket 超时），
+> `ThreadingHTTPServer` 对连接数没有上限，也没有从接受到响应的总时长上限——只发半截请求头
+> （`GET /healthz HTTP/1.1\r\nHost: x\r\n` 后停住）就永久占住一个线程；
+> `POST` 声明 `Content-Length: 33554432` 只发 1 字节就永久占住线程与 32 MiB 请求体缓冲。
+>
+> 修法（`log-receiver.py` 新增 `BoundedThreadingHTTPServer` + `Handler` 生命周期钩子）：
+> - 监听 socket **始终明文**，TLS 握手挪到 `process_request_thread`，先 `settimeout(--handshake-timeout)`
+>   再 `wrap_socket(..., server_side=True)`，握手失败/超时只关这条连接，accept 循环不受影响；
+> - `--max-connections`（默认 64）全局信号量 + `--max-per-ip`（默认 16）计数：超限不回业务，
+>   明文连接回最短 `503 Service Unavailable` 并关，TLS 未握手直接关；线程起不来也归还槽位；
+> - `Handler.timeout = --idle-timeout`（默认 30 s，单次读/写空闲超时）；
+> - `Handler.setup()` 起 `threading.Timer(--request-deadline)`（默认 300 s），到点 `connection.shutdown(SHUT_RDWR)`
+>   让阻塞中的 recv 立刻返回（覆盖慢请求头/慢请求体/慢响应写），`finish()` 取消定时器；
+> - `_send_json` 吞 `OSError` 并标记 `close_connection`；读请求体 `OSError` 静默关连接、短读回 400 后强制关连接；
+>   `urlsplit` 非法路径（`ValueError`）回 400；四个新参数：正整数 / 有限正数校验。
+>
+> 证据（WSL Ubuntu 22.04 / Python 3.10.12，`d1054_logrx_dos_test.py` + `d1054_e2e_upload.sh`，45 项 PASS / 0 FAIL）：
+> 旧版副本复现 8/8——T1 一条空闲 TLS 连接后 `/healthz` 两次 timeout（3.00 s / 2.00 s），关掉空闲连接后
+> 0.00 s 恢复 200；T2 4 条半截请求头线程 +4 且 2.5 s 后仍 +4；T3 32 MiB 慢请求体线程 +1 一直占住。
+> 修复版 24/24——T1 `/healthz` 0.00 s 200、空闲 TLS 连接按 `--handshake-timeout 1` 被关（closed=True dt=0.30 s）；
+> T2 线程 +8 → +0（`--idle-timeout 1`）；T3 线程 +2 → +0（`--request-deadline 2`）；
+> T4 `--max-connections 2 --max-per-ip 1`：同 IP 第 2 条 0.00 s 503、另一 IP 200、全局满后第三 IP 0.00 s 503、关掉后 200；
+> T5 401/401/201/200 already-exists/409/400/400/200 语义不变；T6 TLS 上传 201 + 重放 200。
+> 真实 `upload-install-log.sh` 端到端 7/7（http 201 → 重放 200 → `/healthz` 200；https 自签 CA + `SY_LOG_CACERT` 201 落盘；
+> 不配 CA rc=4）。
+>
+> 残余边界（明确不声明）：只挡单源慢连接与资源无界增长——**多 IP 分布式洪泛仍可打满 64 槽**，
+> 公网暴露仍应走形态 A 反代（限流/缓冲慢客户端）；默认值（10 s / 30 s / 300 s / 64 / 16）未在真实慢链路做
+> 误杀评估，`--request-deadline` 到点会掐掉超慢但合法的大包上传；未在 systemd/公网环境实跑；
+> `log-receiver.service` 未改（默认值内置）；未重打包安装镜像。
+>
+> 复核线索：`scripts/installer/LOG-RECEIVER-DEPLOY.md` §5.1；`CHANGELOG.md` D1055 首条；`45-真机试跑前系统预检报告.md` §7.53。
+
+## CR-028（2026-12-25）：upload-install-log.sh 把 Bearer token 放进 curl 命令行（CWE-214）
+
+> **2026-12-25 关闭（CR-028）：凭据在进程参数里对同机任意本地用户可读**
+>
+> 旧版 `upload-install-log.sh` 的 http 后端用 `CURL_ARGS+=(-H "Authorization: Bearer $TOKEN")`
+> 传 token：curl 进程存活期间（`--max-time 180` × 最多 3 次尝试）token 在 `ps` 与
+> `/proc/<pid>/cmdline` 里明文可见（Linux 默认 `hidepid=0`，同机任何本地用户可读）。
+>
+> 修法：token 写进 `mktemp -d` 私有 TMP 目录下的 `curl.cfg`（`umask 077`，实测 mode 600），
+> 由 `curl -K "$CURL_CFG"` 读取；token 含任意控制字符（含 CR/LF）直接 `ERROR: SY_LOG_TOKEN contains
+> control characters` rc=2 拒绝（防配置文件行注入）；`\` 与 `"` 按 curl 配置语法转义；`trap` 退出时
+> `rm -rf "$TMP"` 原样清理。
+>
+> 证据（6 项 PASS）：旧版 `/proc/*/cmdline` 扫描 HIT curl；新版 NONE；运行中 `curl.cfg` mode=600；
+> 换行 token rc=2 被拒；含 `"` 与 `\` 的 token 转义后上传 201 并落盘；真实 `upload-install-log.sh`
+> http 201 / 重放 200 / https 自签 CA 201 / 不配 CA rc=4 均保持。
+>
+> 残余边界：仅本机 WSL 实测；token 仍经环境变量传入（父进程环境同 UID 可读，不属本缺陷）；
+> `ENDPOINT` 若内嵌 URL 凭据（`https://user:pass@host/`）仍在 argv，文档未建议这样用；
+> Windows `collect-install-log.ps1` 路径未改（其调用 WSL 上传脚本，已随之受益）。

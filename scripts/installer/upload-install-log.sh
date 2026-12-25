@@ -243,7 +243,25 @@ case "$BACKEND" in
             -H "Idempotency-Key: $BUNDLE_SHA"
             --data-binary "@$BUNDLE")
         if [ -n "$TOKEN" ]; then
-            CURL_ARGS+=(-H "Authorization: Bearer $TOKEN")
+            # D1054：Bearer token 不再放进 curl 命令行——`ps`/`/proc/<pid>/cmdline` 对同机
+            # 任意本地用户可读，180 秒超时 × 3 次重试期间凭据一直摊在进程表里（CWE-214）。
+            # 改写到本次私有 TMP（mktemp -d，0700）下的 0600 curl 配置文件，由 `curl -K` 读取。
+            # token 含 CR/LF/其他控制字符直接拒绝（防配置文件行注入）；引号与反斜杠按 curl
+            # 配置语法转义。
+            case "$TOKEN" in
+                *[[:cntrl:]]*)
+                    echo "ERROR: SY_LOG_TOKEN contains control characters" >&2
+                    exit 2
+                    ;;
+            esac
+            TOKEN_ESC=${TOKEN//\\/\\\\}
+            TOKEN_ESC=${TOKEN_ESC//\"/\\\"}
+            CURL_CFG="$TMP/curl.cfg"
+            ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$TOKEN_ESC" > "$CURL_CFG" ) || {
+                echo "ERROR: cannot write curl config for bearer token" >&2
+                exit 2
+            }
+            CURL_ARGS+=(-K "$CURL_CFG")
         fi
         if [ -n "$CACERT" ]; then
             CURL_ARGS+=(--cacert "$CACERT")
