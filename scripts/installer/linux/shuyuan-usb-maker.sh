@@ -25,6 +25,9 @@ CHECK_IMAGE=0
 GUI=0
 ALLOW_NON_USB=0
 LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/shuyuan-usb-maker/usb-maker.log}"
+# pkexec 提权子进程钉住的日志 fd（"9"）：通过 stat -L /proc/self/fd/9 复核过属主/类型后，
+# 后续所有日志只写这个 fd，不再按路径重开（CR-035，防校验后换符号链接的 TOCTOU）。
+LOG_FD=""
 GUI_ACTIVE=0
 GUI_ZENITY=""
 
@@ -79,13 +82,38 @@ log_file_setup() {
   # pkexec 提权子进程（PKEXEC_UID 为调用者 uid）只认「调用者自己的普通文件」作为 --log：
   # 不是普通文件、是符号链接、属主不是 PKEXEC_UID、或尚不存在 → 丢弃文件日志（只留 stderr），
   # 防止 root 子进程被环境变量/参数引导去向 root 属主文件或任意路径写日志。
+  #
+  # CR-035：路径级校验只做一次是不够的 —— 同 uid 进程在 root 校验通过之后把日志路径换成
+  # 指向任意文件的符号链接，旧的 log() 再按路径 `>>` 重开/`chmod 600` 就会跟着写到 root 属主文件。
+  # 所以这里校验通过后立刻把文件打开成 fd 9 钉住，并以 /proc/self/fd/9 复核真正打开的对象
+  # （属主 == PKEXEC_UID、普通文件；不信任路径名）；chmod 与后续日志都只针对该 fd。
   if [[ -n "${LOG_FILE}" && "${EUID}" -eq 0 && "${PKEXEC_UID:-}" =~ ^[1-9][0-9]*$ ]]; then
     if [[ -L "${LOG_FILE}" || ! -f "${LOG_FILE}" || "$(stat -c '%u' -- "${LOG_FILE}" 2>/dev/null)" != "${PKEXEC_UID}" ]]; then
       local bad_log="${LOG_FILE}"
       LOG_FILE=""
+      LOG_FD=""
       warn "忽略不安全的日志路径（须为调用者所有的普通文件）: ${bad_log}"
       return 0
     fi
+    if ! { exec 9>>"${LOG_FILE}"; } 2>/dev/null; then
+      LOG_FILE=""
+      LOG_FD=""
+      warn "无法打开日志文件（已丢弃文件日志）"
+      return 0
+    fi
+    local fd_uid="" fd_type=""
+    fd_uid="$(stat -L -c '%u' /proc/self/fd/9 2>/dev/null || true)"
+    fd_type="$(stat -L -c '%F' /proc/self/fd/9 2>/dev/null || true)"
+    if [[ "${fd_uid}" != "${PKEXEC_UID}" || ( "${fd_type}" != "regular file" && "${fd_type}" != "regular empty file" ) ]]; then
+      exec 9>&-
+      LOG_FILE=""
+      LOG_FD=""
+      warn "忽略不安全的日志路径（打开对象不是调用者所有的普通文件）"
+      return 0
+    fi
+    chmod 600 /proc/self/fd/9 2>/dev/null || true
+    LOG_FD="9"
+    return 0
   fi
   if [[ -n "${LOG_FILE}" ]]; then
     mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
@@ -100,7 +128,9 @@ log() {
   msg="$*"
   line="[${ts}] ${msg}"
   printf '%s\n' "${line}" >&2
-  if [[ -n "${LOG_FILE}" ]]; then
+  if [[ -n "${LOG_FD}" ]]; then
+    printf '%s\n' "${line}" >&"${LOG_FD}" 2>/dev/null || true
+  elif [[ -n "${LOG_FILE}" ]]; then
     printf '%s\n' "${line}" >> "${LOG_FILE}" 2>/dev/null || true
   fi
 }
