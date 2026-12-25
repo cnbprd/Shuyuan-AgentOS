@@ -7,6 +7,7 @@
 # 多盘选择分支: MULTI_NVME=1 bash scripts/installer/qemu-install-smoke.sh
 # 取消确认负向回归: CANCEL_CHECK=1 bash scripts/installer/qemu-install-smoke.sh
 # 小容量盘预检负向回归: SMALL_DISK_CHECK=1 bash scripts/installer/qemu-install-smoke.sh
+# 4Kn 目标盘预检负向回归: FOURKN_CHECK=1 bash scripts/installer/qemu-install-smoke.sh
 set -euo pipefail
 
 arg_fail() {
@@ -50,13 +51,13 @@ reject_path_chars() {
         *,*) arg_fail "environment variable $n path must not contain commas" ;;
     esac
 }
-for v in OUT_DIR USB WORK_DIR LOG_DIR MULTI_NVME CANCEL_CHECK SMALL_DISK_CHECK USB_COPY INSTALL_TIMEOUT BOOT_TIMEOUT TARGET_GIB; do
+for v in OUT_DIR USB WORK_DIR LOG_DIR MULTI_NVME CANCEL_CHECK SMALL_DISK_CHECK FOURKN_CHECK USB_COPY INSTALL_TIMEOUT BOOT_TIMEOUT TARGET_GIB; do
     reject_env "$v"
 done
 for v in OUT_DIR USB WORK_DIR LOG_DIR; do
     reject_path_chars "$v"
 done
-for v in MULTI_NVME CANCEL_CHECK SMALL_DISK_CHECK USB_COPY INSTALL_TIMEOUT BOOT_TIMEOUT TARGET_GIB; do
+for v in MULTI_NVME CANCEL_CHECK SMALL_DISK_CHECK FOURKN_CHECK USB_COPY INSTALL_TIMEOUT BOOT_TIMEOUT TARGET_GIB; do
     reject_control_chars "$v"
 done
 for cmd in python3 realpath awk mktemp stat sync mv cp mkdir chmod; do
@@ -65,6 +66,7 @@ done
 if [ "${MULTI_NVME+x}" != "x" ]; then MULTI_NVME=0; fi
 if [ "${CANCEL_CHECK+x}" != "x" ]; then CANCEL_CHECK=0; fi
 if [ "${SMALL_DISK_CHECK+x}" != "x" ]; then SMALL_DISK_CHECK=0; fi
+if [ "${FOURKN_CHECK+x}" != "x" ]; then FOURKN_CHECK=0; fi
 if [ "${USB_COPY+x}" != "x" ]; then USB_COPY=1; fi
 if [ "${INSTALL_TIMEOUT+x}" != "x" ]; then INSTALL_TIMEOUT=1800; fi
 if [ "${BOOT_TIMEOUT+x}" != "x" ]; then BOOT_TIMEOUT=180; fi
@@ -78,11 +80,11 @@ validate_bool() {
         *) arg_fail "environment variable $n must be 0 or 1 (got: $val)" ;;
     esac
 }
-for v in MULTI_NVME CANCEL_CHECK SMALL_DISK_CHECK USB_COPY; do
+for v in MULTI_NVME CANCEL_CHECK SMALL_DISK_CHECK FOURKN_CHECK USB_COPY; do
     validate_bool "$v"
 done
-if [ $((MULTI_NVME + CANCEL_CHECK + SMALL_DISK_CHECK)) -gt 1 ]; then
-    arg_fail "MULTI_NVME=1, CANCEL_CHECK=1 and SMALL_DISK_CHECK=1 are mutually exclusive"
+if [ $((MULTI_NVME + CANCEL_CHECK + SMALL_DISK_CHECK + FOURKN_CHECK)) -gt 1 ]; then
+    arg_fail "MULTI_NVME=1, CANCEL_CHECK=1, SMALL_DISK_CHECK=1 and FOURKN_CHECK=1 are mutually exclusive"
 fi
 
 is_pos_int() {
@@ -112,6 +114,8 @@ fi
 if [ "${WORK_DIR+x}" != "x" ]; then
     if [ "$SMALL_DISK_CHECK" = "1" ]; then
         WORK_DIR=/tmp/sy-qemu-smoke-small
+    elif [ "$FOURKN_CHECK" = "1" ]; then
+        WORK_DIR=/tmp/sy-qemu-smoke-4kn
     elif [ "$CANCEL_CHECK" = "1" ]; then
         WORK_DIR=/tmp/sy-qemu-smoke-cancel
     elif [ "$MULTI_NVME" = "1" ]; then
@@ -123,6 +127,8 @@ fi
 if [ "${LOG_DIR+x}" != "x" ]; then
     if [ "$SMALL_DISK_CHECK" = "1" ]; then
         LOG_DIR=$OUT_DIR/qemu-smoke-small
+    elif [ "$FOURKN_CHECK" = "1" ]; then
+        LOG_DIR=$OUT_DIR/qemu-smoke-4kn
     elif [ "$CANCEL_CHECK" = "1" ]; then
         LOG_DIR=$OUT_DIR/qemu-smoke-cancel
     elif [ "$MULTI_NVME" = "1" ]; then
@@ -241,6 +247,7 @@ PY_ARGS=(--usb "$USB_RUN" --work-dir "$WORK_DIR" --target-gib "$TARGET_GIB"
 [ "$MULTI_NVME" = "1" ] && PY_ARGS+=(--multi-disk)
 [ "$CANCEL_CHECK" = "1" ] && PY_ARGS+=(--cancel-check)
 [ "$SMALL_DISK_CHECK" = "1" ] && PY_ARGS+=(--small-disk-check)
+[ "$FOURKN_CHECK" = "1" ] && PY_ARGS+=(--4kn-check)
 set +e
 python3 "$SCRIPT_DIR/qemu_install_smoke.py" "${PY_ARGS[@]}"
 rc=$?
