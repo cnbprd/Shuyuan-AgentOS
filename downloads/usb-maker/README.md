@@ -1,10 +1,12 @@
 # 枢元 OS 安装 U 盘制作工具（Windows · Linux · macOS · OpenHarmony）
 
-把 `shuyuan-install-usb.img` 原样写入 U 盘整盘（**GPT + UEFI (non-CSM) + DD raw 模式**），供龙芯 3A6000（UEFI，关闭 Secure Boot 与 CSM）从 U 盘启动枢元 OS 安装器。所有平台均只枚举 USB/外接整盘、拒绝系统盘、写入前提醒、输入大写 `INSTALL` 二次确认、默认写后读回 SHA-256 校验。
+把 `shuyuan-install-usb.img` 原样写入 U 盘整盘（**GPT + UEFI (non-CSM) + DD raw 模式**），供龙芯 3A6000（UEFI，关闭 Secure Boot 与 CSM）从 U 盘启动枢元 OS 安装器。所有平台均只枚举 USB/外接整盘、拒绝系统盘、写入前白话朱砂确认（默认焦点【止 · 取消】）、默认写后读回 SHA-256 校验（Windows `--classic` 原表单与 OpenHarmony v2.1.1 仍保留 `INSTALL` 确认词）。
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
-> **2026-12-25 深夜重打包（二）**：Linux 包升 **v2.2.0**——`--gui`（zenity）改造成「铸简台」四幕小白向导（选玉→验卷→铭刻→封验）：白话主流程、`/dev/sdX` 等工程术语不进弹窗、选盘只列 USB 整盘（系统盘/非 U 盘不出现）、朱砂确认默认焦点【止 · 取消】、失败白话 + 诊断码 E01–E09 +【重试】【换一个 U 盘】【安全退出】；新增 `test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩）62 PASS / 0 FAIL。**该测试是无头 mock，不是真实 Linux 桌面 zenity 实测**。旧 v2.1.2 Linux 包已从下载目录移除（`release/installer/linux/` 留档）。同日早些时候：Windows exe 升 **v2.1.1**——「铸简台」四幕小白向导设为**默认入口**（`--classic` 回原表单），新增制作中太极微动、失败页【保存诊断】（写本地 `%LOCALAPPDATA%\ShuyuanUsbMaker\diag\`，不上传）、`--no-elevate` 界面冒烟开关；并以真实窗体在真机枚举到 aigo U312（约 62.9 GB，自动选中）与系统盘锁定，点击【下一步】进入镜像校验幕、Esc 安全退出（未写盘）。v2.1.0 引入的铸简台与 v2.0.6 加固全部保留。**macOS 包仍为 v2.1.2**，**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
+> **2026-12-25 深夜重打包（三）**：macOS 包升 **v2.2.0**——`ShuyuanUsbMaker.app` 的图形流程改造成「铸简台」四幕小白向导（选玉→验卷→铭刻→封验）：`choose from list` 只列外接物理整盘且不显示 `/dev/diskN`（单盘预选、多盘必须点选）、镜像校验白话提示可改选、朱砂确认默认按钮【止 · 取消】、失败白话 + 诊断码 E01–E09 +【重试】【换一个 U 盘】【安全退出】；新增 `test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩）**74 PASS / 0 FAIL**，**该测试是无头 mock，不是真实 macOS 实测**。旧 v2.1.2 macOS 包已从下载目录移除（`release/installer/macos/` 留档）。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
+
+> **2026-12-25 深夜重打包（二）**：Linux 包升 **v2.2.0**——`--gui`（zenity）改造成「铸简台」四幕小白向导（选玉→验卷→铭刻→封验）：白话主流程、`/dev/sdX` 等工程术语不进弹窗、选盘只列 USB 整盘（系统盘/非 U 盘不出现）、朱砂确认默认焦点【止 · 取消】、失败白话 + 诊断码 E01–E09 +【重试】【换一个 U 盘】【安全退出】；新增 `test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩）62 PASS / 0 FAIL。**该测试是无头 mock，不是真实 Linux 桌面 zenity 实测**。旧 v2.1.2 Linux 包已从下载目录移除（`release/installer/linux/` 留档）。同日早些时候：Windows exe 升 **v2.1.1**——「铸简台」四幕小白向导设为**默认入口**（`--classic` 回原表单），新增制作中太极微动、失败页【保存诊断】（写本地 `%LOCALAPPDATA%\ShuyuanUsbMaker\diag\`，不上传）、`--no-elevate` 界面冒烟开关；并以真实窗体在真机枚举到 aigo U312（约 62.9 GB，自动选中）与系统盘锁定，点击【下一步】进入镜像校验幕、Esc 安全退出（未写盘）。v2.1.0 引入的铸简台与 v2.0.6 加固全部保留。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。
 
 ## 下载
 
@@ -13,7 +15,7 @@
 | Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 100,864 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
 | Linux | [`shuyuan-usb-maker-linux-v2.2.0.tar.gz`](shuyuan-usb-maker-linux-v2.2.0.tar.gz) | v2.2.0 · 43,807 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权；含 `.desktop` 与安装脚本 |
-| macOS 11+ | [`shuyuan-usb-maker-macos-v2.1.2.zip`](shuyuan-usb-maker-macos-v2.1.2.zip) | v2.1.2 · 118,721 B | `ShuyuanUsbMaker.app`（Bash + osascript + Perl 校验器），未签名未公证 |
+| macOS 11+ | [`shuyuan-usb-maker-macos-v2.2.0.zip`](shuyuan-usb-maker-macos-v2.2.0.zip) | v2.2.0 · 123,015 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + Perl 校验器），未签名未公证 |
 | OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | v2.1.1 · 252,279 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
 
 每个下载包旁均有同名 `.sha256` 校验文件：
@@ -22,7 +24,7 @@
 | :--- | :--- |
 | `shuyuan-usb-maker.exe`（v2.1.1） | `8bdcee9aad80676d8b17fbc91e757a7efebdc8ae510451ba752a954e992cdce0` |
 | `shuyuan-usb-maker-linux-v2.2.0.tar.gz` | `fd8017c713c51e25a09c5d4df442df0c415d06281a8c609bf123e2d440bde21a` |
-| `shuyuan-usb-maker-macos-v2.1.2.zip` | `482d7d0914d4dd61c58afbbe00aa2afc32396542c75d72ea72377536863e92d3` |
+| `shuyuan-usb-maker-macos-v2.2.0.zip` | `87d9cbb6a69e3bcd65fd5949aa95db867ac8823d183e23fdfefecbf04b1bb1f8` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |
 
 校验下载是否完整：
@@ -35,10 +37,10 @@ Get-FileHash .\shuyuan-usb-maker.exe -Algorithm SHA256
 ```bash
 # Linux / macOS
 sha256sum -c shuyuan-usb-maker-linux-v2.2.0.tar.gz.sha256
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.2.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.2.0.zip.sha256
 ```
 
-- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.1.1（Windows）/ v2.1.2（macOS）/ v2.2.0（Linux）尚未创建 Release。
+- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.1.1（Windows）/ v2.2.0（Linux、macOS）尚未创建 Release。
 
 ## 各平台用法
 
@@ -76,13 +78,15 @@ shuyuan-usb-maker --gui      # 铸简台四幕向导（需要 zenity）；无 ze
 - 测试：`test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩）62 PASS / 0 FAIL；**未在真实 Linux 桌面 + 真 U 盘实测 GUI/写入，zenity 弹窗外观与按钮行为待真机验证**。
 - 详见 [`scripts/installer/linux/README.md`](../../scripts/installer/linux/README.md)。
 
-### macOS 11+（v2.1.2）
+### macOS 11+（v2.2.0）
 
-1. 解压 `shuyuan-usb-maker-macos-v2.1.2.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
+1. 解压 `shuyuan-usb-maker-macos-v2.2.0.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
 2. 首次打开未签名应用：右键 → 打开 → 确认打开；或执行 `xattr -dr com.apple.quarantine ShuyuanUsbMaker.app`。
-3. 应用流程：启动警告（含关闭 Secure Boot 与 CSM 提示）→ 选择 `.img` → 内置 Perl 校验器校验（SHA-256、GPT 主/备头 CRC32、分区表项 CRC32、p1 `EF00`）→ `diskutil list external physical` 枚举外接整盘 → 选择目标盘 → 写入前再次提醒（摘要含上机启动提示）→ 输入 `INSTALL` → 管理员授权（`osascript ... with administrator privileges`）→ `diskutil unmountDisk force` + `dd` 写 `/dev/rdiskN` → `shasum -a 256` 读回校验 → `diskutil list` 检查 `1: EFI EFI` → 成功后 `diskutil eject` 并提示“制作完成”。
-4. 未签名、未公证；尚未在真实 macOS + 真 U 盘上实测 GUI 写入（已在 WSL 做脚本语法与稀疏 fixture 校验测试）。
-5. 详见 [`scripts/installer/macos/README.md`](../../scripts/installer/macos/README.md)。
+3. **铸简台四幕（双击即进入）**：**选择 U 盘**（选玉；`choose from list` 只列 `diskutil list external physical` 的外接物理整盘，列表只显示“型号 — 容量”，`/dev/diskN` 不进弹窗；只有一个可用盘时默认已选中，多个盘必须自己点选；无盘提示“未发现可用的 U 盘”可点【刷新】）→ **选择安装镜像**（验卷；自动找到 `shuyuan-install-usb.img` 先校验，通过显示“镜像检查通过”，坏了白话提示并可【选择其他镜像…】；校验走内置 Perl 校验器：SHA-256、GPT 主/备头 CRC32、分区表项 CRC32、p1 EF00）→ **开始制作**（铭刻；朱砂警示“将清空这只 U 盘的全部数据，而且无法恢复”，**默认按钮【止 · 取消】**，必须亲自点【准 · 开始制作】；随后 `osascript ... with administrator privileges` 弹系统授权框；**注意：macOS 无实时进度条，授权后同步写入，期间请勿拔出 U 盘或关闭程序**）→ **制作完成**（封验；提权子进程 `diskutil unmountDisk force` + `dd if=镜像 of=/dev/rdiskN bs=1048576` + `sync` + `head -c <镜像字节> /dev/rdiskN | shasum -a 256` 读回比对 + `diskutil list` 检查 `1: EFI EFI` 全通过才显示“启动盘已就绪，请拔出 U 盘”，可【完成】或【再做一个】，随后 `diskutil eject`）。
+4. **失败兜底**：预检（非外接整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码 E01–E09，三选一【重试】【换一个 U 盘】【安全退出】（默认【安全退出】）。弹窗不出现 `/dev/diskN`、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI、Secure Boot 等工程术语。
+5. 命令行（保留）：`--version`、`--list`、`--check-image <image>`；提权入口 `--elevated-write --device --image --log --sha --size --device-id`（必须带确认阶段三份快照）。
+6. 测试：`test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩，T1–T9）**74 PASS / 0 FAIL**；**未在真实 macOS + 真 U 盘上实测 GUI/写入，`choose from list` / `display alert` 外观与 `do shell script ... with administrator privileges` 授权流程待真机验证**。
+7. 详见 [`scripts/installer/macos/README.md`](../../scripts/installer/macos/README.md)。
 
 ### OpenHarmony（v2.1.1，未签名 HAP）
 
@@ -98,7 +102,7 @@ shuyuan-usb-maker --gui      # 铸简台四幕向导（需要 zenity）；无 ze
 - 本工具**不包含** `shuyuan-install-usb.img` 安装镜像；镜像需另行获取，并以镜像旁路 `.sha256` 为准（写盘前工具会强制比对）。镜像 p1 的 FAT32 根目录已内置 `.VolumeIcon.ico` + `autorun.inf`（卷标 `SHUYUAN_OS`），用新版镜像写盘后 Windows 资源管理器会显示枢元主标；旧盘需重新写入才生效。
 - 写入必须保持 **GPT 分区表**、目标机 UEFI 选带 `UEFI:` 前缀的 U 盘；关闭 Secure Boot 与 CSM。镜像未签名，开启 Secure Boot 会拒绝启动。
 - Windows exe 与 macOS app 均未做代码签名；Linux 为脚本包；OpenHarmony 为未签名 HAP。
-- 实现边界：Linux 未在真实桌面 + 真 U 盘实测 GUI/写入（铸简台仅无头 mock zenity 流程测试）；macOS 未在真实 macOS 实测；OpenHarmony 未在真机 + 真 U 盘实测（模拟器无真实 USB 大容量设备）。
+- 实现边界：Linux 未在真实桌面 + 真 U 盘实测 GUI/写入（铸简台仅无头 mock zenity 流程测试）；macOS 未在真实 macOS 实测（铸简台仅无头 mock osascript 流程测试）；OpenHarmony 未在真机 + 真 U 盘实测（模拟器无真实 USB 大容量设备）。
 
 ## 更多
 

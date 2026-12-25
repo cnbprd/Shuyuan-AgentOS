@@ -2,17 +2,20 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.2）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.2.0：「铸简台」四幕小白向导）
 # 双击 .app 启动：osascript 弹窗 + diskutil 枚举外接整盘 + raw DD 写入 + 读回 SHA-256 校验。
 # 镜像校验优先使用内置 Perl 校验器（macOS 自带 /usr/bin/perl），无 Perl 时降级为 shasum + GPT 签名检查。
 # 本脚本不使用任何第三方依赖；写入通过 osascript “以管理员身份运行” 提权。
 set -u
 
-VERSION="2.1.2"
+VERSION="2.2.0"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RES_DIR="$(cd "${HERE}/../Resources" 2>/dev/null && pwd || echo "${HERE}")"
 SELF="${HERE}/$(basename "$0")"
 VERIFY_PL="${RES_DIR}/shuyuan-verify-image.pl"
+# 工具路径可被环境变量覆盖（只在无头流程测试里注入 mock；正式运行保持系统默认）。
+OSASCRIPT="${SHUYUAN_OSASCRIPT:-osascript}"
+DISKUTIL="${SHUYUAN_DISKUTIL:-/usr/sbin/diskutil}"
 
 # 可在调用前用环境变量覆盖；提权子进程通过 --log 显式传入同一路径。
 LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${HOME}/Library/Logs/ShuyuanUsbMaker/usb-maker.log}"
@@ -34,7 +37,7 @@ usage() {
 枢元 OS 安装 U 盘制作工具 — macOS 版
 
 用法:
-  在访达中双击 ShuyuanUsbMaker.app（图形界面）
+  在访达中双击 ShuyuanUsbMaker.app（「铸简台」四幕向导：选择 U 盘 → 选择安装镜像 → 开始制作 → 制作完成）
   ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version
   ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --list
   ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <image>
@@ -65,46 +68,67 @@ log_warn() { log_line "WARN $*"; }
 log_fail() { log_line "FAIL $*"; }
 die() { log_fail "$*"; exit 1; }
 
-# ---------------- AppleScript GUI helpers ----------------
-as_confirm() {
-  # $1 title, $2 message, $3 okLabel; 输出 OK 或 CANCEL
-  osascript - "$1" "$2" "$3" <<'APPLESCRIPT' 2>/dev/null
+# ---------------- AppleScript GUI helpers（铸简台） ----------------
+# 文案与按钮一律通过 argv 传给 AppleScript，脚本正文只做机械的 display alert / choose from list，
+# 不把任何用户可读文本拼进 AppleScript 源码（避免引号/反斜杠注入）。退出码沿用 0=正常。
+
+as_choice() {
+  # $1 kind: warning|informational|critical；$2 title；$3 message；$4 默认按钮；其后 2–3 个按钮文案
+  # 输出：被点击的按钮文案；关窗/取消（error -128）输出 __CANCEL__
+  local kind="$1" title="$2" msg="$3" defbtn="$4"
+  shift 4
+  "${OSASCRIPT}" - "${kind}" "${title}" "${msg}" "${defbtn}" "$@" <<'APPLESCRIPT' 2>/dev/null
 on run argv
-  set t to item 1 of argv
-  set m to item 2 of argv
-  set okLabel to item 3 of argv
+  set k to item 1 of argv
+  set t to item 2 of argv
+  set m to item 3 of argv
+  set d to item 4 of argv
+  set btns to items 5 thru -1 of argv
   try
-    set res to button returned of (display alert t message m as warning buttons {"取消", okLabel} default button "取消")
-    if res is okLabel then
-      return "OK"
+    if k is "critical" then
+      set r to display alert t message m as critical buttons btns default button d
+    else if k is "informational" then
+      set r to display alert t message m as informational buttons btns default button d
+    else
+      set r to display alert t message m as warning buttons btns default button d
     end if
-    return "CANCEL"
+    return button returned of r
   on error number -128
-    return "CANCEL"
+    return "__CANCEL__"
   end try
 end run
 APPLESCRIPT
 }
 
-as_alert() {
-  # $1 kind: informational | critical ; $2 title, $3 message
-  osascript - "$1" "$2" "$3" <<'APPLESCRIPT' >/dev/null 2>&1
+as_pick_list() {
+  # $1 title；$2 prompt；$3 默认选中项（空字符串=不预选，必须由用户点选）；其余为候选项（白话整行文本）
+  # 输出：选中项整行；取消/关窗输出空
+  local title="$1" prompt="$2" def="$3"
+  shift 3
+  "${OSASCRIPT}" - "${title}" "${prompt}" "${def}" "$@" <<'APPLESCRIPT' 2>/dev/null
 on run argv
-  set k to item 1 of argv
-  set t to item 2 of argv
-  set m to item 3 of argv
-  if k is "critical" then
-    display alert t message m as critical buttons {"好"} default button "好"
-  else
-    display alert t message m as informational buttons {"好"} default button "好"
-  end if
+  set t to item 1 of argv
+  set p to item 2 of argv
+  set d to item 3 of argv
+  set lst to items 4 thru -1 of argv
+  try
+    if d is "" then
+      set sel to choose from list lst with title t with prompt p OK button name "下一步 · 选好了" cancel button name "安全退出"
+    else
+      set sel to choose from list lst with title t with prompt p default items {d} OK button name "下一步 · 选好了" cancel button name "安全退出"
+    end if
+    if sel is false then return ""
+    return item 1 of sel
+  on error number -128
+    return ""
+  end try
 end run
 APPLESCRIPT
 }
 
 as_choose_file() {
   # $1 prompt, $2 default directory; 输出 POSIX 路径或空
-  osascript - "$1" "$2" <<'APPLESCRIPT' 2>/dev/null
+  "${OSASCRIPT}" - "$1" "$2" <<'APPLESCRIPT' 2>/dev/null
 on run argv
   set p to item 1 of argv
   set d to item 2 of argv
@@ -118,45 +142,9 @@ end run
 APPLESCRIPT
 }
 
-as_choose_disk() {
-  # $1 title, $2 prompt, $3 default item, 其余为候选项字符串；返回选中的字符串或空
-  osascript - "$@" <<'APPLESCRIPT' 2>/dev/null
-on run argv
-  set t to item 1 of argv
-  set p to item 2 of argv
-  set def to item 3 of argv
-  set lst to items 4 thru -1 of argv
-  try
-    set sel to choose from list lst with title t with prompt p default items {def} OK button name "选择此盘" cancel button name "取消"
-    if sel is false then return ""
-    return item 1 of sel
-  on error number -128
-    return ""
-  end try
-end run
-APPLESCRIPT
-}
-
-as_input_token() {
-  # $1 title, $2 prompt; 返回输入文本或 __CANCEL__
-  osascript - "$1" "$2" <<'APPLESCRIPT' 2>/dev/null
-on run argv
-  set t to item 1 of argv
-  set p to item 2 of argv
-  try
-    set r to display dialog p with title t default answer "" buttons {"取消", "确定"} default button "取消"
-    if button returned of r is "取消" then return "__CANCEL__"
-    return text returned of r
-  on error number -128
-    return "__CANCEL__"
-  end try
-end run
-APPLESCRIPT
-}
-
 as_elevated() {
-  # $1 shell command; 返回 OK 或 ERR:<msg>
-  osascript - "$1" <<'APPLESCRIPT' 2>/dev/null
+  # $1 shell command; 返回 OK 或 ERR:<msg>（含用户取消管理员授权时的 error -128）
+  "${OSASCRIPT}" - "$1" <<'APPLESCRIPT' 2>/dev/null
 on run argv
   set cmd to item 1 of argv
   try
@@ -251,29 +239,33 @@ verify_image() {
 }
 
 list_external_disks() {
-  /usr/sbin/diskutil list external physical 2>/dev/null | awk '/^\/dev\/disk[0-9]+ \(external, physical\)/{sub(/:$/,"",$1); print $1}'
+  "${DISKUTIL}" list external physical 2>/dev/null | awk '/^\/dev\/disk[0-9]+ \(external, physical\)/{sub(/:$/,"",$1); print $1}'
 }
 
 is_external_physical() {
-  /usr/sbin/diskutil list external physical 2>/dev/null | grep -q "^${1} (external, physical):"
+  "${DISKUTIL}" list external physical 2>/dev/null | grep -q "^${1} (external, physical):"
 }
 
 disk_info_field() {
   # $1=/dev/diskN, $2=字段名（如 "Device / Media Name"）；用 | 作分隔符避免字段名中的 /
-  /usr/sbin/diskutil info "$1" 2>/dev/null | sed -n "s|^[[:space:]]*$2:[[:space:]]*||p" | head -n1
+  "${DISKUTIL}" info "$1" 2>/dev/null | sed -n "s|^[[:space:]]*$2:[[:space:]]*||p" | head -n1
 }
 
 disk_bytes() {
   local b
-  b="$(/usr/sbin/diskutil info "$1" 2>/dev/null | sed -n 's/^[[:space:]]*Disk Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
+  b="$("${DISKUTIL}" info "$1" 2>/dev/null | sed -n 's/^[[:space:]]*Disk Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
   if [ -z "${b}" ]; then
-    b="$(/usr/sbin/diskutil info "$1" 2>/dev/null | sed -n 's/^[[:space:]]*Disk \/ Partition Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
+    b="$("${DISKUTIL}" info "$1" 2>/dev/null | sed -n 's/^[[:space:]]*Disk \/ Partition Size:.*(\([0-9][0-9]*\) Bytes).*/\1/p' | head -n1)"
   fi
   printf '%s' "${b:-0}"
 }
 
 human_gib() {
   awk -v b="${1:-0}" 'BEGIN { printf "%.2f GiB", b/1073741824.0 }'
+}
+
+human_size() {
+  awk -v b="${1:-0}" 'BEGIN { if (b >= 1073741824) printf "%.2f GiB", b/1073741824.0; else if (b >= 1048576) printf "%.0f MB", b/1048576.0; else printf "%.0f KB", b/1024.0 }'
 }
 
 whole_disk_of_source() {
@@ -284,7 +276,7 @@ whole_disk_of_source() {
     /dev/disk*) ;;
     *) return 1 ;;
   esac
-  whole="$(/usr/sbin/diskutil info "${src}" 2>/dev/null | sed -n 's/^[[:space:]]*Part of Whole:[[:space:]]*//p' | head -n1)"
+  whole="$("${DISKUTIL}" info "${src}" 2>/dev/null | sed -n 's/^[[:space:]]*Part of Whole:[[:space:]]*//p' | head -n1)"
   if [ -z "${whole}" ]; then
     whole="$(printf '%s' "${src}" | sed -E 's#^/dev/(disk[0-9]+).*#\1#')"
   fi
@@ -354,7 +346,7 @@ device_identity() {
     /dev/disk[0-9]*) ;;
     *) return 1 ;;
   esac
-  info="$(/usr/sbin/diskutil info "${dev}" 2>/dev/null)" || return 1
+  info="$("${DISKUTIL}" info "${dev}" 2>/dev/null)" || return 1
   [ -n "${info}" ] || return 1
   node="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Device Node:[[:space:]]*||p' | head -n1)"
   name="$(printf '%s\n' "${info}" | sed -n 's|^[[:space:]]*Device / Media Name:[[:space:]]*||p' | head -n1)"
@@ -448,7 +440,7 @@ elevated_write() {
 
   log_info "卸载目标磁盘所有卷: ${DEVICE}"
   local unmount_out=""
-  if ! unmount_out="$(/usr/sbin/diskutil unmountDisk force "${DEVICE}" 2>&1)"; then
+  if ! unmount_out="$("${DISKUTIL}" unmountDisk force "${DEVICE}" 2>&1)"; then
     die "卸载目标磁盘 ${DEVICE} 失败，拒绝继续写入（避免损坏已挂载卷）: ${unmount_out}"
   fi
   sleep 1
@@ -475,8 +467,8 @@ elevated_write() {
   fi
   log_info "读回校验通过: SHA-256 ${dst}"
 
-  /usr/sbin/diskutil list "${DEVICE}" >> "${LOG_FILE}" 2>&1 || true
-  if ! /usr/sbin/diskutil list "${DEVICE}" 2>/dev/null | grep -Eq '^[[:space:]]*1:[[:space:]]+EFI[[:space:]]+EFI'; then
+  "${DISKUTIL}" list "${DEVICE}" >> "${LOG_FILE}" 2>&1 || true
+  if ! "${DISKUTIL}" list "${DEVICE}" 2>/dev/null | grep -Eq '^[[:space:]]*1:[[:space:]]+EFI[[:space:]]+EFI'; then
     die "写入后 diskutil 未检测到 p1 EFI 分区（EFI System），请检查镜像与设备"
   fi
   log_info "写入后 p1 EFI 分区校验通过"
@@ -484,196 +476,282 @@ elevated_write() {
   exit 0
 }
 
-# ---------------- GUI flow ----------------
-gui_main() {
-  mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
-  touch "${LOG_FILE}" 2>/dev/null || true
+# ---------------- 铸简台：osascript 四幕小白向导（v2.2.0） ----------------
+# 幕一 选择 U 盘（选玉）→ 幕二 选择安装镜像（验卷）→ 幕三 开始制作（铭刻）→ 幕四 制作完成（封验）。
+# 主界面只出现白话；目标设备路径、DD/GPT/EF00/GRUB/UEFI/INSTALL 等工程术语不进弹窗，只在日志里。
+# 写入安全逻辑不变：确认后把 DEVICE/IMAGE/IMAGE_SHA/IMAGE_SIZE/DEVICE_ID 快照经 --elevated-write
+# 交给管理员子进程，在 root 下复核身份、卸载、dd、读回 SHA-256、p1 EFI 分区。
 
-  if [ "$(as_confirm "枢元 OS 安装 U 盘制作工具" "即将使用 DD 模式写入安装镜像。
+ZJ_TITLE="枢元启动盘制作 · 铸简台"
 
-写入会彻底清空整块 U 盘的所有分区与数据，且不可恢复。
-请先备份 U 盘中的重要文件。
+# 失败文本 → 诊断码 + 白话。输出一行：CODE<TAB>白话
+zj_classify() {
+  local raw lc code msg
+  raw="$1"
+  lc="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]')"
+  code="E09"
+  case "${lc}" in
+    *"not authorized"*|*"user canceled"*|*"user cancelled"*|*"canceled."*|*"-128"*|*"administrator"*|*"管理员"*|*"权限"*) code="E01" ;;
+    *"unmountdisk"*|*"unmount"*|*"resource busy"*|*"busy"*|*"占用"*|*"挂载"*) code="E02" ;;
+    *"容量"*|*"大于目标设备"*|*"大于"*) code="E03" ;;
+    *"外接物理整盘"*|*"系统根盘"*|*"整盘"*|*"系统盘"*|*"发生变化"*|*"已拔出"*) code="E04" ;;
+    *"读回"*|*"镜像"*|*"sha-256"*|*"校验"*) code="E05" ;;
+  esac
+  case "${code}" in
+    E01) msg="需要管理员权限才能写入 U 盘；请在系统授权框里输入管理员密码后再试。" ;;
+    E02) msg="U 盘正被其他程序使用，暂时无法安全写入；请关闭文件窗口或磁盘工具后重试。" ;;
+    E03) msg="U 盘容量小于安装镜像，请换一个更大的 U 盘再试。" ;;
+    E04) msg="这只 U 盘现在不可用，或不是外接的整盘 U 盘；请重新插好 U 盘后刷新，或换一个 U 盘。" ;;
+    E05) msg="读回校验没有通过，或安装镜像不完整；请重试一次，若仍失败请换一个 U 盘。" ;;
+    *) msg="写入没有完成；请重试一次，若仍失败请换一个 U 盘或换一个 USB 口。" ;;
+  esac
+  printf '%s\t%s\n' "${code}" "${msg}"
+}
 
-上机启动前请确认（龙芯 3A6000 主板固件）：
-• 关闭 Secure Boot（安全启动）——当前安装镜像未签名
-• 关闭 CSM（兼容模式），启动模式设为 UEFI only
-• 启动菜单选择带 UEFI: 前缀的 U 盘" "我已了解，继续使用")" != "OK" ]; then
-    log_info "用户在启动警告弹窗选择退出"
-    exit 0
+# 把原始失败文本翻成诊断码 + 白话，存入 ZJ_FAIL_CODE / ZJ_FAIL_MSG
+zj_fail_from_raw() {
+  local cls tab
+  tab="$(printf '\t')"
+  cls="$(zj_classify "$1")"
+  ZJ_FAIL_CODE="${cls%%${tab}*}"
+  ZJ_FAIL_MSG="${cls#*${tab}}"
+}
+
+# 失败兜底三选一：设置 ZJ_FAIL_ACTION=retry|swap|exit（关窗/未知一律按安全退出）
+zj_fail_choice() {
+  local btn
+  btn="$(as_choice critical "写入没有完成" "${2}
+
+诊断码：${1}（可交客服查看）
+
+请选择下一步：" "安全退出" "重试" "换一个 U 盘" "安全退出")"
+  case "${btn}" in
+    "重试") ZJ_FAIL_ACTION="retry" ;;
+    "换一个 U 盘") ZJ_FAIL_ACTION="swap" ;;
+    *) ZJ_FAIL_ACTION="exit" ;;
+  esac
+}
+
+# 幕一：选择 U 盘。返回 0=已选（DEVICE）、2=无盘且用户点了刷新、10=安全退出
+zj_act_pick_disk() {
+  local disks d i name bytes dsize items sel sel_num def btn
+  disks=()
+  items=()
+  while IFS= read -r d; do
+    [ -n "${d}" ] && disks+=("${d}")
+  done < <(list_external_disks)
+  if [ "${#disks[@]}" -eq 0 ]; then
+    log_info "幕一：未发现可用 U 盘"
+    btn="$(as_choice warning "第一步 · 选择 U 盘（选玉）" "未发现可用的 U 盘。
+
+请把 U 盘插入电脑后，点“刷新”。" "安全退出" "刷新" "安全退出")"
+    if [ "${btn}" = "刷新" ]; then return 2; fi
+    return 10
   fi
-  log_info "用户已确认启动警告"
+  i=1
+  for d in "${disks[@]}"; do
+    name="$(disk_info_field "${d}" "Device / Media Name")"
+    [ -n "${name}" ] || name="U 盘"
+    bytes="$(disk_bytes "${d}")"
+    case "${bytes}" in ''|*[!0-9]*) bytes=0 ;; esac
+    if [ "${bytes}" -gt 0 ]; then
+      items+=("${i}. ${name} — $(human_gib "${bytes}")")
+    else
+      dsize="$(disk_info_field "${d}" "Disk Size")"
+      items+=("${i}. ${name} — ${dsize:-容量未知}")
+    fi
+    i=$((i + 1))
+  done
+  def=""
+  if [ "${#disks[@]}" -eq 1 ]; then
+    def="${items[0]}"
+  fi
+  sel="$(as_pick_list "第一步 · 选择 U 盘（选玉）" "请选择要制作成启动盘的 U 盘（只列出外接的整盘 U 盘）。选好后点“下一步 · 选好了”；不想继续请点“安全退出”。" "${def}" "${items[@]}")"
+  if [ -z "${sel}" ]; then
+    log_info "幕一：用户取消选盘"
+    return 10
+  fi
+  sel_num="${sel%%.*}"
+  case "${sel_num}" in ''|*[!0-9]*) return 10 ;; esac
+  if [ "${sel_num}" -lt 1 ] || [ "${sel_num}" -gt "${#disks[@]}" ]; then return 10; fi
+  DEVICE="${disks[$((sel_num - 1))]}"
+  log_info "幕一：用户选定目标磁盘 ${DEVICE}"
+  return 0
+}
 
-  local start_dir="" cand
+# 幕二：选择安装镜像。返回 0=已校验（IMAGE/IMAGE_SIZE/IMAGE_SHA）、10=安全退出
+zj_act_pick_image() {
+  local cand default_img start_dir cur base fsize btn
+  default_img=""
   for cand in \
     "${SHUYUAN_IMAGE:-}" \
     "${PWD}/release/installer/shuyuan-install-usb.img" \
     "${HOME}/Downloads/shuyuan-install-usb.img" \
     "${HOME}/Desktop/shuyuan-install-usb.img"; do
-    if [ -n "${cand}" ] && [ -f "${cand}" ]; then
-      start_dir="$(dirname "${cand}")"
-      break
-    fi
+    if [ -n "${cand}" ] && [ -f "${cand}" ]; then default_img="${cand}"; break; fi
   done
-  if [ -z "${start_dir}" ]; then
-    for cand in "${HOME}/Downloads" "${HOME}/Desktop" "${HOME}"; do
-      if [ -d "${cand}" ]; then start_dir="${cand}"; break; fi
-    done
-  fi
+  start_dir=""
+  for cand in "${HOME}/Downloads" "${HOME}/Desktop" "${HOME}"; do
+    if [ -d "${cand}" ]; then start_dir="${cand}"; break; fi
+  done
   [ -n "${start_dir}" ] || start_dir="/"
+  cur="${default_img}"
+  while :; do
+    if [ -z "${cur}" ]; then
+      cur="$(as_choose_file "请选择枢元 OS 安装镜像（shuyuan-install-usb.img）" "${start_dir}")"
+      if [ -z "${cur}" ]; then
+        log_info "幕二：用户在文件选择取消"
+        return 10
+      fi
+    fi
+    base="$(basename "${cur}")"
+    if verify_image "${cur}"; then
+      fsize="$(human_size "${IMAGE_SIZE}")"
+      btn="$(as_choice informational "第二步 · 选择安装镜像（验卷）" "镜像检查通过。
 
-  local picked
-  picked="$(as_choose_file "选择枢元 OS 安装镜像（shuyuan-install-usb.img，约 2.75 GiB）" "${start_dir}")"
-  if [ -z "${picked}" ]; then
-    log_info "用户在镜像选择取消"
-    exit 0
-  fi
-  if ! verify_image "${picked}"; then
-    as_alert critical "镜像校验失败" "${VERIFY_ERR}"
-    exit 1
-  fi
+文件：${base}
+大小：约 ${fsize}
 
-  local disks=() d
-  while IFS= read -r d; do
-    [ -n "${d}" ] && disks+=("${d}")
-  done < <(list_external_disks)
-  if [ "${#disks[@]}" -eq 0 ]; then
-    as_alert critical "未发现外接 U 盘" "未发现外接物理磁盘（diskutil list external physical 为空）。
+请确认使用这个镜像；如果不对，可以点“选择其他镜像…”。" "选择其他镜像…" "用这个镜像" "选择其他镜像…")"
+      if [ "${btn}" = "用这个镜像" ]; then
+        log_info "幕二：镜像已确认（校验通过）"
+        return 0
+      fi
+      if [ "${btn}" != "选择其他镜像…" ]; then return 10; fi
+    else
+      btn="$(as_choice critical "第二步 · 选择安装镜像（验卷）" "这个安装镜像不完整或已损坏，不能用来制作启动盘。
 
-请插入 U 盘（建议 ≥ 16 GB，最低 4 GiB）后重试。"
-    exit 1
-  fi
+文件：${base}
 
-  local items=() i=1 name dsize
-  for d in "${disks[@]}"; do
-    name="$(disk_info_field "${d}" "Device / Media Name")"
-    [ -n "${name}" ] || name="外接磁盘"
-    dsize="$(disk_info_field "${d}" "Disk Size")"
-    [ -n "${dsize}" ] || dsize="未知容量"
-    items+=("${i}. ${d} — ${name} — ${dsize}")
-    i=$((i + 1))
+请重新下载安装包，或点“选择其他镜像…”换一个镜像文件。" "安全退出" "选择其他镜像…" "安全退出")"
+      if [ "${btn}" != "选择其他镜像…" ]; then return 10; fi
+    fi
+    cur=""
   done
-  local sel
-  sel="$(as_choose_disk "选择目标 U 盘（整盘）" "写入前请核对型号、容量与序列号，不要选择本机硬盘。仅列出外接物理整盘：" "${items[0]}" "${items[@]}")"
-  if [ -z "${sel}" ]; then
-    log_info "用户取消选择目标磁盘"
-    exit 0
-  fi
-  local sel_num="${sel%%.*}"
-  case "${sel_num}" in
-    ''|*[!0-9]*) as_alert critical "选择无效" "未能识别所选磁盘，已退出。"; exit 1 ;;
-  esac
-  if [ "${sel_num}" -lt 1 ] || [ "${sel_num}" -gt "${#disks[@]}" ]; then
-    as_alert critical "选择无效" "所选磁盘编号超出范围，已退出。"
-    exit 1
-  fi
-  DEVICE="${disks[$((sel_num - 1))]}"
-  log_info "用户选择目标磁盘: ${DEVICE}"
+}
 
-  if ! is_external_physical "${DEVICE}"; then
-    as_alert critical "设备无效" "${DEVICE} 不是外接物理整盘，已拒绝。"
-    exit 1
-  fi
-  if ! check_target_not_root; then
-    as_alert critical "系统盘保护" "${VERIFY_ERR}"
-    exit 1
-  fi
+# 幕三写前预检：成功设置 DEVICE_ID / ZJ_BYTES；失败设置 ZJ_PROBE_RAW 返回 1
+zj_probe_write() {
   local bytes
+  if ! DEVICE_ID="$(device_identity "${DEVICE}")"; then
+    DEVICE_ID=""
+    ZJ_PROBE_RAW="无法读取目标设备 ${DEVICE} 的稳定身份信息（可能已拔出），拒绝写入"
+    return 1
+  fi
   bytes="$(disk_bytes "${DEVICE}")"
+  case "${bytes}" in ''|*[!0-9]*) bytes=0 ;; esac
   if [ "${bytes}" -lt $((4 * 1024 * 1024 * 1024)) ]; then
-    as_alert critical "容量不足" "${DEVICE} 容量小于 4 GiB（${bytes} bytes），不能作为安装盘。"
-    exit 1
+    ZJ_PROBE_RAW="${DEVICE} 容量小于 4 GiB（${bytes} bytes），不适合作为安装盘"
+    return 1
   fi
   if [ "${IMAGE_SIZE}" -gt "${bytes}" ]; then
-    as_alert critical "镜像大于 U 盘" "镜像大小 $(human_gib "${IMAGE_SIZE}") 大于目标盘 $(human_gib "${bytes}")，无法写入。"
-    exit 1
+    ZJ_PROBE_RAW="镜像（${IMAGE_SIZE} bytes）大于目标设备（${bytes} bytes），拒绝写入"
+    return 1
+  fi
+  if ! is_external_physical "${DEVICE}"; then
+    ZJ_PROBE_RAW="${DEVICE} 不是外接物理整盘（diskutil list external physical 未找到），拒绝写入"
+    return 1
+  fi
+  if ! check_target_not_root; then
+    ZJ_PROBE_RAW="${VERIFY_ERR}"
+    return 1
   fi
   if ! check_image_not_on_target; then
-    as_alert critical "镜像在目标 U 盘上" "${VERIFY_ERR}"
-    exit 1
+    ZJ_PROBE_RAW="${VERIFY_ERR}"
+    return 1
   fi
+  ZJ_BYTES="${bytes}"
+  return 0
+}
 
-  local new_id
-  if ! new_id="$(device_identity "${DEVICE}")"; then
-    as_alert critical "设备信息读取失败" "无法读取 ${DEVICE} 的稳定身份信息（可能已拔出或不是整盘外接磁盘），已中止写入。"
-    log_fail "无法读取目标设备身份: ${DEVICE}"
-    exit 1
+# 幕三 + 幕四。返回 0=完成退出、10=安全退出、11=点【止·取消】回幕二、12=再做一个/换一个 U 盘回幕一
+zj_act_write_and_finish() {
+  local dname btn res q_self q_dev q_img q_log q_sha q_size q_did cmd
+  ZJ_FAIL_ACTION=""
+  while :; do
+    if ! zj_probe_write; then
+      zj_fail_from_raw "${ZJ_PROBE_RAW}"
+      zj_fail_choice "${ZJ_FAIL_CODE}" "${ZJ_FAIL_MSG}"
+      case "${ZJ_FAIL_ACTION}" in
+        retry) continue ;;
+        swap) return 12 ;;
+        *) return 10 ;;
+      esac
+    fi
+    dname="$(disk_info_field "${DEVICE}" "Device / Media Name")"
+    [ -n "${dname}" ] || dname="U 盘"
+    btn="$(as_choice warning "第三步 · 开始制作（铭刻）" "将清空这只 U 盘的全部数据，而且无法恢复。
+
+U 盘：${dname}（$(human_gib "${ZJ_BYTES}")）
+镜像：$(basename "${IMAGE}")
+
+点“准 · 开始制作”后，系统会弹出管理员授权框；授权后开始写入并校验，请勿拔出 U 盘或关闭程序。" "止 · 取消" "准 · 开始制作" "止 · 取消")"
+    if [ "${btn}" != "准 · 开始制作" ]; then
+      log_info "幕三：用户点【止 · 取消】，回到验卷幕"
+      return 11
+    fi
+    log_info "幕三：用户点【准 · 开始制作】，进入管理员授权写入"
+    q_self="$(sh_quote "${SELF}")"
+    q_dev="$(sh_quote "${DEVICE}")"
+    q_img="$(sh_quote "${IMAGE}")"
+    q_log="$(sh_quote "${LOG_FILE}")"
+    q_sha="$(sh_quote "${IMAGE_SHA}")"
+    q_size="$(sh_quote "${IMAGE_SIZE}")"
+    q_did="$(sh_quote "${DEVICE_ID}")"
+    cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} --device-id ${q_did} >/dev/null 2>&1"
+    res="$(as_elevated "${cmd}")"
+    if [ "${res}" = "OK" ]; then
+      log_info "幕四：写入并读回校验通过"
+      btn="$(as_choice informational "第四步 · 制作完成（封验）" "启动盘已就绪，请拔出 U 盘，去 3A6000 上从 U 盘启动安装。
+
+若主板设置里开着“安全启动”，请先把它关掉。
+
+U 盘：${dname}
+镜像：$(basename "${IMAGE}")" "完成" "再做一个" "完成")"
+      if [ "${btn}" = "再做一个" ]; then return 12; fi
+      return 0
+    fi
+    log_fail "幕三：写入失败: ${res}"
+    zj_fail_from_raw "${res}"
+    zj_fail_choice "${ZJ_FAIL_CODE}" "${ZJ_FAIL_MSG}"
+    case "${ZJ_FAIL_ACTION}" in
+      retry) continue ;;
+      swap) return 12 ;;
+      *) return 10 ;;
+    esac
+  done
+}
+
+# 铸简台主循环：外层=幕一；内层=幕二→幕三→幕四。返回 0=正常结束（完成或安全退出）
+zj_gui_main() {
+  if ! command -v "${OSASCRIPT}" >/dev/null 2>&1 && [ ! -x "${OSASCRIPT}" ]; then
+    log_fail "找不到 osascript，无法启动图形向导"
+    return 1
   fi
-  DEVICE_ID="${new_id}"
-
-  local dname dserial
-  dname="$(disk_info_field "${DEVICE}" "Device / Media Name")"
-  dserial="$(disk_info_field "${DEVICE}" "Disk / Partition UUID")"
-  local summary="目标整盘: ${DEVICE}
-  型号: ${dname:-未知}
-  容量: $(human_gib "${bytes}") (${bytes} bytes)
-  标识: ${dserial:-未知}
-
-镜像: ${IMAGE}
-  大小: $(human_gib "${IMAGE_SIZE}") (${IMAGE_SIZE} bytes)
-  SHA-256: ${IMAGE_SHA}
-
-模式: GPT + UEFI (non-CSM) + DD raw 镜像
-上机启动提示: 3A6000 关闭 Secure Boot 与 CSM（UEFI only），启动菜单选带 UEFI: 前缀的 U 盘
-写后读回校验: SHA-256"
-
-  if [ "$(as_confirm "写入前再次提醒" "${summary}
-
-点击“继续写入”后将彻底清空该 U 盘，且不可恢复。" "继续写入（清空该 U 盘）")" != "OK" ]; then
-    log_info "用户在写入前提醒弹窗选择取消"
-    exit 0
-  fi
-
-  local token
-  token="$(as_input_token "输入 INSTALL 解锁写入" "请输入大写 INSTALL 后点击“确定”：
-（其他任意输入都会取消写入）")"
-  if [ "${token}" = "__CANCEL__" ]; then
-    log_info "用户取消 INSTALL 确认"
-    exit 0
-  fi
-  if [ "${token}" != "INSTALL" ]; then
-    as_alert critical "确认词不正确" "确认词不是 INSTALL，已取消写入。"
-    log_info "用户输入了错误的确认词"
-    exit 1
-  fi
-  log_info "用户输入 INSTALL 确认，开始提权写入"
-
-  local q_self q_dev q_img q_log q_sha q_size q_did cmd res
-  q_self="$(sh_quote "${SELF}")"
-  q_dev="$(sh_quote "${DEVICE}")"
-  q_img="$(sh_quote "${IMAGE}")"
-  q_log="$(sh_quote "${LOG_FILE}")"
-  q_sha="$(sh_quote "${IMAGE_SHA}")"
-  q_size="$(sh_quote "${IMAGE_SIZE}")"
-  q_did="$(sh_quote "${DEVICE_ID}")"
-  cmd="${q_self} --elevated-write --device ${q_dev} --image ${q_img} --log ${q_log} --sha ${q_sha} --size ${q_size} --device-id ${q_did} >/dev/null 2>&1"
-
-  res="$(as_elevated "${cmd}")"
-  if [ "${res}" = "OK" ]; then
-    /usr/sbin/diskutil eject "${DEVICE}" >/dev/null 2>&1 || true
-    as_alert informational "制作完成 ✓" "枢元 OS 安装 U 盘已制作完成并通过读回校验。
-
-设备: ${DEVICE}
-镜像: ${IMAGE}
-SHA-256: ${IMAGE_SHA}
-
-可安全拔出 U 盘：在 3A6000 上关闭 Secure Boot / CSM，开机选择带 UEFI: 前缀的 U 盘启动。
-日志: ${LOG_FILE}"
-    log_info "GUI 写入完成"
-    exit 0
-  fi
-
-  local tail_txt
-  tail_txt="$(tail -n 20 "${LOG_FILE}" 2>/dev/null || true)"
-  as_alert critical "写入失败" "写入未完成或已取消管理员授权。
-
-${res}
-
-最近日志:
-${tail_txt}
-
-完整日志: ${LOG_FILE}"
-  log_fail "GUI 写入失败: ${res}"
-  exit 1
+  mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
+  touch "${LOG_FILE}" 2>/dev/null || true
+  log_info "铸简台（macOS）v${VERSION} 启动"
+  local rc
+  while :; do
+    zj_act_pick_disk
+    rc=$?
+    if [ "${rc}" -eq 10 ]; then return 0; fi
+    if [ "${rc}" -ne 0 ]; then continue; fi
+    while :; do
+      zj_act_pick_image
+      rc=$?
+      if [ "${rc}" -eq 10 ]; then return 0; fi
+      if [ "${rc}" -ne 0 ]; then break; fi
+      zj_act_write_and_finish
+      rc=$?
+      case "${rc}" in
+        0|10) return 0 ;;
+        12) break ;;
+        11) continue ;;
+        *) return 0 ;;
+      esac
+    done
+  done
 }
 
 # ---------------- arg parsing ----------------
@@ -710,8 +788,12 @@ main() {
   if [ "${MODE}" = "elevated" ]; then
     elevated_write
   else
-    gui_main
+    if ! zj_gui_main; then
+      log_fail "图形向导不可用（找不到 osascript）；命令行用法：--version / --list / --check-image <image>"
+      exit 1
+    fi
+    exit 0
   fi
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then main "$@"; fi

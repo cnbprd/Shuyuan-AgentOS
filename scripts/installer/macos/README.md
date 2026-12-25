@@ -1,18 +1,18 @@
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.1.2）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.2.0「铸简台」）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + AppleScript 弹窗 + `diskutil` + `dd`），与 Windows v2.0.6 的交互流程对齐。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + osascript 弹窗 + `diskutil` + `dd`），v2.2.0 起图形入口改为**「铸简台」四幕小白向导**（选玉 → 验卷 → 铭刻 → 封验），与 Windows v2.1.1、Linux v2.2.0 同一套白话流程；写入安全逻辑与提权快照机制沿用 v2.1.2。
 
 ## 下载与首次打开
 
 从仓库 `downloads/usb-maker/` 获取：
 
-- `shuyuan-usb-maker-macos-v2.1.2.zip`
-- `shuyuan-usb-maker-macos-v2.1.2.zip.sha256`
+- `shuyuan-usb-maker-macos-v2.2.0.zip`（123,015 B）
+- `shuyuan-usb-maker-macos-v2.2.0.zip.sha256`（SHA-256 `87d9cbb6a69e3bcd65fd5949aa95db867ac8823d183e23fdfefecbf04b1bb1f8`）
 
 校验（macOS 自带 `shasum`）：
 
 ```bash
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.2.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.2.0.zip.sha256
 ```
 
 解压后把 `ShuyuanUsbMaker.app` 拖到“应用程序”（或任意目录）。本应用**未做 Apple 开发者签名和公证**，首次打开时 Gatekeeper 可能提示“无法验证开发者”：
@@ -21,35 +21,48 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.2.zip.sha256
 - 方法 B：终端执行 `xattr -dr com.apple.quarantine /Applications/ShuyuanUsbMaker.app`；
 - 可选：本机自签 `codesign --force --deep --sign - /Applications/ShuyuanUsbMaker.app`（仅消除本机部分提示，仍非公证）。
 
-## 使用流程
+## 使用流程：铸简台四幕（双击即进入）
 
-1. **启动警告弹窗**：说明 DD 写入会彻底清空整块 U 盘，并提示龙芯 3A6000 上机前关闭 Secure Boot 与 CSM（设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；默认按钮为“取消”。
-2. **选择镜像**：`choose file` 选择 `shuyuan-install-usb.img`（默认定位 `~/Downloads`、`~/Desktop`，若从仓库运行则定位 `release/installer/`）。
-3. **镜像校验**：调用内置 `Contents/Resources/shuyuan-verify-image.pl`（macOS 自带 `/usr/bin/perl`，纯核心模块）校验：
-   - 大小 ≥ 4096 B 且为 512 整数倍；
-   - 若存在 `.sha256` 必须匹配 SHA-256（否则计算 SHA-256 并提示无旁路比对）；
-   - MBR 55AA、GPT `EFI PART` 签名；
-   - 主 GPT 头 CRC32、分区表项 CRC32、p1 = EFI System GUID (`C12A7328-F81F-11D2-BA4B-00A0C93EC93B`)；
-   - `alternateLBA = 总扇区 - 1`，末尾备份 GPT 头存在且 CRC32 正确。
-4. **选择目标盘**：`diskutil list external physical` 只枚举外接物理整盘（不列出内置盘与分区），显示设备、型号与容量。
-5. **写入前再次提醒**：列出目标盘、镜像、模式、读回校验策略与上机启动提示（关闭 Secure Boot 与 CSM），默认按钮为“取消”。
-6. **输入 `INSTALL` 解锁**：与 Windows/Linux 版一致。
-7. **管理员授权**：通过 `osascript ... with administrator privileges` 弹出系统授权窗口；提权子进程再次校验镜像/磁盘，然后：
-   - `diskutil unmountDisk force /dev/diskN`；
-   - `dd if=镜像 of=/dev/rdiskN bs=1048576`（raw 字符设备整盘，DD 模式）；
-   - `sync`；
-   - `head -c <镜像字节数> /dev/rdiskN | shasum -a 256` 读回对比镜像 SHA-256；
-   - `diskutil list /dev/diskN` 复核 p1 为 `EFI EFI` 分区。
-8. **完成**：`diskutil eject` 弹出 U 盘并提示“制作完成”。
+| 幕 | 白话标题（弹窗里显示） | 古典副标 | 做什么 | 后台安全动作 |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | 第一步 · 选择 U 盘 | 选玉 | `choose from list` 只列 `diskutil list external physical` 的外接物理整盘；列表项只显示“编号. 型号 — 容量”，`/dev/diskN` 不进弹窗；**只有一个可用盘时默认已选中，多个盘不预选、必须自己点选**；没插 U 盘时提示“未发现可用的 U 盘”，按钮【刷新】【安全退出】（默认【安全退出】） | 用户选中的编号映射回内部整盘路径；后续写入前仍走 `is_external_physical`/`check_target_not_root` |
+| 2 | 第二步 · 选择安装镜像 | 验卷 | 自动找 `release/installer/shuyuan-install-usb.img`（及 `~/Downloads`、`~/Desktop`、`$SHUYUAN_IMAGE`）先校验：通过显示“镜像检查通过”+ 文件名 + 大小，按钮【用这个镜像】【选择其他镜像…】（**默认【选择其他镜像…】**）；坏了白话提示“这个安装镜像不完整或已损坏”，可【选择其他镜像…】或【安全退出】；【选择其他镜像…】走 `choose file`（只筛 `.img`），选完再校验、再确认 | 内置 `Contents/Resources/shuyuan-verify-image.pl`（macOS 自带 `/usr/bin/perl`，纯核心模块）：大小 ≥ 4096 B 且为 512 整数倍；`.sha256` 存在则必须匹配 SHA-256；MBR 55AA、GPT `EFI PART`；主 GPT 头 CRC32、分区表项 CRC32、p1 = EFI System GUID；`alternateLBA = 总扇区 - 1` 且备份 GPT 头 CRC32 正确 |
+| 3 | 第三步 · 开始制作 | 铭刻 | 朱砂警示“将清空这只 U 盘的全部数据，而且无法恢复。”+ U 盘型号/容量 + 镜像文件名；按钮【准 · 开始制作】【止 · 取消】，**默认按钮【止 · 取消】**（关窗=取消）；点【止】回到第二幕重新选镜像；点【准】后弹系统管理员授权框（`osascript ... with administrator privileges`） | 确认后由 `diskutil info` 现场生成设备身份快照（`--device-id`）+ 镜像 `--sha`/`--size` 一起交给 `--elevated-write` 提权子进程；子进程在 root 下复核快照、镜像、外接整盘、非系统根盘、镜像不在目标盘上、容量，再 `diskutil unmountDisk force` + `dd if=镜像 of=/dev/rdiskN bs=1048576` + `sync` + `head -c <镜像字节> /dev/rdiskN \| shasum -a 256` 读回比对 + `diskutil list` 检查 `1: EFI EFI` |
+| 4 | 第四步 · 制作完成 | 封验 | 提权子进程返回成功才显示“启动盘已就绪，请拔出 U 盘，去 3A6000 上从 U 盘启动安装。”+“若主板设置里开着“安全启动”，请先把它关掉。”按钮【完成】【再做一个】；随后 `diskutil eject` 弹出 U 盘 | 写后读回 SHA-256 与 p1 `EFI` 分区检查全过才算成功，不假成功 |
 
-## 安全约束
+**失败兜底**：预检（非外接物理整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码，三选一【重试】【换一个 U 盘】【安全退出】（默认【安全退出】，关窗=安全退出）：
+
+| 诊断码 | 含义（白话） | 触发例 |
+| :--- | :--- | :--- |
+| E01 | 需要管理员权限才能写入 U 盘 | 取消系统授权框 / `not authorized` / error -128 |
+| E02 | U 盘正被其他程序使用 | `unmountDisk` 失败 / `Resource busy` |
+| E03 | U 盘容量小于安装镜像 | 盘 < 4 GiB，或镜像大于盘 |
+| E04 | 这只 U 盘现在不可用 / 不是外接整盘 / 系统根盘 | 身份读取失败、已拔出、身份发生变化、`不是外接物理整盘`、`系统根盘` |
+| E05 | 读回校验没有通过，或安装镜像不完整 | `读回校验不一致`、镜像相关失败 |
+| E09 | 其它写入没有完成 | 兜底 |
+
+弹窗里**不出现** `/dev/diskN`、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI、Secure Boot 等工程术语；这些只写日志 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`。
+
+**与 v2.1.2 的差异**：去掉“启动警告弹窗 + `INSTALL` 输入词 + 写入前摘要再次提醒”三段，改为四幕白话向导（确认仍为两步：先点【准 · 开始制作】再在系统授权框输入管理员密码）；默认按钮从“取消”改为【止 · 取消】。【注意】macOS 端没有实时进度条：点【准】并授权后同步写入，期间界面不响应属正常，请勿拔出 U 盘或关闭程序；写完才弹第四幕。
+
+## 命令行（保留）
+
+```bash
+ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version          # shuyuan-usb-maker (macOS) 2.2.0
+ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --list             # 列出外接物理整盘
+ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校验镜像（rc=0/1）
+# 提权入口（由 GUI 调用，必须带确认阶段三份快照）：
+#   --elevated-write --device /dev/diskN --image <img> --log <log> --sha <sha256> --size <bytes> --device-id '<身份串>'
+```
+
+## 安全约束（沿用 v2.1.2，未削弱）
 
 - 仅接受 `diskutil list external physical` 中的 `/dev/diskN` 整盘；拒绝分区、内置盘、容量 < 4 GiB 或小于镜像的盘。
-- 拒绝镜像文件位于目标 U 盘自身（比较 `df -P` 源设备经 `diskutil info` 解析出的 `Part of Whole`；`diskutil info` 失败时用 `sed -E` 将 `/dev/diskNs...` 归一为 `/dev/diskN`，仍无法解析即拒绝）。
-- 拒绝当前 macOS 启动根盘：GUI 选盘后与提权写盘前均用 `df -P /` 解析根盘整盘标识并与目标比较，`df` 失败/输出为空/整盘解析失败一律拒绝写入；镜像所在盘 `df -P` 失败或为空同样 fail-closed。
-- 确认后目标盘身份绑定（防 TOCTOU）：确认设备时由一次 `diskutil info` 生成身份串（`Device Node`、`Device / Media Name`、`Disk Size` 字节数、`Protocol`、`Whole`、`Internal`、可选 `Disk / Partition UUID`），要求 `Whole=Yes`、`Internal=No`；`osascript` 提权写入必须同时收到 `--device-id`/`--sha`/`--size` 三份确认阶段快照，缺少设备身份或镜像快照直接拒绝；卸载前与卸载后 `dd` 前各复算一次身份并与快照比对，提权密码窗口内换盘即中止。
-- 启动警告、写入前提醒、`INSTALL` 二次确认三层确认，危险弹窗默认按钮均为取消。
-- 日志写入 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`；提权阶段通过 `--log` 写同一文件。
+- 拒绝镜像文件位于目标 U 盘自身（`df -P` 源设备经 `diskutil info` 解析 `Part of Whole`；失败时 `sed -E` 归一为 `/dev/diskN`，仍解析不出即拒绝）。
+- 拒绝当前 macOS 启动根盘：幕三预检与提权写盘前都用 `df -P /` 解析根盘整盘标识并与目标比较；`df` 失败/输出为空/整盘解析失败一律拒绝。
+- 确认后目标盘身份绑定（防 TOCTOU）：`device_identity` 由一次 `diskutil info` 生成身份串（`Device Node`、`Device / Media Name`、`Disk Size` 字节数、`Protocol`、`Whole`、`Internal`、可选 `Disk / Partition UUID`），要求 `Whole=Yes`、`Internal=No`；提权写入必须同时收到 `--device-id`/`--sha`/`--size` 三份快照，缺少任意一份直接拒绝；卸载前与卸载后 `dd` 前各复算一次身份并比对。
+- 弹窗文案只经 argv 传给 `osascript`（`display alert` / `choose from list`），不把任何用户可读文本拼进 AppleScript 源码；AppleScript 返回 `button returned` 后由 bash 按标签分支，未知/关窗一律按安全路径处理。
+- 日志写 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`；提权阶段 `--log` 写同一文件。
 
 ## 从源码重建下载包
 
@@ -57,22 +70,31 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.1.2.zip.sha256
 
 ```bash
 python3 scripts/installer/macos/build-macos-package.py
-# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.1.2.zip 及 .sha256
+# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.2.0.zip 及 .sha256，并镜像到 release/installer/macos/
 ```
 
-脚本会从品牌 Logo 生成 `.icns`、同步内置校验器，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位。
+脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（zip 已解包复核：`--version` → 2.2.0、`bash -n` rc=0、`Info.plist` 2.2.0、脚本 30,778 B 755）。
 
 ## 已测试范围与未实测边界
 
-- 已在 Linux/WSL 上验证：`bash -n` 语法、`--check-image` 校验逻辑（调用内置 Perl 校验器，真实镜像 SHA-256 与 GPT 校验通过）、`--version`；`shuyuan-verify-image.pl` 与 Python 版校验结果一致。
-- 2026-12-21 新增 WSL mock `diskutil/df` 函数级旧/新对比 harness `11/11 PASS`：`df -P` 镜像/根盘失败或为空、`diskutil` 失败时镜像在目标盘/根盘用 `/dev/diskN` 回退解析、目标即当前根盘等旧版放行场景现均拒绝；镜像在目标盘与 APFS 快照源仍拦截。该结果不是真实 macOS 运行证据。
-- 2026-12-21 新增提权写入设备身份快照旧/新对比 WSL mock harness `16/16 PASS`：型号/容量/UUID/协议变化、缺 `--device-id`、缺镜像快照、三份快照全缺时旧版仍 `dd`（`0 yes`）、新版拒绝（`1 no`）；卸载失败与镜像在目标盘回归仍拒绝；另 6 项拒绝原因断言。该结果不是真实 macOS 运行证据。
-- **未在真实 macOS 上运行/实测 GUI、AppleScript 弹窗、`diskutil` 枚举、`osascript` 提权与真实 U 盘写入**（当前构建环境为 Windows）。首次在 Mac 上使用前，请先在“磁盘工具”确认目标外接盘型号并备份数据；不要在装有数据的硬盘上测试。
+- **本轮（2026-12-25）新增 `scripts/installer/macos/test-zhuojian-flow.sh`**：mock `osascript`（记录 argv + AppleScript 正文，按队列应答 `display alert` 的按钮 / `choose from list` 选中项 / `choose file` 路径 / `do shell script` 结果）+ 设备函数桩（`list_external_disks`/`disk_info_field`/`disk_bytes`/`is_external_physical`/`check_target_not_root`/`check_image_not_on_target`/`device_identity`/`as_elevated`），T1–T9 共 **74 PASS / 0 FAIL**（在 WSL bash 5 下运行）：
+  - T1 全流程：四幕顺序、单盘默认预选、列表无 `/dev/disk9`、镜像“约 6 MB”白话、确认默认按钮【止 · 取消】、幕四文案「若主板设置里开着“安全启动”」、提权命令带 `--elevated-write --device '/dev/disk9' --sha 'd173a88b…' --size '6308352' --device-id 'node=/dev/disk9|…'`、弹窗禁词扫描；
+  - T2 确认点【止】→ 回幕二再验卷再确认 → 只提权一次 → 完成；
+  - T3 写失败“读回校验不一致” → E05 → 失败页默认【安全退出】+ 三选一 → 选【换一个 U 盘】回幕一 → 取消；
+  - T4 `device_identity` 首次失败 → E04 → 【重试】→ 确认幕只出现一次 → 完成；
+  - T5 无盘 → 【刷新】两次仍无 → 【安全退出】→ 退出码 0，且不弹选盘列表；
+  - T6 默认镜像 `bad-backup.img` 真校验失败 → “这个安装镜像不完整或已损坏” → 【选择其他镜像…】→ 选中 `usb-fixture.img` → “镜像检查通过” → 完成；
+  - T7 盘 1,000,000 B → E03 → 【换一个 U 盘】→ 取消，未进确认页；
+  - T8 两个外接盘时不预选（默认项为空）、选第 2 个 → 提权命令指向 `/dev/disk10` 且不指向 `/dev/disk9`；
+  - T9 CLI：`--version` == `shuyuan-usb-maker (macOS) 2.2.0`、`--check-image` 好 fixture rc=0 / 坏备份头 rc=1（真实 Perl 校验器）、`bash -n` rc=0。
+- **2026-12-21 旧 harness（仍成立，未改）**：WSL mock `diskutil/df` 函数级 11/11 PASS；提权写入设备身份快照旧/新对比 16/16 PASS；共享 Perl 校验器与 Python 版结果一致。
+- **未在真实 macOS 上运行/实测**：GUI 四幕弹窗（`display alert` 的 `buttons btns default button d`、`choose from list` 的 `default items {d}`/`OK button name`/`cancel button name`）、`osascript` 管理员授权、`diskutil` 枚举、`dd` 写 `/dev/rdiskN` 与读回校验均未在 Mac 上点过；`bash 3.2`（macOS `/bin/bash`）下只做了语法层面兼容写法（未用关联数组/`mapfile`/`${var,,}` 等 4.x 特性），未在 3.2 实跑。**首次在 Mac 上使用前，请先在“磁盘工具”确认目标外接盘型号并备份数据；不要在装有数据的硬盘上测试。**
 - 应用未签名/未公证；不包含 Apple 私有框架，全部调用系统自带命令（/bin/bash 3.2 兼容、osascript、diskutil、dd、shasum、perl、head、tail、awk、sed）。
 
 ## 常见问题
 
 - **双击后提示“无法打开，因为无法验证开发者”**：见上方“首次打开”的方法 A/B。
-- **提示“未发现外接 U 盘”**：确认是外接物理盘，而非内置硬盘/DMG/网络卷；部分 USB-C 扩展坞需要重新插拔。
-- **输入管理员密码后失败**：弹窗会显示最近 20 行日志与完整日志路径 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`。
+- **提示“未发现可用的 U 盘”**：确认是外接物理盘，而非内置硬盘/DMG/网络卷；部分 USB-C 扩展坞需要重新插拔后点【刷新】。
+- **输入管理员密码后失败**：失败页给白话 + 诊断码（E01–E09），完整日志在 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`。
+- **点完【准 · 开始制作】窗口很久没反应**：macOS 端没有实时进度条，授权后是同步写入（约 2.75 GiB），请勿拔出 U 盘或关闭程序，写完会自动弹第四幕。
 - **写完后盘变空/出现 EFI 分区**：DD 镜像写法会把整盘变成镜像的分区布局（p1 EFI System），这是正常现象。
