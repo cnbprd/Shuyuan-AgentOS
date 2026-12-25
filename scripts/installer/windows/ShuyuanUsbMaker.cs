@@ -81,6 +81,14 @@ namespace ShuyuanUsbMaker
         public const uint FILE_SHARE_READ = 0x00000001;
         public const uint FILE_SHARE_WRITE = 0x00000002;
         public const uint OPEN_EXISTING = 3;
+        // D1058：日志安全追加用（OPEN_ALWAYS 不存在则创建；FILE_FLAG_OPEN_REPARSE_POINT 只打开重解析点本身、不跟随）
+        public const uint OPEN_ALWAYS = 4;
+        public const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
+        public const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+        public const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+        public const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        public const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        public const int FileAttributeTagInfo = 9;
         public const uint FSCTL_LOCK_VOLUME = 0x00090018;
         public const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
         // 使缓存的分区表失效并重新枚举设备（winioctl.h: IOCTL_DISK_UPDATE_PROPERTIES）
@@ -115,6 +123,39 @@ namespace ShuyuanUsbMaker
         {
             return Marshal.GetLastWin32Error();
         }
+
+        // D1058：句柄级复核日志文件属性（重解析点 / 目录 / 硬链接数），防止管理员态日志跟随联接点或硬链接写到别处。
+        [StructLayout(LayoutKind.Sequential)]
+        public struct FILE_ATTRIBUTE_TAG_INFO
+        {
+            public uint FileAttributes;
+            public uint ReparseTag;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BY_HANDLE_FILE_INFORMATION
+        {
+            public uint FileAttributes;
+            public uint CreationLow;
+            public uint CreationHigh;
+            public uint AccessLow;
+            public uint AccessHigh;
+            public uint WriteLow;
+            public uint WriteHigh;
+            public uint VolumeSerialNumber;
+            public uint FileSizeHigh;
+            public uint FileSizeLow;
+            public uint NumberOfLinks;
+            public uint FileIndexHigh;
+            public uint FileIndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileInformationByHandleEx(SafeFileHandle hFile, int fileInformationClass,
+            out FILE_ATTRIBUTE_TAG_INFO lpFileInformation, uint dwBufferSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
     }
 
     internal static class Crc32
@@ -962,6 +1003,74 @@ namespace ShuyuanUsbMaker
         }
     }
 
+    // 日志安全追加（D1058，收口 D977/D978）：本程序常以管理员身份运行，而日志路径是 exe 同目录（普通用户可写）——
+    //   ① 先逐级拒绝路径链上的 junction / 符号链接（HasReparsePointInChain）；
+    //   ② 再用 CreateFileW + FILE_FLAG_OPEN_REPARSE_POINT 打开（只打开链接本身、不跟随），在句柄上复核属性：
+    //      命中重解析点 / 目录 / 硬链接（NumberOfLinks != 1）一律放弃写日志；写也走同一句柄，避免 check→open 竞态；
+    //   ③ 只影响日志：任何失败静默返回 false，不弹错、不影响主流程；正常首次运行仍会创建日志文件并追加。
+    //   兼容性：.NET Framework 4.x 的 FileStream 没有 FILE_FLAG_OPEN_REPARSE_POINT，必须走 Win32 句柄。
+    internal static class LogFile
+    {
+        private static bool HasReparsePointInChain(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                while (!string.IsNullOrEmpty(full))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0) return true;
+                    }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+                    string parent = Path.GetDirectoryName(full);
+                    if (string.IsNullOrEmpty(parent) || parent == full) break;
+                    full = parent;
+                }
+                return false;
+            }
+            catch { return true; }
+        }
+
+        public static bool AppendLineSafe(string path, string line)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (HasReparsePointInChain(path)) return false;
+            IntPtr raw = NativeMethods.CreateFileW(path, NativeMethods.GENERIC_WRITE,
+                NativeMethods.FILE_SHARE_READ | NativeMethods.FILE_SHARE_WRITE, IntPtr.Zero, NativeMethods.OPEN_ALWAYS,
+                NativeMethods.FILE_ATTRIBUTE_NORMAL | NativeMethods.FILE_FLAG_OPEN_REPARSE_POINT | NativeMethods.FILE_FLAG_BACKUP_SEMANTICS,
+                IntPtr.Zero);
+            if (raw == NativeMethods.INVALID_HANDLE_VALUE || raw == IntPtr.Zero) return false;
+            using (SafeFileHandle h = new SafeFileHandle(raw, true))
+            {
+                try
+                {
+                    NativeMethods.FILE_ATTRIBUTE_TAG_INFO tag;
+                    if (!NativeMethods.GetFileInformationByHandleEx(h, NativeMethods.FileAttributeTagInfo, out tag,
+                        (uint)Marshal.SizeOf(typeof(NativeMethods.FILE_ATTRIBUTE_TAG_INFO)))) return false;
+                    if ((tag.FileAttributes & (NativeMethods.FILE_ATTRIBUTE_REPARSE_POINT | NativeMethods.FILE_ATTRIBUTE_DIRECTORY)) != 0) return false;
+                    NativeMethods.BY_HANDLE_FILE_INFORMATION info;
+                    if (!NativeMethods.GetFileInformationByHandle(h, out info)) return false;
+                    if (info.NumberOfLinks != 1) return false;
+                    if ((info.FileAttributes & (NativeMethods.FILE_ATTRIBUTE_REPARSE_POINT | NativeMethods.FILE_ATTRIBUTE_DIRECTORY)) != 0) return false;
+                    byte[] bytes = Encoding.UTF8.GetBytes(line + "\r\n");
+                    using (FileStream fs = new FileStream(h, FileAccess.Write, 4096, false))
+                    {
+                        fs.Seek(0, SeekOrigin.End);
+                        fs.Write(bytes, 0, bytes.Length);
+                        fs.Flush();
+                    }
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
     internal sealed class MainForm : Form
     {
         private readonly string initialImage;
@@ -1573,7 +1682,8 @@ namespace ShuyuanUsbMaker
             }
             try
             {
-                File.AppendAllText(logFilePath, line + "\r\n", Encoding.UTF8);
+                // D1058：改走句柄级校验的安全追加（拒绝重解析点/硬链接/目录），不再裸 File.AppendAllText。
+                LogFile.AppendLineSafe(logFilePath, line);
             }
             catch
             {

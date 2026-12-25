@@ -4,6 +4,8 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
+> **2026-12-25 重打包（八）**：安全加固 D1058（CR-031，仅 Windows 端）——管理员态日志不再跟随硬链接/junction：`MainForm.Log()` 由 `File.AppendAllText(exe 同目录\shuyuan-usb-maker.log)` 改为 `LogFile.AppendLineSafe`（路径链查重解析点 + `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)` 句柄上复核重解析点/目录/`NumberOfLinks==1` + 同句柄追加），被做手脚时放弃本次日志、不影响主流程。exe 101,376 B → **102,912 B**，sha256 `7c93d1d8c63b5b10f3e676e34a8d402ddd6084f1d591c53279e44626821e6018`；Linux tar.gz / macOS zip / OpenHarmony HAP 源码未改未重建。
+
 > **2026-12-25 重打包（七）**：安全加固 D1057（CR-030，仅 Linux 端）——「铸简台」两处可预测 `/tmp` 回退路径改掉、`pkexec` 提权子进程加 `--log` 属主校验：状态目录建不出来时日志回退改 `mktemp "${TMPDIR:-/tmp}/shuyuan-usb-zj.XXXXXX.log"`（`O_EXCL`、0600；失败只写 `/dev/null`），`ZJ_ERR_FILE` 的 `mktemp` 失败回退改 `/dev/null`；`PKEXEC_UID` 存在时 `--log` 必须是调用者所有的普通非链接文件，否则丢弃文件日志。Linux tar.gz 新包 **46,492 B** sha256 `049737153ed83be39dd567af47d7f214eee8afee2ebf958b04884ead62bbb5d3`（版本号仍 v2.3.0，**以下载目录新文件与 `.sha256` 为准**）；macOS zip / Windows exe / OpenHarmony HAP 源码未改，沿用重打包（六）/ v2.1.1 文件。`test-zhuojian-flow.sh` 无头流程测试 Linux 95/95；`d1057_verify_fixed.sh` 12/12。**不是真实 Linux 桌面 / polkit 弹窗真机实测**。
 
 > **2026-12-25 重打包（六）**：安全加固 D1056（CR-029）——三端「铸简台」【保存诊断】写入不再跟随符号链接/junction：Linux、macOS `zj_write_diag` 改 `set -C`（`O_CREAT|O_EXCL`）直接打开候选文件（同名链接/已存在 `EEXIST` → 换 `-2…-200`，不再先 `-e/-L` 检查再 `>` 打开），Windows `SaveDiag` 逐级拒绝重解析点（`HasReparsePointInChain`）并改 `FileMode.CreateNew`；版本号不变（Linux/macOS v2.3.0、Windows v2.1.1），**以下载目录新文件与 `.sha256` 为准**（linux tar.gz `c7257a84…`、macOS zip `aff77567…`、exe `0678ce83…`）。`test-zhuojian-flow.sh` 无头流程测试 Linux 95/95、macOS 106/106；修复后竞态/链接复验 8/8、Windows C# harness 6/6。**不是真实 Linux 桌面 / macOS / UAC 提权态真机实测**。OpenHarmony HAP 仍为 v2.1.1（未重建）。
@@ -20,7 +22,7 @@
 
 | 平台 | 文件 | 版本 / 大小 | 说明 |
 | :--- | :--- | :--- | :--- |
-| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 101,376 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
+| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 102,912 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
 | Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 46,492 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
 | macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 125,099 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
@@ -30,7 +32,7 @@
 
 | 文件 | SHA-256 |
 | :--- | :--- |
-| `shuyuan-usb-maker.exe`（v2.1.1） | `0678ce8375765b33f2929ad93c8fa5b6cecb612ae0ed5c255561ddb00f1dbd0c` |
+| `shuyuan-usb-maker.exe`（v2.1.1） | `7c93d1d8c63b5b10f3e676e34a8d402ddd6084f1d591c53279e44626821e6018` |
 | `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `049737153ed83be39dd567af47d7f214eee8afee2ebf958b04884ead62bbb5d3` |
 | `shuyuan-usb-maker-macos-v2.3.0.zip` | `aff775674039c5c2fb66dfa67400b81a86424017cf734110b85da3d9744d3a6d` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |

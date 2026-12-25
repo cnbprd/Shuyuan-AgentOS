@@ -10,6 +10,8 @@
 
 2026-12-21 D674 源码加固（仍未重打包 exe）：`run-unblocked.cmd` 不再把 `%EXE%` 拼入 PowerShell 单引号，改经 `SY_UNBLOCK_TARGET` 环境变量传 `-LiteralPath $env:SY_UNBLOCK_TARGET`，路径含单引号（如 `O'Brien`）也能解除 `Zone.Identifier`；`downloads/usb-maker/run-unblocked.cmd` 同步为同一内容；`collect-install-log.ps1` 新增 Win32 `GetFileInformationByHandle` 硬链接计数检查，报告内任意普通文件 `NumberOfLinks > 1` 即按 `contains hardlink` 跳过（与 Linux 收集器/上传器 `-links +1` 对齐），查询失败 fail-closed。旧/新对比：run-unblocked `5/5 PASS`、收集器 `12/12 PASS`（见 `SECURITY_MODEL.md` INV-40）；未用真实下载 exe 重新打包，未在真实 FAT32/exFAT U 盘或管理员卷锁定场景复测。
 
+2026-12-25 D1058 安全加固（已重打包，CR-031）：`MainForm.Log()` 不再裸 `File.AppendAllText` 写 exe 同目录 `shuyuan-usb-maker.log`——新增 `LogFile.AppendLineSafe`：先 `HasReparsePointInChain` 逐级拒绝 junction/符号链接，再 `CreateFileW(…, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT + FILE_FLAG_BACKUP_SEMANTICS)` 在句柄上复核重解析点/目录与 `NumberOfLinks == 1`（拒硬链接），同一句柄 `Seek(End)+Write`；被做手脚时静默放弃本次日志，正常首次运行仍创建日志文件。exe 102,912 B / sha256 `7c93d1d8c63b5b10f3e676e34a8d402ddd6084f1d591c53279e44626821e6018`。
+
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
@@ -67,6 +69,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - 写入使用 `\\.\PhysicalDriveN` 整盘 raw 写入（DD 语义），先枚举并锁定/卸载目标盘上的全部卷（含无盘符的 EFI 系统分区/恢复分区，按 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 匹配磁盘号）；不操作分区号。卷枚举/范围查询异常、目标卷打开失败、`FSCTL_LOCK_VOLUME` 重试 5 次仍失败或 `FSCTL_DISMOUNT_VOLUME` 失败均中止写入（仅空读卡器 `NOT_READY`/`NO_MEDIA` 跳过）。
 - 写入前要求源文件长度精确等于已校验的镜像大小，写入按剩余字节封顶，未写满报“镜像写入不完整”，边写边算源文件 SHA-256 并在 `Flush(true)` 前要求与校验值一致；写后另行读回 SHA-256 比对；exe 未签名，若 SmartScreen 提示，按上文“SmartScreen 蓝色弹窗”处理，并以本目录 README 与 `.sha256` 核对。
 - 若 U 盘容量大于镜像，GPT 备份头位于镜像末尾；多数 UEFI 固件按主 GPT 启动，工具不自动扩展 GPT。
+- 日志（`shuyuan-usb-maker.log`）追加走 `LogFile.AppendLineSafe`（D1058 / CR-031）：路径链拒绝重解析点，`CreateFileW` 带 `FILE_FLAG_OPEN_REPARSE_POINT` 后在句柄上复核非重解析点/非目录/`NumberOfLinks == 1`，再经同一句柄追加 → 以管理员身份运行也不会被 junction/硬链接带写到别的文件。
 
 ## v2.0：借鉴 Rufus 4.15 的改动（2026-12-18）
 
