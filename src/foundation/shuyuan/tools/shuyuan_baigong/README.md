@@ -19,7 +19,9 @@
 - 执行器在真正读取前按实际参数重算 `argsDigest`；请求头写 `file.read`、参数摘要却
   绑定 shell 命令的伪装，会在消费凭证时因效果不匹配被拒绝。
 - 读取路径限制在 `/data/shuyuan/baigong/` 下；`O_NOFOLLOW` 防符号链接，`fstat`
-  只接受普通文件，单次最多 64 KiB。
+  只接受普通文件，单次最多 64 KiB。CR-038（D1065）起不再只防最终组件：dirfd 锚定 +
+  逐级 `openat(O_NOFOLLOW)`，`/data/shuyuan/baigong` 须 root 属主且组/其他不可写，
+  详见下文「路径解析加固」。
 
 ## 镜像内自检
 
@@ -32,7 +34,14 @@
 4. 私有文件申请审批 -> 未确认仍 PENDING -> root 确认 -> 持凭证执行并读文件；
 5. 回执交给令终收口；
 6. 负向：无审批、重放、`shell.exec`、错配、`shell.exec` 伪装 `file.read`；
-7. 结果写 `/data/shuyuan/baigong/result.log`，并 `sync`。
+7. 结果经 dirfd + `openat(O_NOFOLLOW|O_CREAT|O_TRUNC)` 写 `/data/shuyuan/baigong/result.log`
+   （CR-038 起不再按路径 `fopen("w")`），并 `sync`。
+
+## 路径解析加固（CR-038，D1065，2026-12-25）
+
+- 旧版 `ReadFile` 只对最终组件 `O_NOFOLLOW`，中间目录符号链接可绕过 `/data/shuyuan/baigong/` 前缀；`EnsureFixtures` 与 `result.log` 以 root `fopen("w")` 跟随符号链接。
+- 现全部改为 **dirfd 锚定 + `openat` 逐级 `O_NOFOLLOW`**：`/data/shuyuan` 必须是真目录（按设备 init 口径 `0775 system:system`，不倒查属主）；`/data/shuyuan/baigong` 必须是 root 属主、组/其他不可写的真目录；读取逐段 `openat(O_DIRECTORY|O_NOFOLLOW)` + `fstat`，空段 / `.` / `..` / 结尾 `/` 一律拒；末级 `openat(O_NOFOLLOW|O_NONBLOCK)` + `fstat` 只认 root 属主普通文件；写入 `openat(dirfd, leaf, O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW, 0644)` + `fstat` `S_ISREG && st_uid == 0` + `fchmod 0644`。
+- 验证见 WSL 主机模型 26 条（`d1065_verify.sh`），未在 OHOS 工具链/QEMU/真机验证；`/data/shuyuan` 仍对 system(1000) 可写，system 仍可删除/替换 `baigong` 导致 fail-closed 的 DoS，根治需把父目录收归 root。
 
 ## 构建归属（不是独立 SA）
 

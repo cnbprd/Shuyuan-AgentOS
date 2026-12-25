@@ -16,7 +16,7 @@
  *     再向知止校验授权。顺序不能反：反了就等于“只要凭证有效，派发可跳过”，
  *     和鸣那一段会被架空。未派发、错 collabId、已收口一律在执行前拒绝。
  *   - 百工执行前按真实参数重算 argsDigest；审批凭证不能把 shell.exec 升级。
- *   - 文件读取限制在 /data/shuyuan/baigong/ 下，O_NOFOLLOW、普通文件、<=64 KiB。
+ *   - 文件读取限制在 /data/shuyuan/baigong/ 下：dirfd 锚定、逐级 openat O_NOFOLLOW（CR-038）、普通文件、<=64 KiB。
  *   - 回执包含路径、字节数、内容 SHA-256，交给令终写入 resultSummary。
  *
  * `--probe` 是镜像内自检：root 建任务、派发、审批、执行、收口，并跑四组
@@ -66,9 +66,11 @@ using namespace OHOS::Shuyuan;
 namespace {
 
 constexpr const char *kBaigongDir = "/data/shuyuan/baigong";
+constexpr const char *kBaigongParent = "/data/shuyuan";
+constexpr const char *kBaigongLeaf = "baigong";
 constexpr const char *kPublicPath = "/data/shuyuan/baigong/public.txt";
 constexpr const char *kPrivatePath = "/data/shuyuan/baigong/private.txt";
-constexpr const char *kResultLog = "/data/shuyuan/baigong/result.log";
+constexpr const char *kResultLogLeaf = "result.log";
 constexpr size_t kMaxReadBytes = 64 * 1024;
 constexpr int kConnectSeconds = 90;
 
@@ -160,43 +162,170 @@ std::string ArgsDigest(const std::string &path, int32_t label)
         "path=" + path + "|mode=read|label=" + std::to_string(label));
 }
 
-bool EnsureFixtures()
+// CR-038：读取与写入一律改为 dirfd 锚定 + openat 逐级 O_NOFOLLOW，不再把
+// 字符串路径直接交给 open()/fopen()。设备上 /data/shuyuan 由 init 预建为
+// 0775 system:system（shuyuan_token_init.cfg），system(1000) 可以在其中
+// 预建/替换 baigong 目录或预放符号链接；所以：
+//   - /data/shuyuan 只要求是真实目录（O_DIRECTORY|O_NOFOLLOW 打开）；
+//   - /data/shuyuan/baigong 必须是 root 属主、组/其他不可写的真实目录；
+//   - baigong 下逐级 openat(O_DIRECTORY|O_NOFOLLOW)，末级 openat(O_NOFOLLOW)
+//     并 fstat 只认 root 属主的普通文件；写入只走同一 dirfd 下的 O_NOFOLLOW。
+int OpenBaigongDir(bool create)
 {
-    if (mkdir("/data/shuyuan", 0755) != 0 && errno != EEXIST) {
+    int parent = open(kBaigongParent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (parent < 0) {
+        return -1;
+    }
+    struct stat pst {};
+    if (fstat(parent, &pst) != 0 || !S_ISDIR(pst.st_mode)) {
+        close(parent);
+        return -1;
+    }
+    if (create && mkdirat(parent, kBaigongLeaf, 0755) != 0 && errno != EEXIST) {
+        close(parent);
+        return -1;
+    }
+    int dir = openat(parent, kBaigongLeaf, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    close(parent);
+    if (dir < 0) {
+        return -1;
+    }
+    struct stat st {};
+    if (fstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != 0 ||
+        (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+        close(dir);
+        return -1;
+    }
+    return dir;
+}
+
+int OpenBaigongFileForWrite(int dirfd, const char *leaf)
+{
+    int fd = openat(dirfd, leaf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0) {
+        close(fd);
+        return -1;
+    }
+    (void)fchmod(fd, 0644);
+    return fd;
+}
+
+bool WriteAll(int fd, const std::string &data)
+{
+    size_t done = 0;
+    while (done < data.size()) {
+        ssize_t n = write(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return false;
+        }
+        done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool WriteFixture(int dirfd, const char *name, const std::string &body)
+{
+    int fd = OpenBaigongFileForWrite(dirfd, name);
+    if (fd < 0) {
         return false;
     }
-    if (mkdir(kBaigongDir, 0755) != 0 && errno != EEXIST) {
+    const bool ok = WriteAll(fd, body);
+    close(fd);
+    return ok;
+}
+
+bool EnsureFixtures()
+{
+    if (mkdir(kBaigongParent, 0755) != 0 && errno != EEXIST) {
+        return false;
+    }
+    int dirfd = OpenBaigongDir(true);
+    if (dirfd < 0) {
         return false;
     }
     const std::string publicContent = "shuyuan public fixture\n";
     const std::string privateContent = "shuyuan private fixture: 7f9c2a1d\n";
-    for (const auto &pair : {std::make_pair(kPublicPath, publicContent),
-        std::make_pair(kPrivatePath, privateContent)}) {
-        FILE *fp = std::fopen(pair.first, "w");
-        if (fp == nullptr) {
-            return false;
-        }
-        std::fwrite(pair.second.data(), 1, pair.second.size(), fp);
-        std::fclose(fp);
-        chmod(pair.first, 0644);
+    const bool ok = WriteFixture(dirfd, "public.txt", publicContent) &&
+        WriteFixture(dirfd, "private.txt", privateContent);
+    close(dirfd);
+    return ok;
+}
+
+void OpenResultLog()
+{
+    int dirfd = OpenBaigongDir(true);
+    if (dirfd < 0) {
+        return;
     }
-    return true;
+    int fd = OpenBaigongFileForWrite(dirfd, kResultLogLeaf);
+    close(dirfd);
+    if (fd < 0) {
+        return;
+    }
+    g_log = ::fdopen(fd, "w");
+    if (g_log == nullptr) {
+        close(fd);
+    }
 }
 
 bool ReadFile(const std::string &path, std::string &content, std::string &digest)
 {
     content.clear();
     digest.clear();
-    if (path.rfind("/data/shuyuan/baigong/", 0) != 0 || path.find("..") != std::string::npos) {
+    const std::string root = std::string(kBaigongDir) + "/";
+    if (path.rfind(root, 0) != 0 || path.find("..") != std::string::npos ||
+        path.find('\0') != std::string::npos) {
         return false;
     }
-    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int dir = OpenBaigongDir(false);
+    if (dir < 0) {
+        return false;
+    }
+    std::string rest = path.substr(root.size());
+    for (;;) {
+        const size_t slash = rest.find('/');
+        const std::string part = (slash == std::string::npos) ? rest : rest.substr(0, slash);
+        if (part.empty() || part == "." || part == "..") {
+            close(dir);
+            return false;
+        }
+        if (slash == std::string::npos) {
+            break;
+        }
+        int next = openat(dir, part.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        close(dir);
+        dir = -1;
+        if (next < 0) {
+            return false;
+        }
+        struct stat dst {};
+        if (fstat(next, &dst) != 0 || !S_ISDIR(dst.st_mode) || dst.st_uid != 0 ||
+            (dst.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+            close(next);
+            return false;
+        }
+        dir = next;
+        rest = rest.substr(slash + 1);
+        if (rest.empty()) {
+            close(dir);
+            return false;
+        }
+    }
+    int fd = openat(dir, rest.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    close(dir);
     if (fd < 0) {
         return false;
     }
     struct stat st {};
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-        static_cast<size_t>(st.st_size) > kMaxReadBytes) {
+        static_cast<size_t>(st.st_size) > kMaxReadBytes || st.st_uid != 0) {
         close(fd);
         return false;
     }
@@ -204,6 +333,9 @@ bool ReadFile(const std::string &path, std::string &content, std::string &digest
     size_t done = 0;
     while (done < content.size()) {
         ssize_t n = read(fd, content.data() + done, content.size() - done);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
         if (n <= 0) {
             close(fd);
             return false;
@@ -286,9 +418,8 @@ bool PrepareTask(std::string &taskId, std::string &collabId)
 
 int RunProbe()
 {
-    (void)mkdir("/data/shuyuan", 0755);
-    (void)mkdir(kBaigongDir, 0755);
-    g_log = std::fopen(kResultLog, "w");
+    (void)mkdir(kBaigongParent, 0755);
+    OpenResultLog();
     Log("[shuyuan-baigong] uid=%d probe start", static_cast<int>(getuid()));
     if (getuid() != 0) {
         Log("[shuyuan-baigong] root_required=FAIL uid must be 0 for this self-probe");
