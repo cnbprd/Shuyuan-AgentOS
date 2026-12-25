@@ -5,7 +5,7 @@
 
 - 从 assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png 生成 .icns；
 - 同步 common/shuyuan-verify-image.pl 到 app Resources；
-- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.2.0.zip（并在 zip 中保留可执行位），
+- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.0.zip（并在 zip 中保留可执行位），
   同时写入 .sha256 与 release/installer/macos/ 副本。
 """
 from __future__ import annotations
@@ -25,11 +25,11 @@ REPO_ROOT = HERE.parents[2]
 APP_SRC = HERE / "ShuyuanUsbMaker.app"
 COMMON_PL = REPO_ROOT / "scripts" / "installer" / "common" / "shuyuan-verify-image.pl"
 LOGO = REPO_ROOT / "assets" / "brand" / "logo" / "shuyuan-logo-primary-hero-dark-1024.png"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 OUT_DIR = REPO_ROOT / "downloads" / "usb-maker"
 RELEASE_DIR = REPO_ROOT / "release" / "installer" / "macos"
 
-README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.2.0（铸简台）
+README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.3.0（铸简台）
 
 首次打开（未签名/未公证，Gatekeeper 可能拦截）：
   方法 A：在访达中右键点击 ShuyuanUsbMaker.app → 打开 → 在弹窗中再点“打开”。
@@ -43,6 +43,12 @@ README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.2.0（铸简
   3. 选择安装镜像（默认自动找到 release/installer/shuyuan-install-usb.img，约 2.75 GiB，并自动校验）；
   4. 在朱砂确认页点“准 · 开始制作”（默认按钮是“止 · 取消”），在系统授权框输入 macOS 管理员密码；
   5. 等待写入与读回校验完成，看到“第四步 · 制作完成（封验）”后安全拔出 U 盘。
+
+失败兜底（v2.3.0）：
+  失败页可选「重试 / 换一个 U 盘 / 保存诊断 / 安全退出」（默认选中“安全退出”）。
+  选「保存诊断」会把版本、诊断码、白话原因、原始原因、所选 U 盘身份、镜像路径/SHA-256 与最近日志
+  写到本机：~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<时间>.txt（权限 600），
+  弹窗只显示保存路径；只写本地、不自动上传，可手动发给客服或开发者。
 
 要求：macOS 11 Big Sur 或更高版本；U 盘 ≥ 4 GiB（建议 16 GB 及以上）。
 写入会彻底清空整盘 U 盘，请先备份数据！

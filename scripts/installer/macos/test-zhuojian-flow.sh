@@ -5,7 +5,9 @@
 #   - 四幕顺序与白话文案（选玉 → 验卷 → 铭刻 → 封验）；
 #   - 选盘列表不出现 /dev/diskX；单盘默认预选、多盘不预选；
 #   - 朱砂确认默认按钮是【止 · 取消】；点【止】回到验卷幕；
-#   - 失败兜底页给白话 + 诊断码（E01–E09）与【重试】【换一个 U 盘】【安全退出】；
+#   - 失败兜底页给白话 + 诊断码（E01–E09）与【重试】【换一个 U 盘】【保存诊断】【安全退出】，
+#     默认选中【安全退出】；选【保存诊断】写本机诊断文件（600、只写本地）并弹窗显示路径，
+#     同名不覆盖（加 -2 后缀）；目录不可写或为符号链接时 fail-closed、白话提示 + 诊断码；
 #   - 无 U 盘时【刷新】；坏镜像 → 选其他镜像 → 好镜像；设备身份失败 → E04 → 重试；容量不足 → E03；
 #   - 弹窗文案禁词扫描（不出现 /dev/diskX、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI…）；
 #   - CLI 回归：--version / --check-image（好镜像 rc=0、坏备份头 rc=1，走真实 Perl 校验器）。
@@ -32,6 +34,9 @@ bad() { FAIL=$((FAIL + 1)); printf 'FAIL  %s\n' "$1"; }
 has()   { if grep -qF -- "$2" "$3"; then ok "$1"; else bad "$1 [缺少: $2]"; fi; }
 hasnt() { if grep -qF -- "$2" "$3"; then bad "$1 [不该出现: $2]"; else ok "$1"; fi; }
 eq()    { if [[ "$2" == "$3" ]]; then ok "$1"; else bad "$1 [期望 $3 实际 $2]"; fi; }
+file_mode() {  # 兼容 GNU stat（WSL/Linux）与 BSD stat（macOS 本机）
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
 
 py_call_arg() {  # logfile needle index(1-based)：取含 needle 的首个调用里第 index 个 ARG 值
   python3 - "$1" "$2" "$3" <<'PY'
@@ -139,6 +144,7 @@ run_flow() {
            SHUYUAN_USB_MAKER_LOG="${t}/usb.log" \
            SHUYUAN_OSASCRIPT="${WORK}/bin/osascript" \
            SHUYUAN_DISKUTIL="/nonexistent/diskutil" \
+           SHUYUAN_ZJ_DIAG_DIR="${TEST_ZJ_DIAG_DIR:-}" \
            HOME="${t}/home" \
            TEST_IDENTITY_COUNTER="${t}/identity.counter"
     # shellcheck disable=SC1090
@@ -228,16 +234,18 @@ T="${WORK}/t3"
   export TEST_DISKS="/dev/disk9"
   export SHUYUAN_IMAGE="${FIX_GOOD}"
   export TEST_ELEVATED_RES='ERR:读回校验不一致: src=aaaa dst=bbbb'
-  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nalert\t准 · 开始制作\nalert\t换一个 U 盘\nlist\t__cancel__\n'
+  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nalert\t准 · 开始制作\nlist\t换一个 U 盘\nlist\t__cancel__\n'
 )
 RC=$?
 eq   "T3 退出码 0（用户取消选盘）" "${RC}" "0"
 has  "T3 兜底白话（读回校验）" "读回校验没有通过" "${T}/calls.log"
 has  "T3 诊断码 E05" "E05" "${T}/calls.log"
-has  "T3 三选一 有【重试】" "重试" "${T}/calls.log"
-has  "T3 三选一 有【换一个 U 盘】" "换一个 U 盘" "${T}/calls.log"
-has  "T3 三选一 有【安全退出】" "安全退出" "${T}/calls.log"
-eq   "T3 失败页默认按钮是【安全退出】" "$(py_call_arg "${T}/calls.log" "写入没有完成" 5)" "安全退出"
+has  "T3 兜底页选项 有【重试】" "重试" "${T}/calls.log"
+has  "T3 兜底页选项 有【换一个 U 盘】" "换一个 U 盘" "${T}/calls.log"
+has  "T3 兜底页选项 有【保存诊断】" "保存诊断" "${T}/calls.log"
+has  "T3 兜底页选项 有【安全退出】" "安全退出" "${T}/calls.log"
+eq   "T3 失败页默认选中【安全退出】" "$(py_call_arg "${T}/calls.log" "写入没有完成" 4)" "安全退出"
+has  "T3 失败页确定按钮" "确定" "${T}/calls.log"
 eq   "T3 选【换一个 U 盘】后回到幕一" "$(grep -cF '第一步 · 选择 U 盘（选玉）' "${T}/calls.log")" "2"
 hasnt "T3 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
 banned_scan "T3 失败页文案无工程术语" "${T}/calls.log"
@@ -250,7 +258,7 @@ T="${WORK}/t4"
   export TEST_DISKS="/dev/disk9"
   export SHUYUAN_IMAGE="${FIX_GOOD}"
   export TEST_IDENTITY_FAIL_ONCE=1
-  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nalert\t重试\nalert\t准 · 开始制作\nalert\t完成\n'
+  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nlist\t重试\nalert\t准 · 开始制作\nalert\t完成\n'
 )
 RC=$?
 eq   "T4 退出码 0" "${RC}" "0"
@@ -302,7 +310,7 @@ T="${WORK}/t7"
   export TEST_DISKS="/dev/disk9"
   export SHUYUAN_IMAGE="${FIX_GOOD}"
   export TEST_DISK_BYTES=1000000
-  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 0.00 GiB\nalert\t用这个镜像\nalert\t换一个 U 盘\nlist\t__cancel__\n'
+  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 0.00 GiB\nalert\t用这个镜像\nlist\t换一个 U 盘\nlist\t__cancel__\n'
 )
 RC=$?
 eq   "T7 退出码 0" "${RC}" "0"
@@ -327,9 +335,80 @@ has "T8 多盘选第 2 个盘后提权命令指向 /dev/disk10" "--device '/dev/
 hasnt "T8 多盘选第 2 个盘后提权命令不指向 /dev/disk9" "--device '/dev/disk9'" "${T}/elevated.cmd"
 
 # ---------------------------------------------------------------------------
+# T10 写失败 E05 → 失败页选【保存诊断】×2（同秒第二次加 -2 后缀，不覆盖）→ 换盘 → 取消
+# ---------------------------------------------------------------------------
+T="${WORK}/t10"
+(
+  export TEST_DISKS="/dev/disk9"
+  export SHUYUAN_IMAGE="${FIX_GOOD}"
+  export TEST_ELEVATED_RES='ERR:读回校验不一致: src=aaaa dst=bbbb'
+  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nalert\t准 · 开始制作\nlist\t保存诊断\nalert\t知道了\nlist\t保存诊断\nalert\t知道了\nlist\t换一个 U 盘\nlist\t__cancel__\n'
+)
+RC=$?
+DIAG_DIR="${T}/home/Library/Application Support/ShuyuanUsbMaker/diag"
+eq   "T10 退出码 0" "${RC}" "0"
+has  "T10 弹窗告知已保存" "诊断信息已保存" "${T}/calls.log"
+has  "T10 弹窗声明不上传" "不会自动上传" "${T}/calls.log"
+eq   "T10 保存诊断后回到失败页（两次保存后共三次失败页）" "$(grep -cF '写入没有完成' "${T}/calls.log")" "3"
+eq   "T10 生成 2 份诊断文件（同名加后缀不覆盖）" "$(find "${DIAG_DIR}" -maxdepth 1 -name 'zhuojian-*.txt' -type f 2>/dev/null | wc -l | tr -d ' ')" "2"
+DIAG_FILE="$(find "${DIAG_DIR}" -maxdepth 1 -name 'zhuojian-*.txt' -type f 2>/dev/null | head -n 1 || true)"
+if [[ -n "${DIAG_FILE}" && -f "${DIAG_FILE}" ]]; then ok "T10 诊断文件已生成"; else bad "T10 诊断文件已生成"; DIAG_FILE=/dev/null; fi
+has  "T10 弹窗显示诊断文件名" "$(basename "${DIAG_FILE}")" "${T}/calls.log"
+has  "T10 诊断含版本" "版本: 2.3.0" "${DIAG_FILE}"
+has  "T10 诊断含诊断码" "诊断码: E05" "${DIAG_FILE}"
+has  "T10 诊断含白话原因" "白话原因: 读回校验没有通过" "${DIAG_FILE}"
+has  "T10 诊断含原始原因" "原始原因: ERR:读回校验不一致: src=aaaa dst=bbbb" "${DIAG_FILE}"
+has  "T10 诊断含所选 U 盘" "所选 U 盘: /dev/disk9" "${DIAG_FILE}"
+has  "T10 诊断含 U 盘身份" "U 盘身份: node=/dev/disk9|" "${DIAG_FILE}"
+has  "T10 诊断含镜像文件名" "usb-fixture.img" "${DIAG_FILE}"
+if grep -Eq '^镜像 SHA-256: [0-9a-f]{64}$' "${DIAG_FILE}"; then ok "T10 诊断含镜像 SHA-256"; else bad "T10 诊断含镜像 SHA-256"; fi
+has  "T10 诊断含最近日志段" "最近日志（末尾 60 行）" "${DIAG_FILE}"
+has  "T10 诊断日志含失败行" "FAIL 幕三：写入失败: ERR:读回校验不一致" "${DIAG_FILE}"
+eq   "T10 诊断文件权限 600" "$(file_mode "${DIAG_FILE}")" "600"
+banned_scan "T10 失败页与保存诊断弹窗无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T11 诊断目录被换成符号链接 → fail-closed 不跟随写链外；白话提示 → 安全退出
+# ---------------------------------------------------------------------------
+T="${WORK}/t11"
+mkdir -p "${T}/home/Library/Application Support/ShuyuanUsbMaker" "${T}/evil"
+ln -s "${T}/evil" "${T}/home/Library/Application Support/ShuyuanUsbMaker/diag"
+(
+  export TEST_DISKS="/dev/disk9"
+  export SHUYUAN_IMAGE="${FIX_GOOD}"
+  export TEST_ELEVATED_RES='ERR:读回校验不一致: src=aaaa dst=bbbb'
+  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nalert\t准 · 开始制作\nlist\t保存诊断\nalert\t知道了\nlist\t安全退出\n'
+)
+RC=$?
+eq   "T11 退出码 0" "${RC}" "0"
+has  "T11 符号链接目录被拒并白话提示" "没能保存诊断文件" "${T}/calls.log"
+eq   "T11 未向链接目标写任何文件" "$(find "${T}/evil" -mindepth 1 2>/dev/null | wc -l | tr -d ' ')" "0"
+eq   "T11 状态目录下未生成诊断文件" "$(find "${T}/home" -name 'zhuojian-*.txt' 2>/dev/null | wc -l | tr -d ' ')" "0"
+if [[ -L "${T}/home/Library/Application Support/ShuyuanUsbMaker/diag" ]]; then ok "T11 原有符号链接未被替换"; else bad "T11 原有符号链接未被替换"; fi
+banned_scan "T11 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
+# T12 诊断目录不可写（/proc 下建不了目录）→ 白话提示 + 诊断码 → 安全退出
+# ---------------------------------------------------------------------------
+T="${WORK}/t12"
+(
+  export TEST_DISKS="/dev/disk9"
+  export SHUYUAN_IMAGE="${FIX_GOOD}"
+  export TEST_ELEVATED_RES='ERR:读回校验不一致: src=aaaa dst=bbbb'
+  export TEST_ZJ_DIAG_DIR='/proc/sy-zj-no-such-state/diag'
+  run_flow "${T}" 'list\t1. Aigo U312 USB Device — 64.00 GiB\nalert\t用这个镜像\nalert\t准 · 开始制作\nlist\t保存诊断\nalert\t知道了\nlist\t安全退出\n'
+)
+RC=$?
+eq   "T12 退出码 0" "${RC}" "0"
+has  "T12 保存失败白话提示" "没能保存诊断文件" "${T}/calls.log"
+has  "T12 保存失败提示诊断码" "请记下诊断码：E05" "${T}/calls.log"
+hasnt "T12 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
+banned_scan "T12 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
+
+# ---------------------------------------------------------------------------
 # T9 CLI 回归（不依赖 mock osascript；走真实 Perl 校验器）
 # ---------------------------------------------------------------------------
-eq "T9 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (macOS) 2.2.0"
+eq "T9 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (macOS) 2.3.0"
 bash "${SCRIPT}" --check-image "${FIX_GOOD}" >/dev/null 2>&1
 eq "T9 好镜像 --check-image rc=0" "$?" "0"
 bash "${SCRIPT}" --check-image "${FIX_BAD}" >/dev/null 2>&1

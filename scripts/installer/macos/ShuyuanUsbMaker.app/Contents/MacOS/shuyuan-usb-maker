@@ -2,13 +2,13 @@
 # Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 # SPDX-License-Identifier: Apache-2.0
 #
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.2.0：「铸简台」四幕小白向导）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.3.0：「铸简台」四幕小白向导 + 失败页【保存诊断】）
 # 双击 .app 启动：osascript 弹窗 + diskutil 枚举外接整盘 + raw DD 写入 + 读回 SHA-256 校验。
 # 镜像校验优先使用内置 Perl 校验器（macOS 自带 /usr/bin/perl），无 Perl 时降级为 shasum + GPT 签名检查。
 # 本脚本不使用任何第三方依赖；写入通过 osascript “以管理员身份运行” 提权。
 set -u
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RES_DIR="$(cd "${HERE}/../Resources" 2>/dev/null && pwd || echo "${HERE}")"
 SELF="${HERE}/$(basename "$0")"
@@ -476,13 +476,15 @@ elevated_write() {
   exit 0
 }
 
-# ---------------- 铸简台：osascript 四幕小白向导（v2.2.0） ----------------
+# ---------------- 铸简台：osascript 四幕小白向导（v2.2.0 起；v2.3.0 失败页加【保存诊断】） ----------------
 # 幕一 选择 U 盘（选玉）→ 幕二 选择安装镜像（验卷）→ 幕三 开始制作（铭刻）→ 幕四 制作完成（封验）。
 # 主界面只出现白话；目标设备路径、DD/GPT/EF00/GRUB/UEFI/INSTALL 等工程术语不进弹窗，只在日志里。
 # 写入安全逻辑不变：确认后把 DEVICE/IMAGE/IMAGE_SHA/IMAGE_SIZE/DEVICE_ID 快照经 --elevated-write
 # 交给管理员子进程，在 root 下复核身份、卸载、dd、读回 SHA-256、p1 EFI 分区。
 
 ZJ_TITLE="枢元启动盘制作 · 铸简台"
+# 失败页【保存诊断】用的原始失败原因（工程细节只进诊断文件，不进弹窗正文）。
+ZJ_DIAG_DETAIL=""
 
 # 失败文本 → 诊断码 + 白话。输出一行：CODE<TAB>白话
 zj_classify() {
@@ -508,28 +510,131 @@ zj_classify() {
   printf '%s\t%s\n' "${code}" "${msg}"
 }
 
-# 把原始失败文本翻成诊断码 + 白话，存入 ZJ_FAIL_CODE / ZJ_FAIL_MSG
+# 把原始失败文本翻成诊断码 + 白话，存入 ZJ_FAIL_CODE / ZJ_FAIL_MSG；
+# 原始文本同时记入 ZJ_DIAG_DETAIL，仅供【保存诊断】写进诊断文件（不进弹窗）。
 zj_fail_from_raw() {
   local cls tab
   tab="$(printf '\t')"
+  ZJ_DIAG_DETAIL="$1"
   cls="$(zj_classify "$1")"
   ZJ_FAIL_CODE="${cls%%${tab}*}"
   ZJ_FAIL_MSG="${cls#*${tab}}"
 }
 
-# 失败兜底三选一：设置 ZJ_FAIL_ACTION=retry|swap|exit（关窗/未知一律按安全退出）
+# 失败页选项面板（四选一）。display alert 最多三个按钮，所以失败页用 choose from list：
+# 默认预选【安全退出】（回车即安全退出），取消按钮也是“安全退出”。
+# 输出：选中项（重试 / 换一个 U 盘 / 保存诊断 / 安全退出）；关窗/取消输出空（按安全退出处理）。
+zj_fail_pick() {
+  # $1 标题；$2 说明；$3 默认选中项；其余为选项
+  local title="$1" prompt="$2" def="$3"
+  shift 3
+  "${OSASCRIPT}" - "${title}" "${prompt}" "${def}" "$@" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+  set t to item 1 of argv
+  set p to item 2 of argv
+  set d to item 3 of argv
+  set lst to items 4 thru -1 of argv
+  try
+    set sel to choose from list lst with title t with prompt p default items {d} OK button name "确定" cancel button name "安全退出"
+    if sel is false then return ""
+    return item 1 of sel
+  on error number -128
+    return ""
+  end try
+end run
+APPLESCRIPT
+}
+
+# 诊断文件目录：本机 Application Support（与 Windows %LOCALAPPDATA%\ShuyuanUsbMaker\diag 对应）；
+# 只写本地、不上传，不放桌面/下载目录。无头测试可用 SHUYUAN_ZJ_DIAG_DIR 指到临时目录。
+zj_diag_dir() {
+  if [ -n "${SHUYUAN_ZJ_DIAG_DIR:-}" ]; then printf '%s' "${SHUYUAN_ZJ_DIAG_DIR}"; return 0; fi
+  printf '%s/Library/Application Support/ShuyuanUsbMaker/diag' "${HOME}"
+}
+
+# 把本次失败的现场写成一份本机诊断文件（只写本地、不上传、权限 600）。
+# 内容：版本 / 诊断码 / 白话原因 / 原始原因 / 所选 U 盘身份 / 镜像快照 / 最近日志。
+# 成功把文件路径打到 stdout 并返回 0；任何一步失败返回 1 且不留下半成品文件。
+zj_write_diag() {
+  local dcode="$1" dzh="$2" dir ts f n tail_n
+  dir="$(zj_diag_dir)"
+  mkdir -p "${dir}" 2>/dev/null || return 1
+  # 不跟随符号链接目录/文件：目录被换链时直接失败（fail-closed），写到别处比不写更糟。
+  if [ ! -d "${dir}" ] || [ -L "${dir}" ] || [ ! -w "${dir}" ]; then return 1; fi
+  ts="$(date '+%Y%m%d-%H%M%S' 2>/dev/null || echo 00000000-000000)"
+  f="${dir}/zhuojian-${ts}.txt"
+  n=1
+  while [ -e "${f}" ] || [ -L "${f}" ]; do
+    n=$((n + 1))
+    if [ "${n}" -gt 200 ]; then return 1; fi
+    f="${dir}/zhuojian-${ts}-${n}.txt"
+  done
+  tail_n=60
+  (
+    umask 077
+    {
+      printf '枢元启动盘制作 · 铸简台（macOS）诊断信息\n'
+      printf '生成时间: %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo unknown)"
+      printf '版本: %s\n' "${VERSION}"
+      printf '诊断码: %s\n' "${dcode}"
+      printf '白话原因: %s\n' "${dzh}"
+      printf '原始原因: %s\n' "${ZJ_DIAG_DETAIL:-（未记录）}"
+      printf '所选 U 盘: %s\n' "${DEVICE:-（未选择）}"
+      printf 'U 盘容量: %s 字节\n' "${ZJ_BYTES:-0}"
+      printf 'U 盘身份: %s\n' "${DEVICE_ID:-（未记录）}"
+      printf '安装镜像: %s\n' "${IMAGE:-（未选择）}"
+      printf '镜像大小: %s 字节\n' "${IMAGE_SIZE:-0}"
+      printf '镜像 SHA-256: %s\n' "${IMAGE_SHA:-（未计算）}"
+      printf '日志文件: %s\n' "${LOG_FILE:-（无）}"
+      printf '\n---- 最近日志（末尾 %s 行）----\n' "${tail_n}"
+      if [ -n "${LOG_FILE}" ] && [ -f "${LOG_FILE}" ] && [ ! -L "${LOG_FILE}" ]; then
+        tail -n "${tail_n}" "${LOG_FILE}" 2>/dev/null || true
+      else
+        printf '（日志文件不可读；完整日志请从终端输出获取）\n'
+      fi
+    } > "${f}"
+  ) 2>/dev/null || { rm -f "${f}" 2>/dev/null; return 1; }
+  if [ ! -f "${f}" ] || [ -L "${f}" ] || [ ! -s "${f}" ]; then rm -f "${f}" 2>/dev/null; return 1; fi
+  chmod 600 "${f}" 2>/dev/null || true
+  printf '%s' "${f}"
+}
+
+# 失败页选【保存诊断】：写诊断文件后弹窗告知路径（或白话说明为何没存下）。
+zj_diag_action() {
+  local dcode="$1" dzh="$2" path=""
+  path="$(zj_write_diag "${dcode}" "${dzh}")" || path=""
+  if [ -n "${path}" ]; then
+    log_info "铸简台：诊断信息已保存 ${path}"
+    as_choice informational "诊断信息已保存" "诊断文件已保存到：
+${path}
+
+可以把它发给客服或开发者查看；本工具不会自动上传。" "知道了" "知道了" >/dev/null 2>&1 || true
+  else
+    log_fail "铸简台：诊断信息保存失败 code=${dcode}"
+    as_choice warning "没能保存诊断文件" "没能保存诊断文件（目录不可写）。
+
+请记下诊断码：${dcode}，交客服查看。" "知道了" "知道了" >/dev/null 2>&1 || true
+  fi
+}
+
+# 失败兜底四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】：
+# 设置 ZJ_FAIL_ACTION=retry|swap|exit（关窗/未知一律按安全退出）。
+# 选【保存诊断】写完本机诊断文件、弹窗告知路径后回到本页继续选，不改变处理方式。
 zj_fail_choice() {
-  local btn
-  btn="$(as_choice critical "写入没有完成" "${2}
+  local sel
+  while :; do
+    sel="$(zj_fail_pick "写入没有完成" "${2}
 
 诊断码：${1}（可交客服查看）
 
-请选择下一步：" "安全退出" "重试" "换一个 U 盘" "安全退出")"
-  case "${btn}" in
-    "重试") ZJ_FAIL_ACTION="retry" ;;
-    "换一个 U 盘") ZJ_FAIL_ACTION="swap" ;;
-    *) ZJ_FAIL_ACTION="exit" ;;
-  esac
+请选择下一步：" "安全退出" "重试" "换一个 U 盘" "保存诊断" "安全退出")"
+    case "${sel}" in
+      "重试") ZJ_FAIL_ACTION="retry"; return 0 ;;
+      "换一个 U 盘") ZJ_FAIL_ACTION="swap"; return 0 ;;
+      "保存诊断") zj_diag_action "${1}" "${2}" ;;
+      *) ZJ_FAIL_ACTION="exit"; return 0 ;;
+    esac
+  done
 }
 
 # 幕一：选择 U 盘。返回 0=已选（DEVICE）、2=无盘且用户点了刷新、10=安全退出

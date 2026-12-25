@@ -1,18 +1,18 @@
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.2.0「铸简台」）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.3.0「铸简台」）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + osascript 弹窗 + `diskutil` + `dd`），v2.2.0 起图形入口改为**「铸简台」四幕小白向导**（选玉 → 验卷 → 铭刻 → 封验），与 Windows v2.1.1、Linux v2.2.0 同一套白话流程；写入安全逻辑与提权快照机制沿用 v2.1.2。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + osascript 弹窗 + `diskutil` + `dd`），v2.2.0 起图形入口改为**「铸简台」四幕小白向导**（选玉 → 验卷 → 铭刻 → 封验），与 Windows v2.1.1、Linux v2.3.0 同一套白话流程；**v2.3.0 失败页新增【保存诊断】**（本地诊断文件，权限 600，不上传），写入安全逻辑与提权快照机制沿用 v2.1.2。
 
 ## 下载与首次打开
 
 从仓库 `downloads/usb-maker/` 获取：
 
-- `shuyuan-usb-maker-macos-v2.2.0.zip`（123,015 B）
-- `shuyuan-usb-maker-macos-v2.2.0.zip.sha256`（SHA-256 `87d9cbb6a69e3bcd65fd5949aa95db867ac8823d183e23fdfefecbf04b1bb1f8`）
+- `shuyuan-usb-maker-macos-v2.3.0.zip`（124,888 B）
+- `shuyuan-usb-maker-macos-v2.3.0.zip.sha256`（SHA-256 `0ca9020acaa0f59ff892b81aecb0633b3011838e602bb1a74f1d17e905da54e3`）
 
 校验（macOS 自带 `shasum`）：
 
 ```bash
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.2.0.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.0.zip.sha256
 ```
 
 解压后把 `ShuyuanUsbMaker.app` 拖到“应用程序”（或任意目录）。本应用**未做 Apple 开发者签名和公证**，首次打开时 Gatekeeper 可能提示“无法验证开发者”：
@@ -30,7 +30,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.2.0.zip.sha256
 | 3 | 第三步 · 开始制作 | 铭刻 | 朱砂警示“将清空这只 U 盘的全部数据，而且无法恢复。”+ U 盘型号/容量 + 镜像文件名；按钮【准 · 开始制作】【止 · 取消】，**默认按钮【止 · 取消】**（关窗=取消）；点【止】回到第二幕重新选镜像；点【准】后弹系统管理员授权框（`osascript ... with administrator privileges`） | 确认后由 `diskutil info` 现场生成设备身份快照（`--device-id`）+ 镜像 `--sha`/`--size` 一起交给 `--elevated-write` 提权子进程；子进程在 root 下复核快照、镜像、外接整盘、非系统根盘、镜像不在目标盘上、容量，再 `diskutil unmountDisk force` + `dd if=镜像 of=/dev/rdiskN bs=1048576` + `sync` + `head -c <镜像字节> /dev/rdiskN \| shasum -a 256` 读回比对 + `diskutil list` 检查 `1: EFI EFI` |
 | 4 | 第四步 · 制作完成 | 封验 | 提权子进程返回成功才显示“启动盘已就绪，请拔出 U 盘，去 3A6000 上从 U 盘启动安装。”+“若主板设置里开着“安全启动”，请先把它关掉。”按钮【完成】【再做一个】；随后 `diskutil eject` 弹出 U 盘 | 写后读回 SHA-256 与 p1 `EFI` 分区检查全过才算成功，不假成功 |
 
-**失败兜底**：预检（非外接物理整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码，三选一【重试】【换一个 U 盘】【安全退出】（默认【安全退出】，关窗=安全退出）：
+**失败兜底**：预检（非外接物理整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码，失败页选项面板（`choose from list`，因为 `display alert` 最多三个按钮）四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】，**默认预选【安全退出】**（回车即安全退出；取消按钮也是“安全退出”，关窗=安全退出）：
 
 | 诊断码 | 含义（白话） | 触发例 |
 | :--- | :--- | :--- |
@@ -43,12 +43,19 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.2.0.zip.sha256
 
 弹窗里**不出现** `/dev/diskN`、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI、Secure Boot 等工程术语；这些只写日志 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`。
 
+**【保存诊断】（v2.3.0）**：失败页选它会把本次失败现场写成一份本机诊断文件，弹窗只显示保存路径（另声明“本工具不会自动上传”），随后回到失败页可继续选【重试】【换一个 U 盘】【安全退出】：
+
+- 路径：`~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<yyyyMMdd-HHmmss>.txt`（与 Windows `%LOCALAPPDATA%\ShuyuanUsbMaker\diag\` 对应；无头测试可用 `SHUYUAN_ZJ_DIAG_DIR` 覆盖）；
+- 内容：版本、生成时间、诊断码、白话原因、原始失败原因（工程细节，如 `ERR:…`）、所选 U 盘（`/dev/diskN`/容量/身份串）、安装镜像（路径/大小/SHA-256）、日志文件路径 + 末尾 60 行；
+- `umask 077` 创建后 `chmod 600`；同名已存在自动加 `-2`…`-200` 不覆盖；写完复验非空普通文件非链接，失败 `rm -f` 不留半成品；**只写本地、不自动上传、不写桌面/下载目录**；
+- 诊断目录不可写或是符号链接时 fail-closed（不跟随链接、不落任何文件），弹窗“没能保存诊断文件（目录不可写）…请记下诊断码：Exx，交客服查看。”
+
 **与 v2.1.2 的差异**：去掉“启动警告弹窗 + `INSTALL` 输入词 + 写入前摘要再次提醒”三段，改为四幕白话向导（确认仍为两步：先点【准 · 开始制作】再在系统授权框输入管理员密码）；默认按钮从“取消”改为【止 · 取消】。【注意】macOS 端没有实时进度条：点【准】并授权后同步写入，期间界面不响应属正常，请勿拔出 U 盘或关闭程序；写完才弹第四幕。
 
 ## 命令行（保留）
 
 ```bash
-ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version          # shuyuan-usb-maker (macOS) 2.2.0
+ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version          # shuyuan-usb-maker (macOS) 2.3.0
 ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --list             # 列出外接物理整盘
 ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校验镜像（rc=0/1）
 # 提权入口（由 GUI 调用，必须带确认阶段三份快照）：
@@ -70,17 +77,23 @@ ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校�
 
 ```bash
 python3 scripts/installer/macos/build-macos-package.py
-# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.2.0.zip 及 .sha256，并镜像到 release/installer/macos/
+# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.0.zip 及 .sha256，并镜像到 release/installer/macos/
 ```
 
-脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（zip 已解包复核：`--version` → 2.2.0、`bash -n` rc=0、`Info.plist` 2.2.0、脚本 30,778 B 755）。
+脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（v2.3.0 zip 已解包复核：9 个条目、`--version` → `shuyuan-usb-maker (macOS) 2.3.0`、`bash -n` rc=0、`Info.plist` 两处 2.3.0 且无 2.2.0、`使用说明.txt` 首行 v2.3.0 且含【保存诊断】、包内脚本/plist 与工作树逐字节一致、脚本 35,950 B mode 755）。
 
 ## 已测试范围与未实测边界
 
-- **本轮（2026-12-25）新增 `scripts/installer/macos/test-zhuojian-flow.sh`**：mock `osascript`（记录 argv + AppleScript 正文，按队列应答 `display alert` 的按钮 / `choose from list` 选中项 / `choose file` 路径 / `do shell script` 结果）+ 设备函数桩（`list_external_disks`/`disk_info_field`/`disk_bytes`/`is_external_physical`/`check_target_not_root`/`check_image_not_on_target`/`device_identity`/`as_elevated`），T1–T9 共 **74 PASS / 0 FAIL**（在 WSL bash 5 下运行）：
+- **2026-12-25 深夜续（v2.3.0）：同上 harness 扩到 106 PASS / 0 FAIL**（WSL bash 5，mock `osascript` 队列 + 设备函数桩；`run_flow` 注入 `SHUYUAN_ZJ_DIAG_DIR="${TEST_ZJ_DIAG_DIR:-}"`，默认诊断目录落在临时 `HOME` 下）：
+  - T3/T4/T7 失败页改为 `list` 应答并改断言：默认选中【安全退出】（`as_pick_list` 式 argv 第 4 个参数）、确定按钮“确定”、选项含【重试】【换一个 U 盘】【保存诊断】【安全退出】；
+  - **T10 保存诊断**：写失败 E05 → `list 保存诊断` → `alert 知道了` → 再 `list 保存诊断` → `alert 知道了` → `list 换一个 U 盘` → 取消；断言 `--list` 式失败页出现 3 次、`~/Library/Application Support/ShuyuanUsbMaker/diag/` 下生成 **2 份** `zhuojian-*.txt`（同秒第二次自动 `-2` 不覆盖）、弹窗含“诊断信息已保存”/“不会自动上传”/诊断文件名、文件权限 `600`（`file_mode` 兼容 GNU/BSD `stat`）、内容含 `版本: 2.3.0`/`诊断码: E05`/白话原因/`原始原因: ERR:读回校验不一致: src=aaaa dst=bbbb`/`所选 U 盘: /dev/disk9`/`U 盘身份: node=/dev/disk9|…`/`usb-fixture.img`/64 位 `镜像 SHA-256`/`最近日志（末尾 60 行）` 含 `FAIL 幕三：写入失败: ERR:读回校验不一致`、禁词扫描；
+  - **T11 符号链接目录**：预先把 `…/ShuyuanUsbMaker/diag` 换成指向 `${T}/evil` 的符号链接 → 选【保存诊断】→ 白话“没能保存诊断文件”、`evil` 下 0 文件、`home` 下 0 个 `zhuojian-*.txt`、原链接未被替换；
+  - **T12 目录不可写**：`TEST_ZJ_DIAG_DIR=/proc/sy-zj-no-such-state/diag` → 弹窗“没能保存诊断文件”“请记下诊断码：E05” → 回失败页选【安全退出】→ 退出码 0、未显示完成页；
+  - T9 CLI：`--version` == `shuyuan-usb-maker (macOS) 2.3.0`。另以 `ZJ_TEST_KEEP=1` 留档人工查看：生成 `zhuojian-20261225-083151.txt`（1386 B）与 `…-2.txt`（1561 B），均 `-rw-------`，字段齐全，日志段含 `FAIL 幕三：写入失败` 与“诊断信息已保存”。
+- **v2.2.0 新增 `scripts/installer/macos/test-zhuojian-flow.sh`**：mock `osascript`（记录 argv + AppleScript 正文，按队列应答 `display alert` 的按钮 / `choose from list` 选中项 / `choose file` 路径 / `do shell script` 结果）+ 设备函数桩（`list_external_disks`/`disk_info_field`/`disk_bytes`/`is_external_physical`/`check_target_not_root`/`check_image_not_on_target`/`device_identity`/`as_elevated`），T1–T9 共 **74 PASS / 0 FAIL**（在 WSL bash 5 下运行；v2.3.0 时上述 T3/T4/T7/T9 调整后为 106 PASS）：
   - T1 全流程：四幕顺序、单盘默认预选、列表无 `/dev/disk9`、镜像“约 6 MB”白话、确认默认按钮【止 · 取消】、幕四文案「若主板设置里开着“安全启动”」、提权命令带 `--elevated-write --device '/dev/disk9' --sha 'd173a88b…' --size '6308352' --device-id 'node=/dev/disk9|…'`、弹窗禁词扫描；
   - T2 确认点【止】→ 回幕二再验卷再确认 → 只提权一次 → 完成；
-  - T3 写失败“读回校验不一致” → E05 → 失败页默认【安全退出】+ 三选一 → 选【换一个 U 盘】回幕一 → 取消；
+  - T3 写失败“读回校验不一致” → E05 → 失败页默认【安全退出】+ 四选一（v2.3.0 起）→ 选【换一个 U 盘】回幕一 → 取消；
   - T4 `device_identity` 首次失败 → E04 → 【重试】→ 确认幕只出现一次 → 完成；
   - T5 无盘 → 【刷新】两次仍无 → 【安全退出】→ 退出码 0，且不弹选盘列表；
   - T6 默认镜像 `bad-backup.img` 真校验失败 → “这个安装镜像不完整或已损坏” → 【选择其他镜像…】→ 选中 `usb-fixture.img` → “镜像检查通过” → 完成；
@@ -88,13 +101,13 @@ python3 scripts/installer/macos/build-macos-package.py
   - T8 两个外接盘时不预选（默认项为空）、选第 2 个 → 提权命令指向 `/dev/disk10` 且不指向 `/dev/disk9`；
   - T9 CLI：`--version` == `shuyuan-usb-maker (macOS) 2.2.0`、`--check-image` 好 fixture rc=0 / 坏备份头 rc=1（真实 Perl 校验器）、`bash -n` rc=0。
 - **2026-12-21 旧 harness（仍成立，未改）**：WSL mock `diskutil/df` 函数级 11/11 PASS；提权写入设备身份快照旧/新对比 16/16 PASS；共享 Perl 校验器与 Python 版结果一致。
-- **未在真实 macOS 上运行/实测**：GUI 四幕弹窗（`display alert` 的 `buttons btns default button d`、`choose from list` 的 `default items {d}`/`OK button name`/`cancel button name`）、`osascript` 管理员授权、`diskutil` 枚举、`dd` 写 `/dev/rdiskN` 与读回校验均未在 Mac 上点过；`bash 3.2`（macOS `/bin/bash`）下只做了语法层面兼容写法（未用关联数组/`mapfile`/`${var,,}` 等 4.x 特性），未在 3.2 实跑。**首次在 Mac 上使用前，请先在“磁盘工具”确认目标外接盘型号并备份数据；不要在装有数据的硬盘上测试。**
+- **未在真实 macOS 上运行/实测**：GUI 四幕弹窗（`display alert` 的 `buttons btns default button d`、`choose from list` 的 `default items {d}`/`OK button name`/`cancel button name`、v2.3.0 失败页选项面板 `zj_fail_pick` 的 `default items {d}` 预选【安全退出】与单按钮“知道了”弹窗）、`osascript` 管理员授权、`diskutil` 枚举、`dd` 写 `/dev/rdiskN` 与读回校验、【保存诊断】在 Mac 上的 `~/Library/Application Support/...` 真实落盘与权限均未在 Mac 上点过；`bash 3.2`（macOS `/bin/bash`）下只做了语法层面兼容写法（未用关联数组/`mapfile`/`${var,,}` 等 4.x 特性），未在 3.2 实跑。**首次在 Mac 上使用前，请先在“磁盘工具”确认目标外接盘型号并备份数据；不要在装有数据的硬盘上测试。**
 - 应用未签名/未公证；不包含 Apple 私有框架，全部调用系统自带命令（/bin/bash 3.2 兼容、osascript、diskutil、dd、shasum、perl、head、tail、awk、sed）。
 
 ## 常见问题
 
 - **双击后提示“无法打开，因为无法验证开发者”**：见上方“首次打开”的方法 A/B。
 - **提示“未发现可用的 U 盘”**：确认是外接物理盘，而非内置硬盘/DMG/网络卷；部分 USB-C 扩展坞需要重新插拔后点【刷新】。
-- **输入管理员密码后失败**：失败页给白话 + 诊断码（E01–E09），完整日志在 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`。
+- **输入管理员密码后失败**：失败页给白话 + 诊断码（E01–E09），可选【保存诊断】把现场写到 `~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<时间>.txt`（只写本地、不上传），完整日志在 `~/Library/Logs/ShuyuanUsbMaker/usb-maker.log`。
 - **点完【准 · 开始制作】窗口很久没反应**：macOS 端没有实时进度条，授权后是同步写入（约 2.75 GiB），请勿拔出 U 盘或关闭程序，写完会自动弹第四幕。
 - **写完后盘变空/出现 EFI 分区**：DD 镜像写法会把整盘变成镜像的分区布局（p1 EFI System），这是正常现象。

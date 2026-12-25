@@ -4,6 +4,8 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
+> **2026-12-25 深夜重打包（五）**：macOS 包升 **v2.3.0**——「铸简台」失败页由三选一扩为四选一，新增 **【保存诊断】**：因 `display alert` 最多三个按钮，失败页改为 `choose from list` 选项面板（【重试】【换一个 U 盘】【保存诊断】【安全退出】，**默认预选【安全退出】**，取消按钮亦为“安全退出”）；选【保存诊断】把版本 / 诊断码 / 白话原因 / 原始失败原因 / 所选 U 盘身份 / 镜像路径·大小·SHA-256 / 日志最近 60 行写到 `~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<时间>.txt`（权限 `600`，`umask 077` 创建，同名自动加 `-2`…`-200` 不覆盖，写完复验非空普通文件，失败不留半成品，**只写本地不上传**，弹窗只显示路径并声明“不会自动上传”），随后回到失败页；目录不可写或是符号链接时 fail-closed（不跟随链接），弹窗“没能保存诊断文件（目录不可写）…请记下诊断码：Exx”。`test-zhuojian-flow.sh` 扩到 **106 PASS / 0 FAIL**（T3/T4/T7 改为 `list` 应答失败页并改断言；新增 T10 保存诊断×2 同秒加后缀、T11 符号链接目录拒写、T12 目录不可写），**仍是无头 mock osascript，不是真实 macOS 实测**。旧 v2.2.0 macOS 包已从下载目录移除（`release/installer/macos/` 留档）。Windows 仍 v2.1.1（已有【保存诊断】）、Linux v2.3.0（已有【保存诊断】）。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
+
 > **2026-12-25 深夜重打包（四）**：Linux 包升 **v2.3.0**——「铸简台」失败页由三选一扩为四选一，新增 **【保存诊断】**：把版本 / 诊断码 / 白话原因 / 原始失败原因 / 所选 U 盘身份 / 镜像路径·大小·SHA-256 / 日志最近 60 行写成 `$XDG_STATE_HOME/shuyuan-usb-maker/diag/zhuojian-<时间>.txt`（默认 `~/.local/state/...`，权限 `600`，只写本地不上传，同名不覆盖），保存后弹窗只显示路径；目录不可写或是符号链接时 fail-closed、白话提示“没能保存诊断文件”并回显诊断码。`test-zhuojian-flow.sh` 扩到 **95 PASS / 0 FAIL**（新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写），**仍是无头 mock zenity，不是真实 Linux 桌面实测**。旧 v2.2.0 Linux 包已从下载目录移除（`release/installer/linux/` 留档）。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
 
 > **2026-12-25 深夜重打包（三）**：macOS 包升 **v2.2.0**——`ShuyuanUsbMaker.app` 的图形流程改造成「铸简台」四幕小白向导（选玉→验卷→铭刻→封验）：`choose from list` 只列外接物理整盘且不显示 `/dev/diskN`（单盘预选、多盘必须点选）、镜像校验白话提示可改选、朱砂确认默认按钮【止 · 取消】、失败白话 + 诊断码 E01–E09 +【重试】【换一个 U 盘】【安全退出】；新增 `test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩）**74 PASS / 0 FAIL**，**该测试是无头 mock，不是真实 macOS 实测**。旧 v2.1.2 macOS 包已从下载目录移除（`release/installer/macos/` 留档）。**OpenHarmony HAP 仍为 v2.1.1**（本机无 DevEco/hvigor 工具链，未重建）。GitHub Release 尚未发布新版本，以下载目录与 `.sha256` 为准。
@@ -17,7 +19,7 @@
 | Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 100,864 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
 | Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 45,771 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
-| macOS 11+ | [`shuyuan-usb-maker-macos-v2.2.0.zip`](shuyuan-usb-maker-macos-v2.2.0.zip) | v2.2.0 · 123,015 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + Perl 校验器），未签名未公证 |
+| macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 124,888 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
 | OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | v2.1.1 · 252,279 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
 
 每个下载包旁均有同名 `.sha256` 校验文件：
@@ -26,7 +28,7 @@
 | :--- | :--- |
 | `shuyuan-usb-maker.exe`（v2.1.1） | `8bdcee9aad80676d8b17fbc91e757a7efebdc8ae510451ba752a954e992cdce0` |
 | `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `74d49f7a1bf5404498fc505a4a133877f927acaca71e359c89c81a8e23d6c775` |
-| `shuyuan-usb-maker-macos-v2.2.0.zip` | `87d9cbb6a69e3bcd65fd5949aa95db867ac8823d183e23fdfefecbf04b1bb1f8` |
+| `shuyuan-usb-maker-macos-v2.3.0.zip` | `0ca9020acaa0f59ff892b81aecb0633b3011838e602bb1a74f1d17e905da54e3` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |
 
 校验下载是否完整：
@@ -39,10 +41,10 @@ Get-FileHash .\shuyuan-usb-maker.exe -Algorithm SHA256
 ```bash
 # Linux / macOS
 sha256sum -c shuyuan-usb-maker-linux-v2.3.0.tar.gz.sha256
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.2.0.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.0.zip.sha256
 ```
 
-- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.1.1（Windows）/ v2.2.0（macOS）/ v2.3.0（Linux）尚未创建 Release。
+- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.1.1（Windows）/ v2.3.0（macOS、Linux）尚未创建 Release。
 
 ## 各平台用法
 
@@ -81,15 +83,16 @@ shuyuan-usb-maker --gui      # 铸简台四幕向导（需要 zenity）；无 ze
 - 测试：`test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩，T1–T11）**95 PASS / 0 FAIL**（v2.3.0 新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写）；**未在真实 Linux 桌面 + 真 U 盘实测 GUI/写入，zenity 弹窗外观与按钮行为待真机验证**。
 - 详见 [`scripts/installer/linux/README.md`](../../scripts/installer/linux/README.md)。
 
-### macOS 11+（v2.2.0）
+### macOS 11+（v2.3.0）
 
-1. 解压 `shuyuan-usb-maker-macos-v2.2.0.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
+1. 解压 `shuyuan-usb-maker-macos-v2.3.0.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
 2. 首次打开未签名应用：右键 → 打开 → 确认打开；或执行 `xattr -dr com.apple.quarantine ShuyuanUsbMaker.app`。
 3. **铸简台四幕（双击即进入）**：**选择 U 盘**（选玉；`choose from list` 只列 `diskutil list external physical` 的外接物理整盘，列表只显示“型号 — 容量”，`/dev/diskN` 不进弹窗；只有一个可用盘时默认已选中，多个盘必须自己点选；无盘提示“未发现可用的 U 盘”可点【刷新】）→ **选择安装镜像**（验卷；自动找到 `shuyuan-install-usb.img` 先校验，通过显示“镜像检查通过”，坏了白话提示并可【选择其他镜像…】；校验走内置 Perl 校验器：SHA-256、GPT 主/备头 CRC32、分区表项 CRC32、p1 EF00）→ **开始制作**（铭刻；朱砂警示“将清空这只 U 盘的全部数据，而且无法恢复”，**默认按钮【止 · 取消】**，必须亲自点【准 · 开始制作】；随后 `osascript ... with administrator privileges` 弹系统授权框；**注意：macOS 无实时进度条，授权后同步写入，期间请勿拔出 U 盘或关闭程序**）→ **制作完成**（封验；提权子进程 `diskutil unmountDisk force` + `dd if=镜像 of=/dev/rdiskN bs=1048576` + `sync` + `head -c <镜像字节> /dev/rdiskN | shasum -a 256` 读回比对 + `diskutil list` 检查 `1: EFI EFI` 全通过才显示“启动盘已就绪，请拔出 U 盘”，可【完成】或【再做一个】，随后 `diskutil eject`）。
-4. **失败兜底**：预检（非外接整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码 E01–E09，三选一【重试】【换一个 U 盘】【安全退出】（默认【安全退出】）。弹窗不出现 `/dev/diskN`、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI、Secure Boot 等工程术语。
-5. 命令行（保留）：`--version`、`--list`、`--check-image <image>`；提权入口 `--elevated-write --device --image --log --sha --size --device-id`（必须带确认阶段三份快照）。
-6. 测试：`test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩，T1–T9）**74 PASS / 0 FAIL**；**未在真实 macOS + 真 U 盘上实测 GUI/写入，`choose from list` / `display alert` 外观与 `do shell script ... with administrator privileges` 授权流程待真机验证**。
-7. 详见 [`scripts/installer/macos/README.md`](../../scripts/installer/macos/README.md)。
+4. **失败兜底**：预检（非外接整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码 E01–E09，失败页选项面板（`choose from list`，因 `display alert` 最多三个按钮）四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】（**默认预选【安全退出】**，回车即安全退出）。弹窗不出现 `/dev/diskN`、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI、Secure Boot 等工程术语。
+5. **【保存诊断】（v2.3.0）**：写到 `~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<时间>.txt`（`umask 077` + `chmod 600`，同名自动加 `-2`…`-200`，含版本/诊断码/白话原因/原始原因/所选 U 盘身份/镜像路径·大小·SHA-256/日志末 60 行；只写本地、不自动上传，弹窗只显示路径并声明“不会自动上传”），保存后回到失败页；目录不可写或是符号链接时 fail-closed，弹窗“没能保存诊断文件（目录不可写）…请记下诊断码：Exx”。
+6. 命令行（保留）：`--version`、`--list`、`--check-image <image>`；提权入口 `--elevated-write --device --image --log --sha --size --device-id`（必须带确认阶段三份快照）。
+7. 测试：`test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩，T1–T12）**106 PASS / 0 FAIL**（v2.3.0 新增 T10 保存诊断、T11 符号链接目录拒写、T12 目录不可写；T3/T4/T7 失败页改 `list` 应答）；**未在真实 macOS + 真 U 盘上实测 GUI/写入，失败页选项面板 `choose from list`、单按钮“知道了”弹窗、`display alert` 外观、【保存诊断】在 Mac 上落盘与 `do shell script ... with administrator privileges` 授权流程待真机验证**。
+8. 详见 [`scripts/installer/macos/README.md`](../../scripts/installer/macos/README.md)。
 
 ### OpenHarmony（v2.1.1，未签名 HAP）
 
