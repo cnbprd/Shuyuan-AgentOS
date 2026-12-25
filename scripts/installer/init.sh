@@ -65,6 +65,9 @@ UI_RESTART_MAX=2
 UI_OUT_DEV=/dev/null
 UI_EV=""
 UI_KILL_SCENES=""
+# 仅测试钩子内部状态：杀过图形前端后先挂起，等 ui_revive_ui 恢复成功再放下一次杀，
+# 避免“kill 信号尚未送达时又判定存活”导致同一进程被重复计数。
+UI_KILL_HOLD=0
 
 now() {
     date +%Y-%m-%dT%H:%M:%S 2>/dev/null || echo unknown-time
@@ -166,6 +169,7 @@ ui_revive_ui() {
         return 1
     fi
     log "SY_UI_RESTARTED scene=$UI_SCENE attempt=$UI_RESTARTS pid=$UI_PID"
+    UI_KILL_HOLD=0
     return 0
 }
 
@@ -190,23 +194,30 @@ ui_dead_fatal() {
     exit 1
 }
 
-# 仅测试用（内核命令行 sy.ui-kill-test=disks,done；与 sy.auto=1 同属 QEMU 冒烟钩子，正常启动不出现）：
-# 到达指定幕的等待点时杀一次图形前端，验证看门狗能自动拉起并按状态文件重绘当前幕。
+# 仅测试用（内核命令行 sy.ui-kill-test=disks,done 或带次数 disks:3；与 sy.auto=1 同属 QEMU
+# 冒烟钩子，正常启动不出现）：到达指定幕的等待点时杀一次图形前端，验证看门狗能自动拉起并按
+# 状态文件重绘当前幕；scene:N 连杀 N 次，用来端到端触发重启用尽后的 ui_dead_fatal 兜底路径。
 ui_selftest_maybe_kill() {
     [ -n "$UI_KILL_SCENES" ] || return 0
-    _smk_hit=0
+    [ "$UI_KILL_HOLD" = "0" ] || return 0
+    _smk_fired=0
     _smk_new=""
-    for _smk_s in $UI_KILL_SCENES; do
-        if [ "$_smk_s" = "$UI_SCENE" ] && [ "$_smk_hit" = "0" ]; then
-            _smk_hit=1
+    for _smk_t in $UI_KILL_SCENES; do
+        _smk_sc="${_smk_t%%:*}"
+        _smk_n="${_smk_t#*:}"
+        case "$_smk_n" in ''|*[!0-9]*) _smk_n=1 ;; esac
+        if [ "$_smk_fired" = "0" ] && [ "$_smk_sc" = "$UI_SCENE" ] && [ "$_smk_n" -gt 0 ]; then
+            _smk_n=$((_smk_n - 1))
+            _smk_fired=1
+            UI_KILL_HOLD=1
+            log "SY_UI_SELFTEST_KILL scene=$UI_SCENE pid=$UI_PID remaining=$_smk_n"
+            kill -9 "$UI_PID" 2>/dev/null
+            [ "$_smk_n" -gt 0 ] && _smk_new="$_smk_new ${_smk_sc}:${_smk_n}"
         else
-            _smk_new="$_smk_new $_smk_s"
+            _smk_new="$_smk_new $_smk_t"
         fi
     done
-    [ "$_smk_hit" = "1" ] || return 0
     UI_KILL_SCENES="$_smk_new"
-    log "SY_UI_SELFTEST_KILL scene=$UI_SCENE pid=$UI_PID"
-    kill -9 "$UI_PID" 2>/dev/null
     return 0
 }
 
@@ -356,7 +367,16 @@ ui_try_start() {
                 esac
                 case "$_uts_tok" in
                     disks|confirm|done|fail)
-                        UI_KILL_SCENES="$UI_KILL_SCENES $_uts_tok" ;;
+                        UI_KILL_SCENES="$UI_KILL_SCENES $_uts_tok:1" ;;
+                    disks:[0-9]|confirm:[0-9]|done:[0-9]|fail:[0-9])
+                        # scene:N：同一幕连杀 N 次（N=1..9；N=0 忽略），用于触发 dead_fatal 兜底。
+                        _uts_sc=${_uts_tok%%:*}
+                        _uts_kn=${_uts_tok#*:}
+                        case "$_uts_kn" in
+                            0) log "gui: ignoring sy.ui-kill-test zero count: $_uts_tok" ;;
+                            *) UI_KILL_SCENES="$UI_KILL_SCENES $_uts_sc:$_uts_kn" ;;
+                        esac
+                        ;;
                     *)
                         log "gui: ignoring unknown sy.ui-kill-test scene=$_uts_tok" ;;
                 esac
