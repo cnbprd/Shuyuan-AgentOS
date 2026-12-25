@@ -413,34 +413,54 @@ hasnt "T12 未显示完成页" "第四步 · 制作完成" "${T}/calls.log"
 banned_scan "T12 失败页与保存失败弹窗无工程术语" "${T}/calls.log"
 
 # ---------------------------------------------------------------------------
-# T13 提权子进程日志 fd 钉死（CR-036，D1063）：--log 路径校验通过后，同 uid 换符号链接也不能让
-# root 按路径追加（log_line / diskutil list / dd stderr 只写复核过的 fd 9）
+# T13 提权子进程日志改 perl 接收器（CR-042，D1069，收口 CR-036 残留）：
+#   --log 预检通过后不再由 bash 按路径 O_CREAT 打开（旧 `{ exec 9>>"${f}"; }` 有「预检→open」窗口，
+#   换成悬空符号链接会让 root 在攻击者指定路径新建 0 字节空文件；且旧 fd 9 无 O_CLOEXEC 会被子进程继承）。
+#   现在：perl 接收器 sysopen(O_WRONLY|O_APPEND|O_NOFOLLOW，不 O_CREAT) 定音 + fstat 复核 + chmod 0600
+#   + FD_CLOEXEC；bash 只拿进程替换管道写端 fd 9（日志管道，不是日志文件句柄），EXIT trap 里 log_sink_close。
 # ---------------------------------------------------------------------------
 T="${WORK}/t13"
 mkdir -p "${T}"
-has   "T13 提权子进程把日志打开成 fd 9" '{ exec 9>>"${f}"; } 2>/dev/null' "${SCRIPT}"
-has   "T13 用 perl fstat 复核打开的 fd 9" 'open(my $h, "<&=", 9) or exit 2; my @s = stat($h)' "${SCRIPT}"
-has   "T13 fstat 复核属主==调用者 uid 且为普通文件" 'if [ "${fd_meta}" != "${uid} 1" ]; then' "${SCRIPT}"
-has   "T13 复核不过即关 fd" 'exec 9>&-' "${SCRIPT}"
-has   "T13 复核通过后设 LOG_FD=9" 'LOG_FD=9' "${SCRIPT}"
-has   "T13 log_line 写 fd 9" "printf '[%s] %s\\n' \"\${ts}\" \"\${msg}\" >&9 2>/dev/null || true" "${SCRIPT}"
-has   "T13 diskutil list 写 fd 9" '"${DISKUTIL}" list "${DEVICE}" >&9 2>&1 || true' "${SCRIPT}"
-has   "T13 dd stderr 写 fd 9" 'dd if="${IMAGE}" of="${raw}" bs=1048576 2>&9 || dd_rc=$?' "${SCRIPT}"
+hasnt "T13 旧按路径 exec 9>> 打开已移除" '{ exec 9>>"${f}"; } 2>/dev/null' "${SCRIPT}"
+has  "T13 接收器 sysopen(O_WRONLY|O_APPEND|O_NOFOLLOW) 不 O_CREAT" 'if (!sysopen($h, $path, $o_wronly | $o_append | $o_nofollow)) {' "${SCRIPT}"
+has  "T13 接收器 fstat 复核属主==调用者 uid 且为普通文件" 'if (!@st || ($st[2] & 0170000) != 0100000 || $st[4] != $uid) {' "${SCRIPT}"
+has  "T13 接收器 chmod 0600 失败即拒" 'if (!chmod(0600, $h)) {' "${SCRIPT}"
+has  "T13 接收器 fcntl(F_SETFD, FD_CLOEXEC) 失败即拒" 'if (!defined $setfd || !defined $cloexec || !fcntl($h, $setfd, $cloexec)) {' "${SCRIPT}"
+has  "T13 bash 只拿进程替换管道写端 fd 9（perl 接收器）" 'if ! exec 9> >("${perl_bin}" -e "${LOG_SINK_PL}" "${f}" "${uid}"); then' "${SCRIPT}"
+has  "T13 log_line 写 fd 9" "printf '[%s] %s\\n' \"\${ts}\" \"\${msg}\" >&9 2>/dev/null || true" "${SCRIPT}"
+has  "T13 dd stderr 写 fd 9" 'dd if="${IMAGE}" of="${raw}" bs=1048576 2>&9 || dd_rc=$?' "${SCRIPT}"
+has  "T13 EXIT trap 先 log_sink_close 再清理快照" "sy-elev.*) trap 'log_sink_close; rm -rf \"\$(dirname \"\${SELF}\")\" 2>/dev/null || true' EXIT ;;" "${SCRIPT}"
 if [[ "$(id -u)" -eq 0 ]]; then
-  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/ok.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; CALLER_UID=1000; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1; log_line "probe-line"; printf '%s|%s|%s\n' "${LOG_FILE}" "${LOG_FD}" "${LOG_ELEVATED_OK}" ) > "${T}/out_ok" 2>/dev/null
-  eq  "T13 调用者属主日志被接受并钉 fd 9（行为级）" "$(cat "${T}/out_ok")" "${T}/ok.log|9|1"
-  has "T13 日志经 fd 9 写入文件（行为级）" "probe-line" "${T}/ok.log"
+  ( source "${SCRIPT}" >/dev/null 2>&1
+    LOG_FILE="${T}/ok.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"
+    CALLER_UID=1000; MODE=elevated
+    log_file_setup_elevated >/dev/null 2>&1
+    log_line "probe-line"
+    meta="${LOG_FILE}|${LOG_FD}|${LOG_ELEVATED_OK}"
+    log_sink_close
+    printf '%s\n' "${meta}"
+  ) > "${T}/out_ok" 2>/dev/null
+  eq  "T13 调用者属主日志被接受并拿管道写端 fd 9（行为级）" "$(cat "${T}/out_ok")" "${T}/ok.log|9|1"
+  has "T13 日志经接收器落盘（行为级）" "probe-line" "${T}/ok.log"
+  eq  "T13 接收器把日志收紧为 600（行为级）" "$(file_mode "${T}/ok.log")" "600"
   ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/bad.log"; : > "${LOG_FILE}"; CALLER_UID=99999; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1; printf '%s|%s\n' "${LOG_FILE}" "${LOG_FD}" ) > "${T}/out_bad" 2>/dev/null
   eq  "T13 属主不是 CALLER_UID 的日志被丢弃（行为级）" "$(cat "${T}/out_bad")" "|"
   mkdir -p "${T}/victimdir"; printf 'ORIG\n' > "${T}/victimdir/victim.txt"; chmod 644 "${T}/victimdir/victim.txt"
+  ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/dangling.log"; ln -s "${T}/victimdir/never.txt" "${LOG_FILE}"; CALLER_UID=1000; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1; printf '%s|%s\n' "${LOG_FILE}" "${LOG_FD}" ) > "${T}/out_dang" 2>/dev/null
+  eq  "T13 启动即悬空链接被第一道门拒（行为级）" "$(cat "${T}/out_dang")" "|"
+  eq  "T13 悬空链接目标未被新建（行为级）" "$(if [[ -e "${T}/victimdir/never.txt" || -L "${T}/victimdir/never.txt" ]]; then echo created; else echo absent; fi)" "absent"
   ( source "${SCRIPT}" >/dev/null 2>&1; LOG_FILE="${T}/sw.log"; : > "${LOG_FILE}"; chown 1000 "${LOG_FILE}"; CALLER_UID=1000; MODE=elevated; log_file_setup_elevated >/dev/null 2>&1
-    rm -f "${LOG_FILE}"; ln -s "${T}/victimdir/victim.txt" "${LOG_FILE}"; log_line "after-swap-line" ) >/dev/null 2>&1
-  eq  "T13 校验后换符号链接：victim 未被追加（行为级）" "$(cat "${T}/victimdir/victim.txt")" "ORIG"
-  eq  "T13 校验后换符号链接：victim 权限未变（行为级）" "$(file_mode "${T}/victimdir/victim.txt")" "644"
+    rm -f "${LOG_FILE}"; ln -s "${T}/victimdir/victim.txt" "${LOG_FILE}"; log_line "after-swap-line"; log_sink_close ) >/dev/null 2>&1
+  eq  "T13 打开后换符号链接：victim 未被追加（行为级）" "$(cat "${T}/victimdir/victim.txt")" "ORIG"
+  eq  "T13 打开后换符号链接：victim 权限未变（行为级）" "$(file_mode "${T}/victimdir/victim.txt")" "644"
+  # 接收器层级的 TOCTOU 收口：预检通过后、open 前被换成悬空链接 → O_NOFOLLOW 得 ELOOP，不 O_CREAT、不新建文件
+  ( source "${SCRIPT}" >/dev/null 2>&1; ln -s "${T}/victimdir/late_target.txt" "${T}/late.log"; printf 'late-line\n' | /usr/bin/perl -e "${LOG_SINK_PL}" "${T}/late.log" 1000 >/dev/null 2>"${T}/late.err"; echo "rc=$?" > "${T}/out_late" )
+  eq  "T13 接收器对悬空链接 O_NOFOLLOW 拒绝后正常退出（行为级）" "$(cat "${T}/out_late")" "rc=0"
+  eq  "T13 接收器未在悬空链接目标处新建文件（行为级）" "$(if [[ -e "${T}/victimdir/late_target.txt" || -L "${T}/victimdir/late_target.txt" ]]; then echo created; else echo absent; fi)" "absent"
+  has "T13 接收器 stderr 报 O_NOFOLLOW/ELOOP（行为级）" "Too many levels of symbolic links" "${T}/late.err"
 else
   echo "SKIP  T13 行为级（需 root；数字 uid 1000 代表调用者）"
 fi
-
 # ---------------------------------------------------------------------------
 # T9 CLI 回归（不依赖 mock osascript；走真实 Perl 校验器）
 # ---------------------------------------------------------------------------

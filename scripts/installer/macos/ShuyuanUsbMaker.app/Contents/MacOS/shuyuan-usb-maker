@@ -23,9 +23,69 @@ LOG_FILE="${SHUYUAN_USB_MAKER_LOG:-${HOME}/Library/Logs/ShuyuanUsbMaker/usb-make
 # 尚未通过 log_file_setup_elevated 校验，此时 MODE=elevated 下 log_line 不得写任何日志文件。
 CALLER_UID=""
 LOG_ELEVATED_OK=""
-# D1063（CR-036）：提权子进程在 log_file_setup_elevated 里复核通过后钉住的日志 fd（固定为 9）。非空时
-# log_line() 与 diskutil / dd 的日志重定向只写 fd 9，不再按路径 >> 重开（防校验后被换成符号链接的 TOCTOU）。
+# D1063（CR-036）：提权子进程复核通过后日志走固定管道 fd 9（不再按路径 >> 重开，防校验后换符号链接）。
+# D1069（CR-042，收口 CR-036 残留）：fd 9 只是「日志管道写端」（指向 perl 日志接收器子进程，不是日志文件句柄）——
+# 旧做法 `exec 9>>` 由 bash 按路径 O_CREAT 打开且跟随符号链接：预检 stat 后换成悬空链接会先新建 0 字节
+# root 属主空文件（随后才因属主复核不过丢弃）；且 fd 9 无 O_CLOEXEC，被 dd/perl/diskutil 等 root 子进程继承。
+# 现在真正打开日志文件的是 LOG_SINK_PL（perl 日志接收器：O_NOFOLLOW 不 O_CREAT + fstat 复核 + chmod 0600 +
+# FD_CLOEXEC + 从 stdin 管道读日志写全落盘；拒绝/异常也把 stdin 读到 EOF 再退，防 SIGPIPE 杀脚本）。
+# bash 只拿管道写端 fd 9（macOS 自带 bash 3.2 没有 `{var}>` 动态 fd，不能像 Linux 那样动态分配），
+# 在 log_sink_close() 里关管道写端并 wait 接收器落盘完。
 LOG_FD=""
+LOG_SINK_PID=""
+LOG_SINK_PL='
+use strict;
+use Fcntl ();
+my ($path, $uid) = @ARGV;
+sub drain_pipe { my $b; 1 while read(STDIN, $b, 65536); }
+sub reject {
+  my ($m) = @_;
+  print STDERR "[shuyuan-usb-maker] $m\n";
+  drain_pipe();
+  exit 0;
+}
+if (!defined $path || $path eq "" || !defined $uid || $uid !~ /^[0-9]+$/) {
+  reject("忽略不安全的日志路径（缺少有效的调用者 uid）");
+}
+my $o_wronly = eval { Fcntl::O_WRONLY() };
+my $o_append = eval { Fcntl::O_APPEND() };
+my $o_nofollow = eval { Fcntl::O_NOFOLLOW() };
+if (!defined $o_wronly || !defined $o_append || !defined $o_nofollow) {
+  reject("无法安全打开日志文件（当前 perl 缺少 O_NOFOLLOW/O_APPEND；已丢弃文件日志）: $path");
+}
+my $h;
+if (!sysopen($h, $path, $o_wronly | $o_append | $o_nofollow)) {
+  reject("忽略不安全的日志路径（无法以 O_NOFOLLOW 打开调用者的日志文件: $!）: $path");
+}
+my @st = stat($h);
+if (!@st || ($st[2] & 0170000) != 0100000 || $st[4] != $uid) {
+  reject("忽略不安全的日志路径（打开对象不是调用者所有的普通文件）: $path");
+}
+if (!chmod(0600, $h)) {
+  reject("无法收紧日志文件权限（已丢弃文件日志）: $path");
+}
+my $setfd = eval { Fcntl::F_SETFD() };
+my $cloexec = eval { Fcntl::FD_CLOEXEC() };
+if (!defined $setfd || !defined $cloexec || !fcntl($h, $setfd, $cloexec)) {
+  reject("无法给日志文件设置 FD_CLOEXEC（已丢弃文件日志）: $path");
+}
+my $buf = "";
+my $fail = 0;
+while (1) {
+  my $n = read(STDIN, $buf, 65536);
+  last if !defined($n) || $n == 0;
+  my $off = 0;
+  while ($off < $n) {
+    my $w = syswrite($h, $buf, $n - $off, $off);
+    if (!defined($w) || $w == 0) { $fail = 1; last; }
+    $off += $w;
+  }
+  last if $fail;
+}
+if ($fail) { drain_pipe(); exit 0; }
+close($h);
+exit 0;
+'
 MODE="gui"
 DEVICE=""
 IMAGE=""
@@ -71,7 +131,7 @@ log_line() {
   msg="${msg//$'\n'/ }"
   printf '[%s] %s\n' "${ts}" "${msg}" >&2
   # D1059：提权子进程（MODE=elevated）在 log_file_setup_elevated 校验通过前不得写任何日志文件（含参数解析报错）。
-  # D1063（CR-036）：提权子进程复核通过后只写钉住的 fd 9，不再按路径 mkdir/touch/>> 重开。
+  # D1063（CR-036）：提权子进程复核通过后只写日志管道 fd 9（D1069/CR-042 起是 perl 接收器的管道写端，不是日志文件句柄），不再按路径 mkdir/touch/>> 重开。
   if [ -n "${LOG_FILE}" ] && ! { [ "${MODE}" = "elevated" ] && [ -z "${LOG_ELEVATED_OK}" ]; }; then
     if [ -n "${LOG_FD}" ]; then
       printf '[%s] %s\n' "${ts}" "${msg}" >&9 2>/dev/null || true
@@ -86,6 +146,21 @@ log_info() { log_line "INFO $*"; }
 log_warn() { log_line "WARN $*"; }
 log_fail() { log_line "FAIL $*"; }
 die() { log_fail "$*"; exit 1; }
+
+# D1069（CR-042）：关闭日志管道写端并等 perl 接收器把管道里的日志落盘完（EXIT trap 调用；没启动接收器时是空操作）。
+log_sink_close() {
+  local fd="${LOG_FD}" pid="${LOG_SINK_PID}"
+  LOG_FD=""
+  LOG_SINK_PID=""
+  if [ -n "${fd}" ]; then
+    eval "exec ${fd}>&-" 2>/dev/null || true
+    if [ -n "${pid}" ]; then
+      wait "${pid}" 2>/dev/null || true
+    else
+      wait 2>/dev/null || true
+    fi
+  fi
+}
 
 # ---------------- AppleScript GUI helpers（铸简台） ----------------
 # 文案与按钮一律通过 argv 传给 AppleScript，脚本正文只做机械的 display alert / choose from list，
@@ -223,31 +298,33 @@ log_file_setup_elevated() {
     LOG_FILE=""
     return 0
   fi
-  # D1063（CR-036）：与 Linux CR-035 同一策略 —— 路径级预检只做一次不够：同 uid 进程在 root 预检通过后把
-  # 日志路径换成符号链接，旧 log_line() 的 `>> "${LOG_FILE}"`（以及 diskutil / dd 的日志重定向）就会跟着
-  # 写进 root 属主文件。所以预检通过后立刻 `exec 9>>"${f}"` 把文件钉成 fd 9，再用 perl fstat（dup fd 9 后
-  # stat 句柄，macOS 自带 /usr/bin/perl）复核真正打开的对象：属主 == 调用者 uid 且为普通文件（S_IFREG）。
-  # 之后所有日志只写 fd 9；复核不过或打不开/没 perl 就 `exec 9>&-` 丢弃文件日志（只留 stderr）。
-  local perl_bin fd_meta
+  # D1063（CR-036）：路径级预检只做一次不够 —— 同 uid 进程在 root 预检通过后把日志路径换成符号链接，
+  # 旧 log_line() 的 `>> "${LOG_FILE}"`（以及 diskutil / dd 的日志重定向）就会跟着写进 root 属主文件。
+  #
+  # D1069（CR-042，收口 CR-036 残留）：不再由 bash 按路径打开日志文件（旧 `exec 9>>` 带 O_CREAT 且跟随
+  # 符号链接：预检 stat 通过后、open 之前被换成悬空符号链接，root 会先在攻击者指定路径新建 0 字节 root
+  # 属主空文件，随后才因属主复核不过丢弃；而且 bash 打开的 fd 9 没有 O_CLOEXEC，被 dd/perl/diskutil 等
+  # root 子进程继承）。现在改由 perl 日志接收器子进程（LOG_SINK_PL）一次 sysopen(O_WRONLY|O_APPEND|O_NOFOLLOW，
+  # 不 O_CREAT) 定音：悬空链接 → ELOOP 且不新建任何文件；再 fstat 复核属主 == 调用者 uid 且为普通文件、
+  # chmod 0600、fcntl(F_SETFD, FD_CLOEXEC)，之后从 stdin 管道读日志写全落盘；拒绝/异常也把 stdin 读到 EOF
+  # 才退出（防 bash 写已关闭的管道撞 SIGPIPE 杀整脚本）。bash 只拿管道写端 fd 9（bash 3.2 无动态 fd 间接）。
+  local perl_bin
   perl_bin="/usr/bin/perl"
   if [ ! -x "${perl_bin}" ]; then perl_bin="$(command -v perl 2>/dev/null || true)"; fi
   if [ -z "${perl_bin}" ]; then
-    printf '[shuyuan-usb-maker] 找不到 perl，无法复核日志 fd（已丢弃文件日志）: %s\n' "${f}" >&2
+    printf '[shuyuan-usb-maker] 无法安全打开日志文件（缺少 perl；已丢弃文件日志）: %s\n' "${f}" >&2
     LOG_FILE=""
     return 0
   fi
-  if ! { exec 9>>"${f}"; } 2>/dev/null; then
-    printf '[shuyuan-usb-maker] 无法打开日志文件（已丢弃文件日志）: %s\n' "${f}" >&2
+  # 这里不能给 exec 加 2>/dev/null：exec 的重定向会永久作用于当前 shell（把整段 stderr 日志吞掉），
+  # 而 `{ exec ...; } 2>/dev/null` 又会让进程替换 fork 出的接收器继承 /dev/null（拒绝警告上不了屏）。
+  if ! exec 9> >("${perl_bin}" -e "${LOG_SINK_PL}" "${f}" "${uid}"); then
+    printf '[shuyuan-usb-maker] 无法打开日志管道（已丢弃文件日志）: %s\n' "${f}" >&2
     LOG_FILE=""
     return 0
   fi
-  fd_meta="$("${perl_bin}" -e 'open(my $h, "<&=", 9) or exit 2; my @s = stat($h); @s or exit 3; printf "%u %d", $s[4], (($s[2] & 0170000) == 0100000) ? 1 : 0;' 2>/dev/null || true)"
-  if [ "${fd_meta}" != "${uid} 1" ]; then
-    exec 9>&-
-    printf '[shuyuan-usb-maker] 忽略不安全的日志路径（打开对象不是调用者所有的普通文件）: %s\n' "${f}" >&2
-    LOG_FILE=""
-    return 0
-  fi
+  LOG_SINK_PID="$!"
+  case "${LOG_SINK_PID}" in ''|*[!0-9]*) LOG_SINK_PID="" ;; esac
   LOG_FD=9
   LOG_ELEVATED_OK=1
   return 0
@@ -525,8 +602,10 @@ elevated_write() {
     exit 1
   fi
   # D1060：从 root 专属快照目录（sy-elev.XXXXXX，0700）运行时，退出（含任何 die/失败）即清掉该目录。
+  # D1069（CR-042）：两种情况都在 EXIT 时先 log_sink_close（关日志管道写端、等 perl 接收器落盘完）再清快照目录。
   case "$(basename "$(dirname "${SELF}")")" in
-    sy-elev.*) trap 'rm -rf "$(dirname "${SELF}")" 2>/dev/null || true' EXIT ;;
+    sy-elev.*) trap 'log_sink_close; rm -rf "$(dirname "${SELF}")" 2>/dev/null || true' EXIT ;;
+    *)         trap 'log_sink_close' EXIT ;;
   esac
   log_file_setup_elevated
   # D1060（收口 D929-2）：root 只运行「启动器快照到 root 专属目录里的校验器副本」——摘要必须等于确认阶段的
@@ -593,7 +672,7 @@ elevated_write() {
   fi
 
   # D1059：LOG_FILE 可能在 log_file_setup_elevated 里被判不安全而置空——重定向目标绝不能是空串。
-  # D1063（CR-036）：提权子进程 dd 的 stderr 也只写钉住的 fd 9，不再按路径 2>> 重开。
+  # D1063（CR-036）：提权子进程 dd 的 stderr 也只写日志管道 fd 9（perl 接收器管道写端），不再按路径 2>> 重开。
   local dd_err="${LOG_FILE:-/dev/null}" dd_rc=0
   log_info "开始写入（DD 模式，bs=1MiB）：${IMAGE} -> ${raw}"
   if [ -n "${LOG_FD}" ]; then
@@ -620,7 +699,7 @@ elevated_write() {
   log_info "读回校验通过: SHA-256 ${dst}"
 
   if [ -n "${LOG_FD}" ]; then
-    # D1063（CR-036）：提权子进程只写钉住的 fd 9，不再按路径 >> 重开。
+    # D1063（CR-036）：提权子进程只写日志管道 fd 9（perl 接收器管道写端），不再按路径 >> 重开。
     "${DISKUTIL}" list "${DEVICE}" >&9 2>&1 || true
   elif [ -n "${LOG_FILE}" ]; then
     "${DISKUTIL}" list "${DEVICE}" >> "${LOG_FILE}" 2>&1 || true
