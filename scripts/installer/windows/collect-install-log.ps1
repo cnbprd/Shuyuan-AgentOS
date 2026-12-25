@@ -139,6 +139,165 @@ public static class SyFileLinkCount
 "@
 }
 
+# 句柄绑定复制（CR-039）：打开源文件后校验「不是重解析点/目录、链接数 1、
+# 句柄解析出的最终路径仍等于计划里的路径」，再从同一句柄写到新建的目标文件（CreateNew）。
+# 旧实现 [System.IO.File]::Copy 按路径重新打开：计划后把父目录换成 junction 就会被解引用。
+if (-not ("SySafeCopy" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class SySafeCopy
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BY_HANDLE_FILE_INFORMATION
+    {
+        public uint FileAttributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        IntPtr lpSecurityAttributes, uint dwCreationDisposition,
+        uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(
+        SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION info);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle hFile, System.Text.StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern uint GetLongPathNameW(
+        string lpszShortPath, System.Text.StringBuilder lpszLongPath, uint cchBuffer);
+
+    private static string StripPrefix(string p)
+    {
+        if (p.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase))
+        {
+            return "\\\\" + p.Substring(8);
+        }
+        if (p.StartsWith("\\\\?\\", StringComparison.OrdinalIgnoreCase))
+        {
+            return p.Substring(4);
+        }
+        return p;
+    }
+
+    private static string LongFullPath(string p)
+    {
+        string full = Path.GetFullPath(p);
+        StringBuilder sb = new StringBuilder(full.Length + 260);
+        uint n = GetLongPathNameW(full, sb, (uint)sb.Capacity);
+        if (n > 0 && n < sb.Capacity)
+        {
+            return StripPrefix(sb.ToString());
+        }
+        return StripPrefix(full);
+    }
+
+    public static long CopyRegularFile(string srcPath, string dstPath, string expectedPath, long maxBytes)
+    {
+        const uint GENERIC_READ = 0x80000000;
+        const uint FILE_SHARE_READ = 0x00000001;
+        const uint OPEN_EXISTING = 3;
+        const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
+        const uint FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000;
+        const uint ATTR_REPARSE = 0x0400;
+        const uint ATTR_DIRECTORY = 0x0010;
+        if (maxBytes < 0)
+        {
+            throw new InvalidOperationException("size limit exceeded");
+        }
+        using (SafeFileHandle h = CreateFileW(srcPath, GENERIC_READ, FILE_SHARE_READ, IntPtr.Zero,
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, IntPtr.Zero))
+        {
+            if (h == null || h.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "cannot open source: " + srcPath);
+            }
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(h, out info))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if ((info.FileAttributes & ATTR_REPARSE) != 0)
+            {
+                throw new InvalidOperationException("source is a reparse point: " + srcPath);
+            }
+            if ((info.FileAttributes & ATTR_DIRECTORY) != 0)
+            {
+                throw new InvalidOperationException("source is a directory: " + srcPath);
+            }
+            if (info.NumberOfLinks != 1)
+            {
+                throw new InvalidOperationException("source has multiple links (" + info.NumberOfLinks + "): " + srcPath);
+            }
+            StringBuilder fp = new StringBuilder(1024);
+            uint fn = GetFinalPathNameByHandleW(h, fp, (uint)fp.Capacity, 0);
+            if (fn == 0)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            if (fn >= fp.Capacity)
+            {
+                fp = new StringBuilder((int)fn + 2);
+                fn = GetFinalPathNameByHandleW(h, fp, (uint)fp.Capacity, 0);
+                if (fn == 0 || fn >= fp.Capacity)
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "cannot resolve final path");
+                }
+            }
+            string want = LongFullPath(expectedPath);
+            string got = StripPrefix(fp.ToString());
+            if (!string.Equals(got, want, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("source path resolved elsewhere: " + got);
+            }
+            long size = ((long)info.FileSizeHigh << 32) | (long)info.FileSizeLow;
+            if (size < 0 || size > maxBytes)
+            {
+                throw new InvalidOperationException("source size out of bounds: " + size);
+            }
+            using (FileStream rd = new FileStream(h, FileAccess.Read, 65536, false))
+            using (FileStream wr = new FileStream(dstPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.SequentialScan))
+            {
+                byte[] buf = new byte[65536];
+                long total = 0;
+                int n;
+                while ((n = rd.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += n;
+                    if (total > maxBytes)
+                    {
+                        throw new InvalidOperationException("source grew beyond size limit");
+                    }
+                    wr.Write(buf, 0, n);
+                }
+                wr.Flush(true);
+                return total;
+            }
+        }
+    }
+}
+"@
+}
+
 function Get-HardLinkCount {
     param([string]$Path)
     return [uint32][SyFileLinkCount]::GetLinkCount($Path)
@@ -404,12 +563,19 @@ try {
                     $rel = $d.FullName.Substring($rootFull.Length).TrimStart('\')
                     [void][System.IO.Directory]::CreateDirectory((Join-Path $staging $rel))
                 }
+                $copiedBytes = [int64]0
+                $maxReportBytes = [int64](20 * 1024 * 1024)
                 foreach ($f in $plan.Files) {
                     $rel = $f.FullName.Substring($rootFull.Length).TrimStart('\')
                     $outFile = Join-Path $staging $rel
                     $outDir = Split-Path $outFile -Parent
                     [void][System.IO.Directory]::CreateDirectory($outDir)
-                    [System.IO.File]::Copy($f.FullName, $outFile, $true)
+                    # CR-039：句柄绑定复制。打开源文件后在同一句柄上复核「非重解析点/非目录、
+                    # 链接数 1、最终路径 == 计划路径」，再从该句柄写出到 CreateNew 的新文件；
+                    # 计划后把目录换成 junction/符号链接会被拒（不再 [System.IO.File]::Copy 按路径解引用）。
+                    $remain = $maxReportBytes - $copiedBytes
+                    if ($remain -lt 0) { throw "size exceeds 20 MiB limit" }
+                    $copiedBytes += [int64][SySafeCopy]::CopyRegularFile($f.FullName, $outFile, $f.FullName, $remain)
                 }
                 $stageMissing = @(Test-ReportComplete -Root $staging)
                 if ($stageMissing.Count -gt 0) {

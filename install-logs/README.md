@@ -90,6 +90,8 @@ Linux 收集脚本与 Windows 同口径：四件套（`meta.txt` / `install.log`
 **上传器相对路径与计数口径（2026-12-21 D676）**：`upload-install-log.sh <report-dir>` 解析 `<report-dir>` 前先记录调用者 cwd；相对路径优先按调用者当前目录解析，调用者目录下不存在时再回退仓库根目录（保留从任意 cwd 传 `install-logs/<id>` 的旧用法）。旧版先 `cd "$REPO_ROOT"` 再解析，http 后端从报告父目录以相对路径调用会报 `report dir not found`（exit 2）；符号链接报告目录（相对/绝对）仍拒绝 exit 1。
 
 **收集来源元数据（2026-12-21 D677）**：`collect-install-log.sh` 写 `collected.json` 时，`--from-path` 模式的 `source` 改为 `cd -P` 解析后的 `SY-LOGS` 目录绝对路径（支持相对路径调用、带引号/空格路径经 JSON 转义）；`--device` 模式仍记录设备路径（如 `/dev/sdb1`）。旧版固定写 `$DEVICE`，`--from-path` 时该字段恒为空串，无法追溯报告来自哪块 U 盘/目录。
+**Windows 收集器句柄绑定复制（2026-12-25 D1066，CR-039）**：Windows 收集脚本复制报告文件时不再按字符串路径 `[System.IO.File]::Copy($f.FullName, $outFile, $true)`——`Get-ReportPlan` 检查 junction/硬链接之后、复制之前把已检查目录换成指向目录外的 NTFS junction 会被解引用，目录外文件被当普通文件复制进 `install-logs/<report-id>/`，`-Upload` 会随报告上传。现通过 `SySafeCopy.CopyRegularFile` 以 `FILE_FLAG_OPEN_REPARSE_POINT` 打开源文件，在同一句柄上复核非重解析点/非目录、`NumberOfLinks == 1`，`GetFinalPathNameByHandleW` 最终路径须与计划路径一致（否则 `source path resolved elsewhere`），句柄大小与读循环受剩余 20 MiB 预算限制，从同一句柄写到 `FileMode.CreateNew` 新文件并 `Flush(true)`；被换报告整份 `skipped during copy` 跳过。验证 `d1066_verify.ps1` 12 PASS / 0 FAIL（旧版竞态 `leaked=OUTSIDE_SECRET_D1066`，新版 `rc=1 leaked=[]`）。
+
 
 ## 规则
 
