@@ -301,6 +301,11 @@ ui_stop_process() {
 }
 
 ui_cleanup_mounts() {
+    # PID 1 的 cwd 可能还停在载荷分区里（verify_payload_manifest 之后的 `cd "$PAYLOAD"`）：
+    # cwd 持有挂载点引用，不先离开就 umount 必报 EBUSY（Resource busy，2>/dev/null 吞掉），
+    # 重新检测 exec /init 后再次挂载 /dev/sda2 就变成 “Resource busy” 落进 E-MEDIA；
+    # 成功安装后的 ui_cleanup_mounts 同样因此卸不掉只读载荷。先回根目录再卸载。
+    cd / 2>/dev/null || true
     umount "$PAYLOAD" 2>/dev/null
     umount "$ESP_MNT" 2>/dev/null
     umount "$PAYLOAD_RW_MNT" 2>/dev/null
@@ -807,8 +812,23 @@ log "kernel=$KVER"
 MODDIR="/lib/modules/$KVER"
 [ -d "$MODDIR" ] || fail "missing module directory $MODDIR"
 
+# 失败页【重新检测】走 ui_reexec → exec /init 重新执行本脚本（不重启内核）：上一轮加载的
+# sd_mod / usb-storage / uas / fat / vfat 仍在内核里，再次 insmod 会报 EEXIST（File exists）——
+# 旧写法把它当致命错误，导致“重新检测”必落 E-BOOT 失败页。先看 /sys/module/<name> 判定已加载；
+# 模块名里的 '-' 在 sysfs 里写作 '_'（usb-storage → usb_storage）。
+module_loaded() {
+    case "$1" in
+        usb-storage) [ -d /sys/module/usb_storage ] ;;
+        *) [ -d "/sys/module/$1" ] ;;
+    esac
+}
+
 for mod in sd_mod usb-storage uas; do
     [ -f "$MODDIR/$mod.ko" ] || fail "missing module $MODDIR/$mod.ko"
+    if module_loaded "$mod"; then
+        log "module $mod already loaded; skip insmod"
+        continue
+    fi
     log "insmod $mod.ko"
     insmod "$MODDIR/$mod.ko" || fail "insmod $mod.ko failed"
 done
@@ -817,6 +837,10 @@ done
 # 模块缺失不阻断安装，日志会退回载荷分区。
 for mod in fat vfat; do
     if [ -f "$MODDIR/$mod.ko" ]; then
+        if module_loaded "$mod"; then
+            log "module $mod already loaded; skip insmod"
+            continue
+        fi
         log "insmod $mod.ko (for ESP log)"
         insmod "$MODDIR/$mod.ko" 2>/dev/null || log "WARN insmod $mod.ko failed; ESP logging unavailable"
     fi

@@ -344,6 +344,12 @@ done
 ls -l "$MODDIR"
 
 echo "[4/7] sy-gpt + sy-yingshi-ui + sy-reboot + sy-efi-grub (freestanding LoongArch64)"
+# 字形新鲜度闸门（D1092）：init.sh / sy-yingshi-ui.c 新增的中文文案必须先在 ui/sy-yingshi-font.h
+# 里有字形，否则图形失败页把缺字渲染成 “?”（D1086 的 E-DISK-4KN 文案就漏了 17 个字）。
+# --check 只审计不重写（不需要 Pillow）；缺字直接中断构建，并给出重新生成命令。
+python3 "$SCRIPT_DIR/ui/gen_font_atlas.py" --check \
+  --source "$SYUI_SRC" --source "$SCRIPT_DIR/init.sh" --out "$SYUI_FONT_H" \
+  || fail "sy-yingshi-font.h 缺字形：请运行 python3 scripts/installer/ui/gen_font_atlas.py --source scripts/installer/ui/sy-yingshi-ui.c --source scripts/installer/init.sh --out scripts/installer/ui/sy-yingshi-font.h 重新生成后再构建"
 ensure_rootfs_dir "$ROOTFS/bin"
 compile_freestanding() {
   local src="$1" dst="$2" label="$3"

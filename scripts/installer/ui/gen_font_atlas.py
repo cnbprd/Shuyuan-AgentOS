@@ -10,8 +10,15 @@ engine, no libc and no runtime file lookups.
 Usage:
   gen_font_atlas.py --source ui/sy-yingshi-ui.c --source init.sh \
       --out ui/sy-yingshi-font.h
+  gen_font_atlas.py --check --source ui/sy-yingshi-ui.c --source init.sh \
+      --out ui/sy-yingshi-font.h
 Set SY_FONT_PATH to a TTF/OTF/TTC font (default: Microsoft YaHei if present,
 then SimHei, then DejaVu Sans for ASCII-only smoke builds).
+
+--check 只审计不重写（不需要 Pillow）：按当前源码重新收集所需字符，逐码点核对
+--out 指向的已提交 sy-yingshi-font.h；缺任何一个字形就列出来并以退出码 1 失败。
+D1086 在 init.sh 里加了 4Kn 拒绝文案却没重跑本脚本，D1092 用 E-DISK-4KN 失败页
+实测到 17 个字缺字形渲染成 “?”——build-yingshi-initramfs.sh 现在先跑 --check。
 """
 import argparse
 import os
@@ -20,9 +27,8 @@ import sys
 
 try:
     from PIL import Image, ImageDraw, ImageFont
-except ImportError:
-    sys.stderr.write("ERROR: Pillow is required to generate the font atlas\n")
-    sys.exit(2)
+except ImportError:  # --check 模式不需要 Pillow；只有真正渲染图集时才要求
+    Image = ImageDraw = ImageFont = None
 
 SIZES = (("small", 30, 46), ("large", 54, 82))
 PAD = 4
@@ -164,15 +170,41 @@ def emit_size(name, entries, bitmap, out):
     out.append("#define SY_%s_GLYPH_COUNT %dU" % (name.upper(), len(entries)))
 
 
+def audit_header(path, chars):
+    """Return (missing_chars, header_codepoint_count) for an existing atlas header."""
+    if not os.path.isfile(path):
+        return sorted(c for c in chars if c not in " \t"), 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    cps = set(int(m, 16) for m in re.findall(r"\{0x([0-9A-F]+)U,", text))
+    missing = sorted(c for c in chars if ord(c) not in cps and c not in " \t")
+    return missing, len(cps)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", action="append", default=[])
     ap.add_argument("--charset", action="append", default=[])
     ap.add_argument("--out", required=True)
+    ap.add_argument("--check", action="store_true",
+                    help="audit --out against the chars required by --source/--charset; never rewrites")
     args = ap.parse_args(argv)
     for path in args.source + args.charset:
         if not os.path.isfile(path):
             raise SystemExit("ERROR: missing source file: %s" % path)
+    if args.check:
+        chars = collect_chars(args.source, args.charset)
+        missing, n = audit_header(args.out, chars)
+        if missing:
+            sys.stderr.write("ERROR: font atlas stale: %s lacks %d glyph(s): %s\n" %
+                             (args.out, len(missing), "".join(missing)))
+            return 1
+        print("FONT_ATLAS_CHECK_OK header=%s glyphs=%d required=%d" %
+              (os.path.basename(args.out), n, len(chars)))
+        return 0
+    if ImageFont is None:
+        sys.stderr.write("ERROR: Pillow is required to generate the font atlas\n")
+        return 2
     font_path = find_font()
     chars = collect_chars(args.source, args.charset)
     out = []
@@ -192,9 +224,15 @@ def main(argv=None):
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")
     os.replace(tmp, args.out)
+    missing, _n = audit_header(args.out, chars)
+    if missing:
+        sys.stderr.write("ERROR: generated atlas still lacks %d glyph(s): %s\n" %
+                         (len(missing), "".join(missing)))
+        return 1
     print("FONT_ATLAS_OK font=%s chars=%d %s size=%d" %
           (font_path, len(chars), "; ".join(stats), os.path.getsize(args.out)))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

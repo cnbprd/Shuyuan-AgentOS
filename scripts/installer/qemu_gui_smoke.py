@@ -37,6 +37,16 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
 （安装已写后校验通过：记 SY_INSTALL_OK_UI_DEAD、不写失败报告、不自动重启、安全关机）。
 被引导的安装盘 grub.cfg 内核命令行需带 sy.ui-kill-test=done:3（done 幕连杀 3 次 →
 重启用尽）。该模式下走完四幕到 done 后不再做 Tab/Enter 重启，也不跑 stage2。
+
+可选 --small-disk-check / --4kn-check（图形负向冒烟，两者互斥，也不与 --ui-kill-* 同用）：
+  接入一块预检必须拒绝的目标盘（4 GiB 小盘 / 10 GiB logical_block_size=4096 的 4Kn 盘），
+  在 disks 幕 Tab+Enter 点「一键立国」；init.sh 的容量/LBA 预检必须在清盘确认之前失败并切到
+  图形失败幕（E-DISK-SMALL / E-DISK-4KN）。断言：SY_UI_STATE scene=fail 状态行、
+  SY_INSTALL_FAIL / SY_INSTALL_FAIL_UI code、SY_LOG_SAVED（失败报告写进 U 盘 ESP）、
+  无 confirm 页 / partitioning / sy-gpt: / SY_INSTALL_OK、目标盘零写入、USB 报告 meta=result=fail。
+  随后在失败幕按 Enter（默认焦点【重新检测】）验证 option=redetect → init.sh exec /init 重新检测
+  回到 disks 幕并再次失败；再 Tab 到【安全退出】按 Enter 验证 option=exit → user chose safe exit
+  → QEMU 掉电退出。该模式不安装、不跑 stage2。
 """
 import argparse
 import json
@@ -320,7 +330,11 @@ def log_button_center(w=SCREEN_W, h=SCREEN_H):
     return x0 + lw // 2, y0 + (px + 10) // 2
 
 
-def build_stage1_args(usb, target, sock_path):
+def build_stage1_args(usb, target, sock_path, fourkn=False):
+    nvme = "nvme,drive=nvme0,serial=syos0001"
+    if fourkn:
+        # QEMU nvme 支持 logical_block_size=4096：让内核看到 4Kn 命名空间（同 qemu_install_smoke.py --4kn-check）。
+        nvme += ",logical_block_size=4096,physical_block_size=4096"
     return [
         "-M", "virt", "-smp", "2", "-m", "1024", "-cpu", "la464-loongarch-cpu",
         "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
@@ -329,7 +343,7 @@ def build_stage1_args(usb, target, sock_path):
         "-drive", "if=none,id=usbstick,format=raw,file=" + usb,
         "-device", "usb-storage,drive=usbstick,bus=xhci.0",
         "-drive", "if=none,id=nvme0,format=raw,file=" + target,
-        "-device", "nvme,drive=nvme0,serial=syos0001",
+        "-device", nvme,
         "-device", "bochs-display",
         "-device", "usb-kbd,bus=xhci.0",
         "-device", "usb-tablet,bus=xhci.0",
@@ -369,7 +383,160 @@ def run_stage2(target, work_dir, timeout):
     return all(checks.values())
 
 
+NEGATIVE_MODES = {
+    "small-disk": {
+        "target_gib": 4.0,
+        "code": "E-DISK-SMALL",
+        "reason": "target too small: /dev/nvme0n1 has 4096 MiB, need at least 8256 MiB",
+        "expect_reason": "target too small:",
+        "candidate": "candidate target: /dev/nvme0n1 sectors=8388608 (4096MiB)",
+        "fail_shot": "03-fail-small-disk",
+        "fail_shot2": "05-fail-small-disk-second",
+        "ok": "QEMU_GUI_SMALL_DISK_CHECK_OK (graphical preflight refusal E-DISK-SMALL: fail page + 重新检测 back to disks + 安全退出 poweroff; QEMU closed loop only; 3A6000 real-board unverified)",
+    },
+    "4kn": {
+        "target_gib": 10.0,
+        "code": "E-DISK-4KN",
+        "reason": "target /dev/nvme0n1 logical_block_size=4096 unsupported: installer GPT writer needs 512-byte LBA (4Kn disks are not supported)",
+        "expect_reason": "logical_block_size=4096",
+        "candidate": "candidate target: /dev/nvme0n1 sectors=20971520 (10240MiB)",
+        "fail_shot": "03-fail-4kn",
+        "fail_shot2": "05-fail-4kn-second",
+        "ok": "QEMU_GUI_4KN_CHECK_OK (graphical preflight refusal E-DISK-4KN: fail page + 重新检测 back to disks + 安全退出 poweroff; QEMU closed loop only; 3A6000 real-board unverified)",
+    },
+}
+
+
+def run_gui_negative(args, usb, work, shots, target, target_bytes, kind):
+    """图形负向冒烟：预检失败 → 图形失败幕 → 重新检测 → 再次失败 → 安全退出（掉电）。
+
+    只读 U 盘镜像与目标盘（目标盘必须零写入）；失败报告由安装器自己写进 U 盘 ESP。"""
+    spec = NEGATIVE_MODES[kind]
+    print("GUI negative smoke: kind=%s usb=%s (%d bytes) target=%s (%.1f GiB)" % (
+        kind, args.usb, usb, target, target_bytes / float(1024 ** 3)), flush=True)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path, fourkn=(kind == "4kn")),
+                       log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 → 幕二 疆界勘定（payload SHA-256 校验在 TCG 下较慢）
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-disks", "NEG2")
+
+        # Tab: 刷新 -> 一键立国 ; Enter 请求安装 → init.sh 预检在清盘确认前拒绝 → 图形失败幕
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        snapshot(sess, shots, "02-disks-focus-install", "NEG2")
+        sess.qmp.key("ret")
+        if not sess.wait_scene("fail", 120, mark):
+            fail("Tab+Enter on disks did not reach fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("scene fail reached via Tab+Enter (preflight refused before confirm)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, spec["fail_shot"], "NEG3")
+        txt = sess.text()
+        checks["neg_fail_scene_reached"] = "SY_UI_STATE scene=fail " in txt
+        checks["neg_fail_state_line"] = "SY_UI_STATE scene=fail target=1 progress=0 disks=2" in txt
+        checks["neg_candidate_logged"] = spec["candidate"] in txt
+        checks["neg_default_selected"] = "single NVMe disk default-selected in UI: /dev/nvme0n1" in txt
+        checks["neg_fail_reason_logged"] = ("SY_INSTALL_FAIL reason=" + spec["reason"]) in txt
+        checks["neg_fail_ui_code_logged"] = ("SY_INSTALL_FAIL_UI code=" + spec["code"]) in txt
+        checks["neg_log_saved_esp"] = ("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/" in txt) and ("where=esp:/dev/sda1" in txt)
+        checks["neg_no_confirm_page"] = "confirm page shown" not in txt
+        checks["neg_no_install_scene"] = "SY_UI_STATE scene=install" not in txt
+        checks["neg_no_partitioning"] = "partitioning /dev/" not in txt
+        checks["neg_no_sy_gpt"] = "sy-gpt:" not in txt
+        checks["neg_no_install_ok"] = "SY_INSTALL_OK" not in txt
+        checks["neg_no_install_prompt"] = "Type INSTALL to erase" not in txt
+        print("fail scene: code=%s state_line=%s" % (
+            spec["code"], checks["neg_fail_state_line"]), flush=True)
+
+        # 失败幕默认焦点 = 第一个选项【重新检测】：Enter → option=redetect → init.sh exec /init 重检。
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("redetect: restarting installer detection (exec /init)", 20, mark):
+            fail("Enter on fail scene did not trigger 重新检测; serial tail:\n" + sess.serial_tail(30))
+        checks["neg_redetect_event"] = "SY_UI_EVENT option=redetect" in sess.text()
+        if not sess.wait_scene("disks", args.select_timeout, mark):
+            fail("redetect did not return to disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("redetect returned to disks scene", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "04-disks-after-redetect", "NEG4")
+
+        # 重检后再次点【一键立国】：同一预检必须再次拒绝。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("fail", 120, mark):
+            fail("second Tab+Enter after redetect did not reach fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("second fail reached via Tab+Enter", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, spec["fail_shot2"], "NEG5")
+
+        # 失败幕第二次：Tab 从【重新检测】移到【安全退出】，Enter → option=exit → 安全关机（QEMU 掉电退出）。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        exited_ev = sess.wait_for("user chose safe exit", 20, mark)
+        checks["neg_exit_event"] = "SY_UI_EVENT option=exit" in sess.text()
+        checks["neg_safe_exit_logged"] = exited_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["neg_qemu_powered_off"] = sess.p.poll() is not None
+        print("safe exit: user chose safe exit=%s qemu_exited=%s (rc=%s)" % (
+            exited_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["neg_two_fail_states"] = full.count("SY_UI_STATE scene=fail ") == 2
+        checks["neg_two_ui_codes"] = full.count("SY_INSTALL_FAIL_UI code=" + spec["code"]) == 2
+        checks["neg_two_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2
+        checks["neg_two_gui_boots"] = full.count("GUI mode enabled: efi-framebuffer + evdev") == 2
+        checks["neg_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in full
+        checks["neg_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    with open(target, "rb") as f:
+        head = f.read(16 * 1024 * 1024)
+        f.seek(-4096, os.SEEK_END)
+        tail4k = f.read(4096)
+    checks["neg_target_untouched_zero"] = (not any(head)) and (not any(tail4k))
+    print("== post-fail host checks: USB failure report + untouched target ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, spec["expect_reason"]))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print(spec["ok"], flush=True)
+    return 0
+
+
 def execute(args):
+    neg_modes = [name for name, on in (("small-disk", args.small_disk_check), ("4kn", args.fourkn_check)) if on]
+    if len(neg_modes) > 1:
+        fail("--small-disk-check and --4kn-check are mutually exclusive")
+    neg_kind = neg_modes[0] if neg_modes else None
+    if neg_kind and (args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--small-disk-check / --4kn-check cannot be combined with --ui-kill-test / --ui-kill-done-fatal")
+    if neg_kind:
+        # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
+        args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
     usb = smoke.validate_regular_file(args.usb, "--usb")
     work = smoke.validate_work_dir(args.work_dir)
     os.makedirs(work, exist_ok=True)
@@ -378,12 +545,14 @@ def execute(args):
     shots = os.path.abspath(args.screens_dir) if args.screens_dir else work
     target = os.path.join(work, "target.img")
     target_bytes = int(args.target_gib * 1024 * 1024 * 1024)
-    if args.recreate_target and os.path.exists(target):
+    if (args.recreate_target or neg_kind) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
         # New sparse file: never reuse a stale installed image for the GUI flow.
         with open(target, "wb") as f:
             f.truncate(target_bytes)
+    if neg_kind:
+        return run_gui_negative(args, usb, work, shots, target, target_bytes, neg_kind)
     log_path = os.path.join(work, "stage1.log")
     sock_path = os.path.join(work, "qmp.sock")
     args_dict = {"usb_bytes": usb, "target_bytes": target_bytes}
@@ -645,6 +814,15 @@ def main(argv=None):
     ap.add_argument("--ui-kill-done-fatal", action="store_true",
                     help="assert the watchdog's ui_dead_fatal branch at the done scene (SY_INSTALL_OK_UI_DEAD + "
                          "safe poweroff, no report, no auto-reboot); the booted USB needs sy.ui-kill-test=done:3")
+    ap.add_argument("--small-disk-check", action="store_true",
+                    help="graphical negative branch: attach a 4 GiB target, Tab+Enter 一键立国 must fail preflight "
+                         "into the fail scene (E-DISK-SMALL) with a USB failure report and an untouched target; "
+                         "then Enter (重新检测) must exec /init back to disks and failing again, Tab+Enter "
+                         "(安全退出) must power off")
+    ap.add_argument("--4kn-check", dest="fourkn_check", action="store_true",
+                    help="graphical negative branch: attach a 10 GiB NVMe target with logical_block_size=4096; "
+                         "Tab+Enter 一键立国 must fail the LBA preflight into the fail scene (E-DISK-4KN) with "
+                         "a USB failure report and an untouched target; then 重新检测 / 安全退出 as in --small-disk-check")
     args = ap.parse_args(argv)
     try:
         return execute(args)
