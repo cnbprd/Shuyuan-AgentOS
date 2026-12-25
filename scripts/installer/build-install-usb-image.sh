@@ -12,6 +12,10 @@
 #   OUT           output raw image path (default: $OUT_DIR/shuyuan-install-usb.img)
 #   ESP_MIB       ESP partition size in MiB, 1..65536 (default: 512)
 #   PAYLOAD_MIB   payload partition size in MiB, 1..65536 (default: 2300)
+#   PAYLOAD_IMAGE optional existing ext4 payload image reused byte-for-byte as p2 (must be
+#                 exactly PAYLOAD_MIB MiB, regular non-symlink file): skips the payload
+#                 staging + mkfs step, so an already-built payload can be carried over
+#                 without formatting anything (D1077). Unset = build the payload with mkfs.
 #   VOLUME_ICON   ESP volume icon (default: <script>/common/shuyuan-volume-icon.ico)
 #   VOLUME_LABEL  FAT label / autorun label, [A-Z0-9_]{1,11} (default: SHUYUAN_OS)
 set -euo pipefail
@@ -298,6 +302,15 @@ canonicalize_path INITRAMFS "$RAW_INITRAMFS" INITRAMFS file
 canonicalize_path VOLUME_ICON "$RAW_VOLUME_ICON" VOLUME_ICON file
 canonicalize_path OUT "$RAW_OUT" OUT file
 
+# D1077: PAYLOAD_IMAGE reuse (optional). When set, the payload partition is taken
+# byte-for-byte from this file and the payload staging + mkfs step is skipped.
+REUSE_PAYLOAD=0
+if [ "${PAYLOAD_IMAGE+x}" = x ]; then
+    [ -n "$PAYLOAD_IMAGE" ] || die "PAYLOAD_IMAGE must not be empty when set"
+    canonicalize_path PAYLOAD_IMAGE "$PAYLOAD_IMAGE" PAYLOAD_IMAGE file
+    REUSE_PAYLOAD=1
+fi
+
 if [ "$RELEASE_DIR" = "/" ]; then
     die "RELEASE_DIR must not be /"
 fi
@@ -311,8 +324,11 @@ fi
 for tool in mcopy mdel mdir mlabel python3 cp truncate sha256sum mktemp realpath mv mkdir rm chmod ls cat dirname stat; do
     command -v "$tool" >/dev/null || die "missing host tool $tool"
 done
-MKE2FS_BIN=$(command -v mke2fs || command -v mkfs.ext4 || true)
-[ -n "$MKE2FS_BIN" ] || die "missing host tool mke2fs/mkfs.ext4"
+MKE2FS_BIN=""
+if [ "$REUSE_PAYLOAD" = 0 ]; then
+    MKE2FS_BIN=$(command -v mke2fs || command -v mkfs.ext4 || true)
+    [ -n "$MKE2FS_BIN" ] || die "missing host tool mke2fs/mkfs.ext4"
+fi
 
 OUT_SHA256="${OUT}.sha256"
 OUT_PARENT=${OUT%/*}
@@ -358,7 +374,22 @@ require_regular_nonempty "grub-installer.cfg" "$GRUB_CFG"
 require_regular_nonempty "VOLUME_ICON" "$VOLUME_ICON"
 require_regular_nonempty "mkusb_gpt.py" "$MKUSB_PY"
 
+if [ "$REUSE_PAYLOAD" = 1 ]; then
+    require_regular_nonempty "PAYLOAD_IMAGE" "$PAYLOAD_IMAGE"
+    PAYLOAD_IMAGE_SIZE=$(stat -c '%s' -- "$PAYLOAD_IMAGE") || die "cannot read size of PAYLOAD_IMAGE: $PAYLOAD_IMAGE"
+    case "$PAYLOAD_IMAGE_SIZE" in
+        ''|*[!0-9]*) die "PAYLOAD_IMAGE has an invalid size: $PAYLOAD_IMAGE_SIZE" ;;
+    esac
+    EXPECTED_PAYLOAD_BYTES=$((PAYLOAD_MIB * 1024 * 1024))
+    if [ "$PAYLOAD_IMAGE_SIZE" -ne "$EXPECTED_PAYLOAD_BYTES" ]; then
+        die "PAYLOAD_IMAGE must be exactly PAYLOAD_MIB=$PAYLOAD_MIB MiB ($EXPECTED_PAYLOAD_BYTES bytes): got $PAYLOAD_IMAGE_SIZE bytes"
+    fi
+fi
+
 PROTECTED_FILES=("${RELEASE_FILES[@]}" "$INITRAMFS" "$GRUB_CFG" "$VOLUME_ICON" "$MKUSB_PY" "$SCRIPT_DIR/build-install-usb-image.sh")
+if [ "$REUSE_PAYLOAD" = 1 ]; then
+    PROTECTED_FILES+=("$PAYLOAD_IMAGE")
+fi
 validate_output_target "$OUT" "OUT" "$OUT_SHA256" "OUT.sha256"
 validate_output_target "$OUT_SHA256" "OUT.sha256" "$OUT" "OUT"
 [ "$OUT" != "$OUT_SHA256" ] || die "OUT and OUT.sha256 resolve to the same path"
@@ -373,16 +404,20 @@ if [ ! -d "$OUT_DIR" ] || [ -L "$OUT_DIR" ]; then
     die "OUT_DIR is not a directory: $OUT_DIR"
 fi
 
-echo "[1/5] stage payload files"
-cp -- "$RELEASE_DIR/efi.img"        "$WORK/payload/images/efi.img"
-cp -- "$RELEASE_DIR/system.img"     "$WORK/payload/images/system.img"
-cp -- "$RELEASE_DIR/vendor.img"     "$WORK/payload/images/vendor.img"
-cp -- "$RELEASE_DIR/eng_system.img" "$WORK/payload/images/eng_system.img"
-cp -- "$RELEASE_DIR/vmlinux.efi"    "$WORK/payload/images/vmlinux.efi"
-cp -- "$RELEASE_DIR/ramdisk.img"    "$WORK/payload/images/ramdisk.img"
-cp -- "$RELEASE_DIR/flash_tool/partition_config.json" "$WORK/payload/policy/partition.json"
-( cd -- "$WORK/payload" && sha256sum images/* > SHA256SUMS )
-cat -- "$WORK/payload/SHA256SUMS"
+if [ "$REUSE_PAYLOAD" = 1 ]; then
+    echo "[1/5] skip payload staging (PAYLOAD_IMAGE reuse): $PAYLOAD_IMAGE"
+else
+    echo "[1/5] stage payload files"
+    cp -- "$RELEASE_DIR/efi.img"        "$WORK/payload/images/efi.img"
+    cp -- "$RELEASE_DIR/system.img"     "$WORK/payload/images/system.img"
+    cp -- "$RELEASE_DIR/vendor.img"     "$WORK/payload/images/vendor.img"
+    cp -- "$RELEASE_DIR/eng_system.img" "$WORK/payload/images/eng_system.img"
+    cp -- "$RELEASE_DIR/vmlinux.efi"    "$WORK/payload/images/vmlinux.efi"
+    cp -- "$RELEASE_DIR/ramdisk.img"    "$WORK/payload/images/ramdisk.img"
+    cp -- "$RELEASE_DIR/flash_tool/partition_config.json" "$WORK/payload/policy/partition.json"
+    ( cd -- "$WORK/payload" && sha256sum images/* > SHA256SUMS )
+    cat -- "$WORK/payload/SHA256SUMS"
+fi
 
 echo "[2/5] build installer ESP from efi.img template"
 cp -- "$RELEASE_DIR/efi.img" "$WORK/esp.img"
@@ -404,9 +439,15 @@ if [ -n "$MDIR_OUT" ]; then
     done <<< "$MDIR_OUT"
 fi
 
-echo "[3/5] build p2 ext4 payload partition image (${PAYLOAD_MIB} MiB, LABEL=SHUYUAN_PAYLOAD)"
-truncate -s "${PAYLOAD_MIB}M" "$WORK/payload.ext4"
-"$MKE2FS_BIN" -q -t ext4 -F -L SHUYUAN_PAYLOAD -d "$WORK/payload" "$WORK/payload.ext4"
+PAYLOAD_PATH="$WORK/payload.ext4"
+if [ "$REUSE_PAYLOAD" = 1 ]; then
+    echo "[3/5] reuse PAYLOAD_IMAGE byte-for-byte (${PAYLOAD_MIB} MiB, no mkfs): $PAYLOAD_IMAGE"
+    PAYLOAD_PATH="$PAYLOAD_IMAGE"
+else
+    echo "[3/5] build p2 ext4 payload partition image (${PAYLOAD_MIB} MiB, LABEL=SHUYUAN_PAYLOAD)"
+    truncate -s "${PAYLOAD_MIB}M" "$WORK/payload.ext4"
+    "$MKE2FS_BIN" -q -t ext4 -F -L SHUYUAN_PAYLOAD -d "$WORK/payload" "$WORK/payload.ext4"
+fi
 
 echo "[4/5] assemble GPT raw image (p1 ESP + p2 payload)"
 if [ -e "$OUT_PARENT" ] || [ -L "$OUT_PARENT" ]; then
@@ -426,7 +467,7 @@ STAGE_OUT="$STAGE/shuyuan-install-usb.img"
 BACKUP_OUT="$STAGE/backup.out.img"
 BACKUP_SHA="$STAGE/backup.out.img.sha256"
 
-if ! MKUSB_STDOUT=$(python3 "$MKUSB_PY" --out "$STAGE_OUT" --esp "$WORK/esp.img" --payload "$WORK/payload.ext4" --esp-mib "$ESP_MIB"); then
+if ! MKUSB_STDOUT=$(python3 "$MKUSB_PY" --out "$STAGE_OUT" --esp "$WORK/esp.img" --payload "$PAYLOAD_PATH" --esp-mib "$ESP_MIB"); then
     exit 1
 fi
 if [ -n "$MKUSB_STDOUT" ]; then
