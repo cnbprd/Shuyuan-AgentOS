@@ -36,10 +36,14 @@
 #include "iremote_object.h"
 #include "shuyuan_common.h"
 #include "shuyuan_security.h"
+// D1070 / CR-043：root 审批前核对申请事实的纯函数 + 按句柄（O_NOFOLLOW）读写。
+#include "approver_gate.h"
+#include "shuyuan_safe_file.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
@@ -177,9 +181,10 @@ int RunCreateRootTask()
 
     // 四行：T1（越权/审批放行）、T2（已收口，用于 digest 不匹配）、T3（未挂接，用于 attach/transition）、
     // T4（已挂接，用于 TTL 过期）。
-    std::FILE *file = std::fopen(ROOT_TASK_FILE, "w");
+    // D1070：/data/local/tmp 属主 2000 可写，不能按路径 fopen("w") 跟着符号链接走。
+    std::FILE *file = OpenOwnedRegularFile(ROOT_TASK_FILE, true);
     if (file == nullptr) {
-        CrossLog("[shuyuan-cross-owner] cannot write %s", ROOT_TASK_FILE);
+        CrossLog("[shuyuan-cross-owner] cannot write %s errno=%d", ROOT_TASK_FILE, errno);
         return 74;
     }
     std::fprintf(file, "%s\n%s\n%s\n%s\n", crossTask.c_str(), ownTask.c_str(),
@@ -195,29 +200,22 @@ int RunCreateRootTask()
 /** system：对 root 的任务做跨属主派发/收口，二者都必须被拒。 */
 int RunCrossOwnerProbe()
 {
-    std::FILE *file = nullptr;
-    for (int i = 0; i < 30 && file == nullptr; ++i) {
-        file = std::fopen(ROOT_TASK_FILE, "r");
-        if (file == nullptr) {
+    // D1070：任务表在 2000 可写的 /data/local/tmp，读侧改走有界 O_NOFOLLOW 读
+    // （ReadOwnedLines），不再按路径 fopen 跟着符号链接/设备文件走。
+    std::vector<std::string> taskLines;
+    for (int i = 0; i < 30 && taskLines.empty(); ++i) {
+        taskLines = ReadLines(ROOT_TASK_FILE);
+        if (taskLines.empty()) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     }
-    if (file == nullptr) {
+    if (taskLines.empty()) {
         CrossLog("[shuyuan-cross-owner] cannot read %s", ROOT_TASK_FILE);
         return 76;
     }
-    char buffer[256] = {0};
-    if (std::fgets(buffer, sizeof(buffer), file) == nullptr) {
-        std::fclose(file);
-        CrossLog("[shuyuan-cross-owner] empty %s", ROOT_TASK_FILE);
-        return 77;
-    }
-    std::fclose(file);
-    std::string taskId(buffer);
-    while (!taskId.empty() && (taskId.back() == '\n' || taskId.back() == '\r')) {
-        taskId.pop_back();
-    }
+    const std::string taskId = taskLines[0];
     if (taskId.empty()) {
+        CrossLog("[shuyuan-cross-owner] empty %s", ROOT_TASK_FILE);
         return 77;
     }
 
@@ -261,24 +259,14 @@ int RunCrossOwnerProbe()
     return g_crossFailed == 0 ? 0 : 81;
 }
 
-/** 读文件成行（去 CR/LF）；文件不存在返回空。 */
+/**
+ * 读文件成行（去 CR/LF）；文件不存在返回空。
+ * D1070 / CR-043：路径由 system/2000 可写目录承载，改走 ReadOwnedLines（O_NOFOLLOW、
+ * 只认普通文件、≤64 KiB、最多 64 行），不会被符号链接或设备文件挂住。
+ */
 std::vector<std::string> ReadLines(const char *path)
 {
-    std::vector<std::string> lines;
-    std::FILE *file = std::fopen(path, "r");
-    if (file == nullptr) {
-        return lines;
-    }
-    char buffer[512] = {0};
-    while (std::fgets(buffer, sizeof(buffer), file) != nullptr) {
-        std::string line(buffer);
-        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
-            line.pop_back();
-        }
-        lines.push_back(line);
-    }
-    std::fclose(file);
-    return lines;
+    return ReadOwnedLines(path);
 }
 
 /** 轮询等文件出现且至少 haveLines 行；跨进程协作用文件 + sleep，不引入信号。 */
@@ -295,11 +283,7 @@ bool WaitLines(const char *path, size_t haveLines, int seconds, std::vector<std:
     return out.size() >= haveLines;
 }
 
-std::string StructuredArgsDigest(const std::string& path, int32_t label)
-{
-    return "sha256:" + Security::Sha256Hex(
-        "path=" + path + "|mode=read|label=" + std::to_string(label));
-}
+// StructuredArgsDigest 已上移到 approver_gate.h（root 审批门共用同一份规范摘要）。
 
 bool ReadStructuredFile(const std::string& path, std::string& content, std::string& digest)
 {
@@ -373,9 +357,10 @@ int RunRequestApprovals()
         }
         ids.push_back(approvalId);
     }
-    std::FILE *file = std::fopen(APPROVAL_IDS_FILE, "w");
+    // D1070：/data 根属主 system，同 uid 可写；按句柄写（O_NOFOLLOW、属主复核）。
+    std::FILE *file = OpenOwnedRegularFile(APPROVAL_IDS_FILE, true);
     if (file == nullptr) {
-        CrossLog("[shuyuan-v2] cannot write %s", APPROVAL_IDS_FILE);
+        CrossLog("[shuyuan-v2] cannot write %s errno=%d", APPROVAL_IDS_FILE, errno);
         return 85;
     }
     std::fprintf(file, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n", t1.c_str(), t2.c_str(),
@@ -388,7 +373,16 @@ int RunRequestApprovals()
     return 0;
 }
 
-/** root：读申请单并批准两张凭证，写放行标记。 */
+/**
+ * root：读申请单，逐张向敬止核对凭证绑定的申请事实后再批，最后写放行标记。
+ *
+ * D1070 / CR-043：申请单在 /data 根（属主 system，uid 1000 可写），旧实现见
+ * `apr_` 前缀就 Approve —— 任何 system 进程都能让 root 给自己发起的任意申请盖章。
+ * 现在：预期清单以 root 自己写的 ROOT_TASK_FILE 为准（6 张任务/动作），每张凭证
+ * 先经 GetApprovalInfo 读回 requesterUid/subject/action/taskId/resource/argsDigest，
+ * 只有精确命中清单的才 Approve；多出来的 apr_ 行只记拒批日志。6 张预期申请没有
+ * 全部批到就不写 OK 标记（fail-closed）。
+ */
 int RunApproveApprovals()
 {
     std::vector<std::string> lines;
@@ -396,14 +390,66 @@ int RunApproveApprovals()
         CrossLog("[shuyuan-v2] approval request file %s not ready", APPROVAL_IDS_FILE);
         return 86;
     }
+    std::vector<std::string> rootTasks;
+    if (!WaitLines(ROOT_TASK_FILE, 4, 10, rootTasks)) {
+        CrossLog("[shuyuan-v2] root task file %s not readable", ROOT_TASK_FILE);
+        return 86;
+    }
+    const std::vector<ExpectedLegacyApproval> expected = ExpectedCrossOwnerApprovals(rootTasks);
+    if (expected.size() < 6) {
+        CrossLog("[shuyuan-v2] expected approval set is empty");
+        return 86;
+    }
     auto jingzhi = WaitSa<IJingzhiService>(JINGZHI_SA_ID, "jingzhi");
     if (jingzhi == nullptr) {
         return 87;
     }
+    std::vector<bool> granted(expected.size(), false);
     for (size_t i = 0; i < lines.size(); ++i) {
-        // 申请单前 5 行是任务/主体，凭证以 apr_ 开头；按前缀筛选，避免布局变化漏批。
+        // 申请单前 5 行是任务/主体，凭证以 apr_ 开头；前缀只用来筛行，批准依据是
+        // GetApprovalInfo 读回的申请事实（申请方 UID 由服务端按 IPCSkeleton 填写）。
         if (lines[i].rfind("apr_", 0) != 0) {
             continue;
+        }
+        int32_t state = APPROVAL_STATE_NOT_FOUND;
+        int32_t requesterUid = -1;
+        int32_t dataLabel = -1;
+        std::string subject;
+        std::string action;
+        std::string taskId;
+        std::string resource;
+        std::string argsDigest;
+        std::string infoReason;
+        const int32_t infoRet = jingzhi->GetApprovalInfo(lines[i], state, requesterUid, dataLabel,
+            subject, action, taskId, resource, argsDigest, infoReason);
+        ApprovalFacts facts;
+        facts.approvalId = lines[i];
+        facts.state = state;
+        facts.requesterUid = requesterUid;
+        facts.dataLabel = dataLabel;
+        facts.subject = subject;
+        facts.action = action;
+        facts.taskId = taskId;
+        facts.resource = resource;
+        facts.argsDigest = argsDigest;
+        const std::string gateReason = infoRet == SHUYUAN_OK ?
+            CheckCrossOwnerApproval(facts, expected) : "approval info unavailable";
+        if (!gateReason.empty()) {
+            CrossLog("[shuyuan-v2] refuse approve id=%s ret=%d reason=%s", lines[i].c_str(),
+                infoRet, gateReason.c_str());
+            continue;
+        }
+        bool matched = false;
+        for (size_t k = 0; k < expected.size(); ++k) {
+            if (expected[k].mappedAction == facts.action &&
+                expected[k].argsDigest == facts.argsDigest) {
+                granted[k] = true;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            continue; // CheckCrossOwnerApproval 已保证命中，这里只是防御。
         }
         std::string reason;
         const int32_t ret = jingzhi->Approve(lines[i], reason);
@@ -411,9 +457,16 @@ int RunApproveApprovals()
             reason.c_str());
         CrossCheck("approve_request", ret == SHUYUAN_OK, 87);
     }
-    std::FILE *file = std::fopen(APPROVAL_OK_FILE, "w");
+    size_t grantedCount = 0;
+    for (bool ok : granted) {
+        if (ok) {
+            ++grantedCount;
+        }
+    }
+    CrossCheck("approve_expected_complete", grantedCount == expected.size(), 87);
+    std::FILE *file = OpenOwnedRegularFile(APPROVAL_OK_FILE, true);
     if (file == nullptr) {
-        CrossLog("[shuyuan-v2] cannot write %s", APPROVAL_OK_FILE);
+        CrossLog("[shuyuan-v2] cannot write %s errno=%d", APPROVAL_OK_FILE, errno);
         return 88;
     }
     std::fprintf(file, "ok\n");
@@ -646,9 +699,10 @@ int RunStructuredApproverRequest()
     CrossCheck("structured_pending_dispatch_denied",
         pendingDispatch == SHUYUAN_ERR_PERMISSION_DENIED, 116);
 
-    std::FILE *file = std::fopen(STRUCTURED_APPROVAL_FILE, "w");
+    // D1070：/data 根系统可写，按句柄写（O_NOFOLLOW、属主复核）。
+    std::FILE *file = OpenOwnedRegularFile(STRUCTURED_APPROVAL_FILE, true);
     if (file == nullptr) {
-        CrossLog("[shuyuan-structured] cannot write %s", STRUCTURED_APPROVAL_FILE);
+        CrossLog("[shuyuan-structured] cannot write %s errno=%d", STRUCTURED_APPROVAL_FILE, errno);
         return 107;
     }
     std::fprintf(file, "%s\n%s\n%s\n%s\n", taskId.c_str(), issued.c_str(),
@@ -680,6 +734,43 @@ int RunStructuredApproverApprove()
     const std::string approvalId = lines[1];
     const std::string argsDigest = lines[2];
     const std::string path = lines[3];
+
+    // D1070 / CR-043：申请单在 system 可写的 /data 根，旧实现读 4 行就 Approve，
+    // 任何 uid 1000 进程都能伪造一张「私有 file.read」申请骗 root 盖章。先向敬止
+    // 读回凭证实际绑定的申请事实；只认 uid 1000 对 private.txt 的 file.read
+    // （label=2、规范摘要、taskId 与申请单第一行一致），否则拒批且不写放行标记。
+    int32_t state = APPROVAL_STATE_NOT_FOUND;
+    int32_t requesterUid = -1;
+    int32_t dataLabel = -1;
+    std::string subject;
+    std::string action;
+    std::string boundTaskId;
+    std::string resource;
+    std::string boundDigest;
+    std::string infoReason;
+    const int32_t infoRet = jingzhi->GetApprovalInfo(approvalId, state, requesterUid, dataLabel,
+        subject, action, boundTaskId, resource, boundDigest, infoReason);
+    ApprovalFacts facts;
+    facts.approvalId = approvalId;
+    facts.state = state;
+    facts.requesterUid = requesterUid;
+    facts.dataLabel = dataLabel;
+    facts.subject = subject;
+    facts.action = action;
+    facts.taskId = boundTaskId;
+    facts.resource = resource;
+    facts.argsDigest = boundDigest;
+    const std::string gateReason = infoRet == SHUYUAN_OK ?
+        CheckStructuredApproval(facts, taskId, STRUCTURED_PRIVATE_PATH, 2) :
+        "approval info unavailable";
+    if (!gateReason.empty()) {
+        CrossLog("[shuyuan-structured] refuse approve id=%s ret=%d reason=%s",
+            approvalId.c_str(), infoRet, gateReason.c_str());
+        CrossCheck("structured_root_approve_gate", false, 109);
+        return 109;
+    }
+    CrossCheck("structured_root_approve_gate", true, 0);
+
     std::string reason;
     const int32_t approveRet = jingzhi->Approve(approvalId, reason);
     CrossLog("[shuyuan-structured] root approve id=%s ret=%d reason=%s", approvalId.c_str(),
@@ -696,9 +787,10 @@ int RunStructuredApproverApprove()
     CrossCheck("structured_root_cannot_consume_other_task",
         rootRet == SHUYUAN_OK && rootVerdict == VERDICT_DENY && issued.empty(), 110);
 
-    std::FILE *file = std::fopen(STRUCTURED_APPROVAL_OK_FILE, "w");
+    std::FILE *file = OpenOwnedRegularFile(STRUCTURED_APPROVAL_OK_FILE, true);
     if (file == nullptr) {
-        CrossLog("[shuyuan-structured] cannot write %s", STRUCTURED_APPROVAL_OK_FILE);
+        CrossLog("[shuyuan-structured] cannot write %s errno=%d", STRUCTURED_APPROVAL_OK_FILE,
+            errno);
         return 111;
     }
     std::fprintf(file, "ok\n");
@@ -894,9 +986,13 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
         return 82;
     }
 
-    g_crossLog = std::fopen(logPath.c_str(), "a");
+    // D1070 / CR-043：日志路径由 delay 脚本 root 传入 /data/local/tmp 或 /data 根，
+    // 两处都对 uid 1000/2000 可写；按句柄追加（O_NOFOLLOW + 属主/普通文件复核），
+    // 别人预置的符号链接会让这次打开失败（rc=83），而不是把 root 日志写进别处。
+    g_crossLog = OpenOwnedRegularFile(logPath, false);
     if (g_crossLog == nullptr) {
-        std::fprintf(stderr, "[shuyuan-cross-owner] cannot open log %s\n", logPath.c_str());
+        std::fprintf(stderr, "[shuyuan-cross-owner] cannot open log %s errno=%d\n", logPath.c_str(),
+            errno);
         return 83;
     }
     const char *modeName = create ? "create-root-task" : (probe ? "cross-owner-probe" :
@@ -925,6 +1021,13 @@ int RunShuyuanCrossOwnerCli(int argc, char **argv)
         rc = RunStructuredApproverApprove();
     } else {
         rc = RunStructuredApproverConsume();
+    }
+    // D1070：rc 行原来由 shuyuan_approver_delay.sh 用 `echo ... >> log` 追加（root 的
+    // shell 重定向会跟随符号链接）。现在改由工具自己写进同一把 O_NOFOLLOW 句柄。
+    if (create) {
+        CrossLog("[shuyuan-cross-owner] create_root_task_rc=%d", rc);
+    } else if (approve) {
+        CrossLog("[shuyuan-cross-owner] approve_cross_owner_rc=%d", rc);
     }
     std::fclose(g_crossLog);
     return rc;

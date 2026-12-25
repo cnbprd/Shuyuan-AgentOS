@@ -26,6 +26,8 @@
 #include "lingzhong_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
+// D1070 / CR-043：运行日志按句柄写（O_NOFOLLOW + 属主/普通文件复核）。
+#include "shuyuan_safe_file.h"
 
 #include <chrono>
 #include <cstdio>
@@ -129,6 +131,10 @@ int ReadTimeout()
 
 // P1：把一次运行结果追加到专用日志文件（目录由 init 创建并打 shuyuan_log_dir 标签）。
 // 写失败不影响退出码——日志是旁路证据，不能反过来把验证结果改坏。
+// D1070 / CR-043：/data/shuyuan 是 0775 system:system，system 可预置 status.log /
+// guard.log 的符号链接；shuyuan_status 以 root 运行时旧 fopen("a") 会跟着链接把
+// root 追加写引到任意文件（如 jingzhi/audit.log 伪造审计记录）。改用 O_NOFOLLOW +
+// 属主 == euid + 普通文件句柄写：预置链接/他人文件时本次写失败，按旁路约定跳过。
 int AppendRunLog(const char *name, int rc, int present, int ready)
 {
     char path[128] = {0};
@@ -136,7 +142,7 @@ int AppendRunLog(const char *name, int rc, int present, int ready)
     if (n <= 0 || n >= static_cast<int>(sizeof(path))) {
         return -1;
     }
-    FILE *fp = std::fopen(path, "a");
+    FILE *fp = OpenOwnedRegularFile(path, false);
     if (fp == nullptr) {
         return -1;
     }

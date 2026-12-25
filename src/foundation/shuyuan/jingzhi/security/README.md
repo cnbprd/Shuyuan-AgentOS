@@ -53,7 +53,7 @@ cd src/foundation/shuyuan/jingzhi/security
 bash tests/run_host_tests.sh
 ```
 
-当前结果：`security_core_test 215/215`、`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165`、`pep_contract_test 137/137` 全 PASS，`pep_policy_store_skeleton.sh self-test` PASS（WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
+当前结果：`security_core_test 232/232`、`admin_plane_policy_test 147/147`、`system_guard_policy_test 165/165`、`pep_contract_test 137/137` 全 PASS，`pep_policy_store_skeleton.sh self-test` PASS（WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
 
 测试覆盖：
 
@@ -89,6 +89,8 @@ bash tests/run_host_tests.sh
 
 凭证绑定 `ComputeEffectDigest`（主体、动作、任务、资源、参数摘要、标签、来源），改任一字段旧审批即失效；一次性由 `ApprovalStore` 保证；TTL 300 秒。
 
+D1070 / CR-043 追加 root-only 只读查询 `GetApprovalInfo(approvalId, …)`（`GET_APPROVAL_INFO = 10`，尾部追加不改既有槽位）：非 root 返回 `-4`、reason `approver uid not allowed: <uid>`；`approvalId` 空或超长 `-3`。桥侧 `DescribeApproval` 返回 `ApprovalSnapshot`（`state`：0 未找到 / 1 待确认 / 2 已确认 / 3 已过期；`requesterUid` / `subject` / `action` / `taskId` / `resource` / `argsDigest` / `dataLabel` / `approverUid` / `issuedAtEpoch` / `ttlSeconds`）——只读、不消费、不清理、不记墓碑、不写审计，供 root 审批前核对“批的是谁的什么申请”。`TestDescribeApproval` 17 项：空 / 超长拒、未知 NOT_FOUND、legacy 字段 / 只读 / PENDING、确认后 CONFIRMED + approverUid、消费后 NOT_FOUND、结构化 `file.read` 字段、TTL 过期 EXPIRED + 墓碑、审计链有效。
+
 ## 管理员面默认空白名单（P0 纯策略核心）
 
 `include/admin_plane_policy.h` 对应 `SECURITY_MODEL.md` INV-49 与 `26` §4.7，用来回答“管理员账号被劫持后怎么限制爆炸半径”：
@@ -100,7 +102,7 @@ bash tests/run_host_tests.sh
 - **可信上下文契约**：`AdminSession` 由受信方安装，绑定 `subjectUid` 与 ≤900 秒有效期；策略版本由 `SetPolicyVersion` 以严格递增 generation 初始化（拒绝 0/回退，切换版本清空旧 grant）；`Evaluate` 使用可信时钟高水位，时间回拨拒绝；伪造/未安装、主体不匹配、未生效、过期或已撤销的会话全部拒绝；
 - **来源域与双人控制**：普通 grant 需独立 approver，且 requester/approver 的 `requesterOrigin`/`approverOrigin` 非空且互异；root 必须 `breakGlass=true`，requester、approver、witness 三者 ID 独立且来源域也须两两独立，单次有效。
 
-当前结果：`admin_plane_policy_test 147/147 PASS`，`security_core_test 215/215 PASS`（`bash tests/run_host_tests.sh`，WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
+当前结果：`admin_plane_policy_test 147/147 PASS`，`security_core_test 232/232 PASS`（`bash tests/run_host_tests.sh`，WSL Ubuntu 22.04 / g++ 11.4，`-std=c++17 -Wall -Wextra -Werror`）。
 
 **边界**：这是纯策略核心，不是强制点。尚未接入 `jingzhi_service`/broker/LSM/seccomp，策略也不落盘、不签名；`sessionId`、`nowEpoch`、`policyVersion` 仍是调用方传入的策略输入，没有由 broker/内核绑定的不可伪造会话凭据、单调可信时钟或只读防回滚存储。被劫持的 root 若可改内存策略、`setenforce 0` 或直接发系统调用，本策略拦不住；当前只能作为 P0 架构预留，不能宣称已防住管理员账号劫持。要真正生效，强制点必须在管理员进程之外，并将策略放入只读/签名且防回滚的存储。
 
@@ -112,7 +114,7 @@ bash tests/run_host_tests.sh
 - **电源动作**：`EvaluatePowerRequest` 只允许 `caller=SYSTEM_SHUTDOWN_CENTER`、`callerId=system:shutdown_center` 且 `physicalConfirmed=true` 的 shutdown/reboot/sleep/suspend/hibernate；App、Skill、外部进程、普通系统服务一律拒绝；`skill_gateway` 对 `power.*`/`system.*` 电源动作显式 `DENY`。
 - **外设/驱动**：`PeripheralIsolationPolicy` 只登记 OS 签名、来自系统镜像、非 out-of-tree、非 App/Skill 加载的驱动摘要；外部设备默认 `NEEDS_APPROVAL`（管理员会话不绕过），外部 DMA 设备无 IOMMU 强制拒绝，未知 bus/class 拒绝；原始 `/dev/*` 仅 `system_core` 可访问。
 
-当前结果：`system_guard_policy_test 165/165 PASS`；`skill_gateway_policy_test` 68/68 PASS（新增 4 条电源动作拒绝断言）；`security_core_test 215/215`、`admin_plane_policy_test 147/147` 回归 PASS。
+当前结果：`system_guard_policy_test 165/165 PASS`；`skill_gateway_policy_test` 68/68 PASS（新增 4 条电源动作拒绝断言）；`security_core_test 232/232`、`admin_plane_policy_test 147/147` 回归 PASS。
 
 **边界**：纯策略核心，未接安装器/包管理器/应用商店/岁除 SA/屏藩 broker/LSM/USB 授权/IOMMU/内核模块加载器；未实现真实签名链验签；未在 3A6000 真机验证外设/驱动。若 App/Skill 绕过 API 直接发系统调用、驱动存在漏洞或硬件 DMA 未被 IOMMU 隔离，本策略核拦不住；当前只是 P0 架构预留，不能宣称已阻止三方软件修改系统权限、禁止关机或隔离外设。
 

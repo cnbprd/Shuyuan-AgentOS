@@ -21,7 +21,10 @@
 #include "jingzhi_service_proxy.h"
 #include "iservice_registry.h"
 #include "iremote_object.h"
+// D1070 / CR-043：日志路径在 2000 可写的 /data/local/tmp，按句柄写（O_NOFOLLOW）。
+#include "shuyuan_safe_file.h"
 
+#include <cerrno>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
@@ -162,9 +165,13 @@ int RunShuyuanApprovalCli(int argc, char **argv)
         }
     }
 
-    g_approverLog = std::fopen(logPath.c_str(), "a");
+    // D1070 / CR-043：delay 脚本以 root 传 --log /data/local/tmp/shuyuan_approver.log，
+    // 该目录属主 2000 可写；改用 O_NOFOLLOW + 属主/普通文件复核的句柄追加，
+    // 别人预置的符号链接让本次打开失败（rc=67），root 不会跟着写进别处。
+    g_approverLog = OpenOwnedRegularFile(logPath, false);
     if (g_approverLog == nullptr) {
-        std::fprintf(stderr, "[shuyuan-approver] cannot open log %s\n", logPath.c_str());
+        std::fprintf(stderr, "[shuyuan-approver] cannot open log %s errno=%d\n", logPath.c_str(),
+            errno);
         return 67;
     }
     ApproverLog("[shuyuan-approver] uid=%d gid=%d", static_cast<int>(getuid()),
@@ -173,6 +180,9 @@ int RunShuyuanApprovalCli(int argc, char **argv)
     auto jingzhi = WaitJingzhi();
     if (jingzhi == nullptr) {
         ApproverLog("[shuyuan-approver] jingzhi 9905 not reachable");
+        // D1070：rc 行原来由 delay 脚本 `echo ... >>` 写（root 重定向跟随符号链接），
+        // 现在由工具写进同一把 O_NOFOLLOW 句柄。
+        ApproverLog("[shuyuan-approver] approver_rc=%d", 60);
         std::fclose(g_approverLog);
         return 60;
     }
@@ -191,6 +201,7 @@ int RunShuyuanApprovalCli(int argc, char **argv)
         rc = 69;
     }
 
+    ApproverLog("[shuyuan-approver] approver_rc=%d", rc);
     std::fclose(g_approverLog);
     return rc;
 }

@@ -52,6 +52,39 @@ public:
         ALREADY_APPROVED = 4,
     };
 
+    /**
+     * 一张审批凭证的状态（D1070 / CR-043，DescribeApproval 用）。
+     * 数值与 IJingzhiService::GetApprovalInfo 的 state 输出、以及
+     * tools/shuyuan_status/approver_gate.h 的 APPROVAL_STATE_* 一一对应。
+     */
+    enum class ApprovalState {
+        NOT_FOUND = 0,
+        PENDING = 1,   // 已签发、未确认
+        CONFIRMED = 2, // 已确认、未消费
+        EXPIRED = 3,   // 已过期（含过期墓碑）
+    };
+
+    /**
+     * 审批快照：把一张凭证绑定的申请事实只读地告诉审批人，让 root 在 Approve
+     * 之前能核对「批的是什么」。只读、不消费、不改状态；调用方（服务层）负责
+     * 限定只有审批人 root 能调用。
+     */
+    struct ApprovalSnapshot {
+        ApprovalState state = ApprovalState::NOT_FOUND;
+        std::string approvalId;
+        std::string subject;      // request.principal.agentId（申请方自报）
+        std::string action;       // 桥映射后的动作（legacy 为 task.*；structured 为原动作）
+        std::string taskId;       // legacy 为 "legacy-task-<uid>"；structured 为请求 taskId
+        std::string resource;     // legacy 为 "ipc:preauthorize"
+        std::string argsDigest;   // 申请绑定的参数摘要
+        std::string effectDigest; // 凭证绑定的精确效果摘要
+        int32_t requesterUid = -1; // request.callerUid（服务端按 IPCSkeleton 填）
+        int32_t dataLabel = -1;    // 首个数据标签（legacy=PUBLIC=0；structured=请求 label）
+        int32_t approverUid = -1;  // 已确认时为确认者 UID
+        int64_t issuedAtEpoch = 0;
+        int32_t ttlSeconds = 0;
+    };
+
     LegacyPreAuthorizeBridge() = default;
 
     /**
@@ -81,6 +114,14 @@ public:
      * （本桥不判断 UID 策略，避免把服务层策略埋进安全核心）。
      */
     ApprovalOutcome Approve(const std::string& approvalId, int32_t approverUid,
+        std::string& reason);
+
+    /**
+     * 只读描述一张凭证绑定的申请（D1070 / CR-043）：approvalId 为空或超上界返回
+     * false；其余返回 true 并由 out.state 给出 NOT_FOUND / PENDING / CONFIRMED /
+     * EXPIRED。不消费、不清理、不写审计（服务层已限定仅 root 可调用）。
+     */
+    bool DescribeApproval(const std::string& approvalId, ApprovalSnapshot& out,
         std::string& reason);
 
     /**

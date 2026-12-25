@@ -575,6 +575,62 @@ LegacyPreAuthorizeBridge::ApprovalOutcome LegacyPreAuthorizeBridge::Approve(
     return ApprovalOutcome::OK;
 }
 
+bool LegacyPreAuthorizeBridge::DescribeApproval(const std::string& approvalId,
+    ApprovalSnapshot& out, std::string& reason)
+{
+    out = ApprovalSnapshot();
+    reason.clear();
+    if (approvalId.empty()) {
+        reason = "empty approval id";
+        return false;
+    }
+    if (approvalId.size() > kMaxApprovalIdBytes) {
+        reason = "approval id exceeds limit";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = pendingApprovals_.find(approvalId);
+    if (it == pendingApprovals_.end()) {
+        if (KnownExpiredLocked(approvalId)) {
+            out.state = ApprovalState::EXPIRED;
+            reason = "approval expired";
+            return true;
+        }
+        out.state = ApprovalState::NOT_FOUND;
+        reason = "unknown approval id";
+        return true;
+    }
+    const PendingApproval& pending = it->second;
+    out.approvalId = approvalId;
+    out.requesterUid = pending.request.callerUid;
+    out.subject = pending.request.principal.agentId;
+    out.action = pending.request.action;
+    out.taskId = pending.request.taskId;
+    out.resource = pending.request.resource;
+    out.argsDigest = pending.request.argsDigest;
+    out.effectDigest = pending.approval.exactEffectDigest;
+    out.dataLabel = pending.request.dataLabels.empty() ? -1 :
+        static_cast<int32_t>(pending.request.dataLabels.front());
+    out.approverUid = pending.approverUid;
+    out.issuedAtEpoch = pending.approval.issuedAtEpoch;
+    out.ttlSeconds = pending.approval.ttlSeconds;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    if (now > pending.approval.issuedAtEpoch + pending.approval.ttlSeconds) {
+        // 只读：不清理、不记墓碑（那是 Approve / 消费路径的副作用），只报告已过期。
+        out.state = ApprovalState::EXPIRED;
+        reason = "approval expired";
+        return true;
+    }
+    if (pending.approved) {
+        out.state = ApprovalState::CONFIRMED;
+        reason = "confirmed by uid=" + std::to_string(pending.approverUid);
+        return true;
+    }
+    out.state = ApprovalState::PENDING;
+    reason = "approval pending";
+    return true;
+}
+
 bool LegacyPreAuthorizeBridge::PreAuthorizeWithApproval(const std::string& subject,
     const std::string& action, const std::string& approvalId, int32_t callerUid,
     Verdict& verdict, std::string& reason)

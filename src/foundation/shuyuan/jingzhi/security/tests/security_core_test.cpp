@@ -551,6 +551,103 @@ void TestApprovalTtl()
     Expect(bridge.VerifyAudit(reason), "ttl_audit_chain_valid", reason);
 }
 
+// D1070 / CR-043：DescribeApproval 只读快照 —— root 审批前靠它核对「批的是谁的什么申请」，
+// 避免验收镜像的 root 审批探针只看 apr_ 前缀就盲批 system 可写申请单里的任意凭证。
+void TestDescribeApproval()
+{
+    LegacyPreAuthorizeBridge bridge;
+    LegacyPreAuthorizeBridge::ApprovalSnapshot snap;
+    std::string reason;
+
+    // 1) 入参边界：空 / 超长 → false（不泄露任何申请内容）
+    Expect(!bridge.DescribeApproval("", snap, reason) && reason == "empty approval id",
+        "describe_empty_rejected", reason);
+    Expect(!bridge.DescribeApproval(
+        std::string(LegacyPreAuthorizeBridge::kMaxApprovalIdBytes + 1, 'p'), snap, reason) &&
+        reason == "approval id exceeds limit", "describe_oversized_rejected", reason);
+
+    // 2) 未知凭证：true + NOT_FOUND（不是失败，也不是过期）
+    Expect(bridge.DescribeApproval("apr_deadbeef00000000", snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::NOT_FOUND,
+        "describe_unknown_not_found", reason);
+
+    // 3) legacy 申请：字段与申请时一致，state=PENDING
+    Verdict verdict = Verdict::DENY;
+    std::string approvalId;
+    std::string digest;
+    const std::string subject = "uid:1000";
+    const std::string legacyAction = "Finish:legacy-task-1000";
+    Expect(bridge.RequestApproval(subject, legacyAction, 1000, verdict, approvalId, digest,
+        reason) && verdict == Verdict::NEEDS_APPROVAL && !approvalId.empty(),
+        "describe_legacy_request_pending", reason);
+    Expect(bridge.DescribeApproval(approvalId, snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::PENDING &&
+        snap.approvalId == approvalId && snap.requesterUid == 1000 && snap.subject == subject &&
+        snap.action == "task.finish" && snap.taskId == "legacy-task-1000" &&
+        snap.resource == "ipc:preauthorize" && snap.dataLabel == 0 &&
+        snap.argsDigest == "sha256:" + Sha256Hex(subject + "|finish:legacy-task-1000") &&
+        snap.effectDigest.size() == 64 && snap.approverUid == -1 &&
+        snap.issuedAtEpoch > 0 && snap.ttlSeconds == 300,
+        "describe_legacy_fields", reason);
+
+    // 4) 只读：Describe 之后未确认仍消费不了（PENDING 原样保留）
+    Expect(bridge.PreAuthorizeWithApproval(subject, legacyAction, approvalId, 1000, verdict,
+        reason) && verdict == Verdict::NEEDS_APPROVAL, "describe_readonly_still_pending", reason);
+
+    // 5) 确认后 CONFIRMED + approverUid；消费后从待审批表消失 → NOT_FOUND
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::OK, "describe_legacy_approve_ok", reason);
+    Expect(bridge.DescribeApproval(approvalId, snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::CONFIRMED &&
+        snap.approverUid == 0 && snap.requesterUid == 1000,
+        "describe_confirmed_state", reason);
+    Expect(bridge.PreAuthorizeWithApproval(subject, legacyAction, approvalId, 1000, verdict,
+        reason) && verdict == Verdict::ALLOW, "describe_confirmed_consume_allow", reason);
+    Expect(bridge.DescribeApproval(approvalId, snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::NOT_FOUND,
+        "describe_consumed_not_found", reason);
+
+    // 6) 结构化 file.read 申请：快照字段与 AuthorizeToolCall 入参一致（含 dataLabel/taskId）
+    bridge.SetTaskOwnerLookup([](const std::string&, int32_t& ownerUid) {
+        ownerUid = 1000;
+        return true;
+    });
+    const std::string privatePath = "/data/shuyuan/baigong/private.txt";
+    const std::string structuredArgs =
+        "sha256:" + Sha256Hex("path=" + privatePath + "|mode=read|label=2");
+    std::string issued;
+    std::string effect;
+    Expect(bridge.AuthorizeToolCall("baigong", "T-describe-1", "file.read", privatePath,
+        structuredArgs, 2, 1000, "", verdict, issued, effect, reason) &&
+        verdict == Verdict::NEEDS_APPROVAL && !issued.empty(),
+        "describe_structured_request_pending", reason);
+    Expect(bridge.DescribeApproval(issued, snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::PENDING &&
+        snap.requesterUid == 1000 && snap.subject == "baigong" &&
+        snap.action == "file.read" && snap.taskId == "T-describe-1" &&
+        snap.resource == privatePath && snap.dataLabel == 2 &&
+        snap.argsDigest == structuredArgs && snap.effectDigest == effect,
+        "describe_structured_fields", reason);
+
+    // 7) 过期：只读报告 EXPIRED，不替 Approve 清理/记墓碑
+    bridge.ConfigureApprovalTtl(1);
+    Expect(bridge.RequestApproval(subject, "dispatch:legacy-task-1000", 1000, verdict,
+        approvalId, digest, reason) && verdict == Verdict::NEEDS_APPROVAL,
+        "describe_ttl_request_pending", reason);
+    ::sleep(2);
+    Expect(bridge.DescribeApproval(approvalId, snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::EXPIRED,
+        "describe_expired_state", reason);
+    Expect(bridge.Approve(approvalId, 0, reason) ==
+        LegacyPreAuthorizeBridge::ApprovalOutcome::EXPIRED, "describe_expired_approve", reason);
+    Expect(bridge.DescribeApproval(approvalId, snap, reason) &&
+        snap.state == LegacyPreAuthorizeBridge::ApprovalState::EXPIRED,
+        "describe_expired_tombstone", reason);
+
+    // 8) 只读查询不写审计，链仍可校验
+    Expect(bridge.VerifyAudit(reason), "describe_audit_chain_valid", reason);
+}
+
 void TestAuditPersistence()
 {
     const std::string path = "/tmp/shuyuan_audit_test_" + std::to_string(::getpid()) + ".log";
@@ -1328,6 +1425,7 @@ int main()
     TestStructuredAuthorization();
     TestApprovalFlow();
     TestApprovalTtl();
+    TestDescribeApproval();
     TestAuditPersistence();
     TestAuditRotation();
     TestAuditThrottle();

@@ -41,6 +41,16 @@ public:
         GET_AUDIT_TAIL = 8,
         // 审批凭证 TTL 配置（只允许 root）。继续尾部追加，不打乱既有槽位。
         CONFIGURE_APPROVAL_TTL = 9,
+        // 审批快照只读查询（只允许 root，D1070 / CR-043）。继续尾部追加。
+        GET_APPROVAL_INFO = 10,
+    };
+
+    // GetApprovalInfo 的 state 输出取值（与桥 ApprovalState、approver_gate.h 一致）。
+    enum {
+        APPROVAL_INFO_NOT_FOUND = 0,
+        APPROVAL_INFO_PENDING = 1,
+        APPROVAL_INFO_CONFIRMED = 2,
+        APPROVAL_INFO_EXPIRED = 3,
     };
 
     /**
@@ -126,6 +136,22 @@ public:
      * 因此 root 改小 TTL 不会让“已批准的凭证”提前失效，也不会延长已发出的凭证。
      */
     virtual int32_t ConfigureApprovalTtl(int32_t seconds) = 0;
+
+    /**
+     * 审批快照只读查询（D1070 / CR-043）：只允许 root（审批人）调用；system 及其他
+     * UID 调用返回 `SHUYUAN_ERR_PERMISSION_DENIED`，且不泄露任何申请内容。
+     *
+     * 存在的理由：审批人不能只看申请单文件里的 `apr_` 前缀就盖章——那个文件由
+     * 申请方（uid 1000）可写。root 审批前先用本接口读回凭证实际绑定的申请事实
+     * （申请人 UID / subject / 动作 / 摘要 / 任务），与自己的预期清单核对后再 Approve。
+     *
+     * 只读：不消费、不改状态、不写审计。approvalId 为空或超 128 B 返回 `-3`；
+     * 其余返回 `SHUYUAN_OK`，由 state 给出 未找到 / 待确认 / 已确认 / 已过期。
+     */
+    virtual int32_t GetApprovalInfo(const std::string& approvalId, int32_t& state,
+        int32_t& requesterUid, int32_t& dataLabel, std::string& subject, std::string& action,
+        std::string& taskId, std::string& resource, std::string& argsDigest,
+        std::string& reason) = 0;
 
     DECLARE_INTERFACE_DESCRIPTOR(u"OHOS.shuyuan.IJingzhiService");
 };

@@ -24,7 +24,7 @@
 # system(1000)：申请 dispatch/finish 两张凭证，写 /data/shuyuan_approval_ids.txt
 /system/bin/shuyuan_status --request-cross-owner-approvals --log /data/shuyuan_v2_probe.log
 
-# root：读申请单并批准，写 /data/shuyuan_approval_ok.txt
+# root：读申请单 → 逐张 GetApprovalInfo 核对申请事实 → 只批 root 自己任务上的 6 张预期申请（D1070 / CR-043 审批门）→ 写 /data/shuyuan_approval_ok.txt
 /system/bin/shuyuan_status --approve-cross-owner --log /data/shuyuan_v2_approver.log
 
 # system(1000)：持凭证放行 + 三项负向（错配/重放×2）
@@ -58,6 +58,17 @@ V2 三段式（`--request-…` + `--approve-…` + `--consume-…`）：
 | `v2_dispatch_replay_denied` | 同一派发凭证重放返回 `-4` |
 | `v2_finish_ok` | 持凭证收口 T1 返回 `0`、`state=done` |
 | `v2_finish_replay_denied` | 同一收口凭证重放返回 `-4` |
+| `approve_expected_complete` | 6 张预期申请（`dispatch:T1` / `finish:T1` / `attach:T3` / `deadline:T1` / `transition:T3` / `deadline:T4`）全部批到才算过；少一张 fail-closed，不写放行标记（D1070 / CR-043） |
+
+## D1070 / CR-043：root 审批前核对申请事实（`GetApprovalInfo` + 审批门）
+
+背景：`--approve-cross-owner` / `--structured-approver-approve` 以前看到 `/data/shuyuan_approval_ids.txt`（`/data` 根属主 system(1000) 可写）里的 `apr_` 前缀行就直接 `Approve`——任何 uid 1000 进程都能把自签的凭证塞进申请单让 root 盖章。现在：
+
+- 敬止新增 root-only 只读 IPC `GetApprovalInfo`（`GET_APPROVAL_INFO = 10`，追加在 `IJingzhiService` 末尾；非 root → `-4`，reason `approver uid not allowed: <uid>`；`approvalId` 空或超 128 B → `-3`）；桥 `DescribeApproval` 返回凭证绑定的申请事实（`requesterUid` / `subject` / `action` / `taskId` / `resource` / `argsDigest` / `dataLabel` / `state`：0 未找到 / 1 待确认 / 2 已确认 / 3 已过期），不消费、不清理、不写审计。
+- `approver_gate.h` 的纯函数 `ExpectedCrossOwnerApprovals(rootTasks)` 用 root 自己写的 `ROOT_TASK_FILE`（T1 / T3 / T4）生成 6 张预期申请（`dispatch:T1`、`finish:T1`、`attach:T3`、`deadline:T1`、`transition:T3`、`deadline:T4`）；`CheckCrossOwnerApproval` 要求 `state=PENDING`、`requesterUid=1000`、`subject=uid:1000`、`taskId=legacy-task-1000`、`resource=ipc:preauthorize`，且动作 + `LegacyArgsDigest(subject, lower(action))` 命中清单（否则 `not in root expected system request set`）；`CheckStructuredApproval` 只认 uid 1000 对 `/data/shuyuan/baigong/private.txt` 的 `file.read`（`label=2`、规范摘要 `sha256:…`、`taskId` 与申请单第一行一致）。
+- 过门才 `Approve`；6 张预期申请没全部批到则 `approve_expected_complete` 失败（不写 `/data/shuyuan_approval_ok.txt`）；结构化通道门不过 `CrossCheck("structured_root_approve_gate", false, 109)` 并 `return 109`。
+- 探针族（`cross_owner_probe.cpp` / `approval_probe.cpp` / `status_client.cpp`）全部改用 `shuyuan_safe_file.h` 的 `OpenOwnedRegularFile` / `ReadOwnedLines`（`O_NOFOLLOW` + `fstat` 属主 / 普通文件 / `nlink==1` + 复核后才 `ftruncate`；读侧有界 64 KiB / 64 行），`std::fopen` 清零；`shuyuan_approver_delay.sh` 改 `set -C`（noclobber）+ `rm -f` 后 `>`，删除 `echo ... >>`，`create_root_task_rc` / `approve_cross_owner_rc` / `approver_rc` 由工具写进各自 `--log`。
+- 边界（必读）：敬止服务端仍允许 root 批任意凭证（root 是审批人）；本门只约束**自动审批脚本**按清单批。期望清单锚在 `/data/local/tmp/shuyuan_root_task.txt`（属主 2000 可写目录）——shell(2000) 与 system(1000) 协作可替换清单（残留）；`/data` 根 system 可写仍可塞满 64 张待审批表做 DoS；`--approve <id>` 单张确认路径不走本门。
 
 ## 边界（必须一起读）
 
@@ -71,7 +82,7 @@ V2 三段式（`--request-…` + `--approve-…` + `--consume-…`）：
 
 - `etc/init/shuyuan_approver.cfg`：以 `uid: root`、`once` 在 boot 阶段拉起。
 - `etc/init/shuyuan_cross_owner.cfg`：以 `uid: 1000`、`once` 在 boot 阶段拉起。
-- 对应延时脚本：`shuyuan_approver_delay.sh`（20 秒建 root 任务 → 轮询申请单 → 批准 → 跑审批自检）、`shuyuan_cross_owner_delay.sh`（32 秒跑无凭证负向 → 申请 → 消费）。
+- 对应延时脚本：`shuyuan_approver_delay.sh`（20 秒建 root 任务 → 轮询申请单 → 批准 → 跑审批自检）、`shuyuan_cross_owner_delay.sh`（32 秒跑无凭证负向 → 申请 → 消费）。D1070 起 `shuyuan_approver_delay.sh` 用 `set -C`（noclobber）且每个 `>` 目标先 `rm -f`（`/data/local/tmp/*stdout.log`），不再用 `echo ... >>` 追加 rc 行（由 `shuyuan_status` 写进各自 `--log` 的 `O_NOFOLLOW` 句柄）。
 - 镜像注入有两个坑：cfg 里的 `path` 必须指向 `/system/bin/`（放 `/system/etc/init/` 会报 `pathArgs invalid`）；`/data/local/tmp` 属主是 2000，system 写不进去，所以 system 侧日志与申请单落 `/data/` 根。
 - 第三个坑：`debugfs -R "write <src> <dst>"` 的 `<src>` 含空格会被截断并静默失败；先把文件 `cp` 到 `/tmp` 再写，写完用 `debugfs ls -l` 复核。
 - 目前 cfg 与脚本是镜像级注入（`debugfs write`），源码留在本目录作为唯一事实来源；后续应改成 `ohos_prebuilt_etc` 随部件安装。

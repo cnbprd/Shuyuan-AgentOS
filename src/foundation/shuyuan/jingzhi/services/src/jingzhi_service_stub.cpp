@@ -122,6 +122,33 @@ int32_t JingzhiServiceStub::OnRemoteRequest(uint32_t code, MessageParcel& data,
             reply.WriteInt32(ConfigureApprovalTtl(seconds));
             return SHUYUAN_OK;
         }
+        case GET_APPROVAL_INFO: {
+            const std::string approvalId = data.ReadString();
+            int32_t state = APPROVAL_INFO_NOT_FOUND;
+            int32_t requesterUid = -1;
+            int32_t dataLabel = -1;
+            std::string subject;
+            std::string action;
+            std::string taskId;
+            std::string resource;
+            std::string argsDigest;
+            std::string reason;
+            int32_t err = GetApprovalInfo(approvalId, state, requesterUid, dataLabel, subject,
+                action, taskId, resource, argsDigest, reason);
+            reply.WriteInt32(err);
+            if (err == SHUYUAN_OK) {
+                reply.WriteInt32(state);
+                reply.WriteInt32(requesterUid);
+                reply.WriteInt32(dataLabel);
+                reply.WriteString(subject);
+                reply.WriteString(action);
+                reply.WriteString(taskId);
+                reply.WriteString(resource);
+                reply.WriteString(argsDigest);
+                reply.WriteString(reason);
+            }
+            return SHUYUAN_OK;
+        }
         default:
             return IPCObjectStub::OnRemoteRequest(code, data, reply, option);
     }

@@ -40,6 +40,10 @@ public:
     int32_t Audit(const std::string& record) override;
     int32_t GetAuditTail(int32_t limit, std::string& lines) override;
     int32_t ConfigureApprovalTtl(int32_t seconds) override;
+    int32_t GetApprovalInfo(const std::string& approvalId, int32_t& state,
+        int32_t& requesterUid, int32_t& dataLabel, std::string& subject, std::string& action,
+        std::string& taskId, std::string& resource, std::string& argsDigest,
+        std::string& reason) override;
     int32_t IsReady(bool& ready) override;
     int32_t AuthorizeToolCall(const std::string& subject, const std::string& taskId,
         const std::string& action, const std::string& resource, const std::string& argsDigest,

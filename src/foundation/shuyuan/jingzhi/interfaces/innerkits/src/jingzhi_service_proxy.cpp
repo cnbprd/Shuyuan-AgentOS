@@ -222,5 +222,36 @@ int32_t JingzhiServiceProxy::ConfigureApprovalTtl(int32_t seconds)
     return reply.ReadInt32();
 }
 
+int32_t JingzhiServiceProxy::GetApprovalInfo(const std::string& approvalId, int32_t& state,
+    int32_t& requesterUid, int32_t& dataLabel, std::string& subject, std::string& action,
+    std::string& taskId, std::string& resource, std::string& argsDigest, std::string& reason)
+{
+    MessageParcel data;
+    MessageParcel reply;
+    MessageOption option;
+    if (!data.WriteInterfaceToken(GetDescriptor())) {
+        return SHUYUAN_ERR_IPC;
+    }
+    data.WriteString(approvalId);
+
+    int32_t error = Remote()->SendRequest(GET_APPROVAL_INFO, data, reply, option);
+    if (error != ERR_NONE) {
+        return SHUYUAN_ERR_IPC;
+    }
+    int32_t err = reply.ReadInt32();
+    if (err == SHUYUAN_OK) {
+        state = reply.ReadInt32();
+        requesterUid = reply.ReadInt32();
+        dataLabel = reply.ReadInt32();
+        subject = reply.ReadString();
+        action = reply.ReadString();
+        taskId = reply.ReadString();
+        resource = reply.ReadString();
+        argsDigest = reply.ReadString();
+        reason = reply.ReadString();
+    }
+    return err;
+}
+
 } // namespace Shuyuan
 } // namespace OHOS

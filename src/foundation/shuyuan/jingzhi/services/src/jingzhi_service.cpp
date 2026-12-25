@@ -565,6 +565,54 @@ int32_t JingzhiService::ConfigureApprovalTtl(int32_t seconds)
     return SHUYUAN_OK;
 }
 
+int32_t JingzhiService::GetApprovalInfo(const std::string& approvalId, int32_t& state,
+    int32_t& requesterUid, int32_t& dataLabel, std::string& subject, std::string& action,
+    std::string& taskId, std::string& resource, std::string& argsDigest, std::string& reason)
+{
+    // 审批快照只给审批人（root）：申请方（system）若能读，就能拿它当“审批人看过什么”
+    // 的探测口；其他 UID 更不该看到别人的申请事实（CR-043）。
+    const int32_t callerUid = IPCSkeleton::GetCallingUid();
+    const int32_t callerPid = IPCSkeleton::GetCallingPid();
+    if (callerUid != SHUYUAN_UID_ROOT) {
+        reason = "approver uid not allowed: " + std::to_string(callerUid);
+        HiLog::Warn(LABEL, "GetApprovalInfo rejected caller uid=%{public}d pid=%{public}d.",
+            callerUid, callerPid);
+        return SHUYUAN_ERR_PERMISSION_DENIED;
+    }
+    Security::LegacyPreAuthorizeBridge::ApprovalSnapshot snapshot;
+    std::string bridgeReason;
+    if (!securityBridge_.DescribeApproval(approvalId, snapshot, bridgeReason)) {
+        reason = bridgeReason;
+        return SHUYUAN_ERR_INVALID_PARAM;
+    }
+    switch (snapshot.state) {
+        case Security::LegacyPreAuthorizeBridge::ApprovalState::PENDING:
+            state = APPROVAL_INFO_PENDING;
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalState::CONFIRMED:
+            state = APPROVAL_INFO_CONFIRMED;
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalState::EXPIRED:
+            state = APPROVAL_INFO_EXPIRED;
+            break;
+        case Security::LegacyPreAuthorizeBridge::ApprovalState::NOT_FOUND:
+        default:
+            state = APPROVAL_INFO_NOT_FOUND;
+            break;
+    }
+    requesterUid = snapshot.requesterUid;
+    dataLabel = snapshot.dataLabel;
+    subject = snapshot.subject;
+    action = snapshot.action;
+    taskId = snapshot.taskId;
+    resource = snapshot.resource;
+    argsDigest = snapshot.argsDigest;
+    reason = bridgeReason;
+    HiLog::Info(LABEL, "GetApprovalInfo approvalId=%{public}s state=%{public}d caller=root "
+        "pid=%{public}d.", approvalId.c_str(), state, callerPid);
+    return SHUYUAN_OK;
+}
+
 int32_t JingzhiService::IsReady(bool& ready)
 {
     std::lock_guard<std::mutex> lock(mutex_);
