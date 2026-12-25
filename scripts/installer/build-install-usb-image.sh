@@ -21,7 +21,10 @@
 #   SOURCE_DATE_EPOCH optional epoch seconds 315532800..4354819198 (1980-01-01..2107-12-31):
 #                 pin every in-use ESP FAT directory-entry timestamp (create/access/write)
 #                 to this value via normalize-fat-times.py so identical inputs rebuild to a
-#                 byte-identical image (D1078). Unset = mtools stamps the current time.
+#                 byte-identical image (D1078). On the default payload path it also pins the
+#                 p2 ext4 metadata: fixed filesystem UUID / hash seed, E2FSPROGS_FAKE_TIME for
+#                 mke2fs, and normalize-ext4-times.py for every in-use inode timestamp (D1079).
+#                 Unset = mtools stamps the current time and mke2fs picks a random UUID.
 set -euo pipefail
 
 die() {
@@ -335,6 +338,14 @@ if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
     PIN_TIMES=1
 fi
 
+# D1079: the default (non-reuse) payload path gets the same treatment when
+# SOURCE_DATE_EPOCH is set: mke2fs runs with this fixed filesystem UUID and hash
+# seed plus E2FSPROGS_FAKE_TIME, then normalize-ext4-times.py pins every in-use
+# inode timestamp (mke2fs -d would otherwise copy source atime/mtime/ctime and
+# stamp "now" into crtime, and its UUID/hash seed are random).
+EXT4_NORMALIZE_PY="$SCRIPT_DIR/normalize-ext4-times.py"
+PAYLOAD_FS_UUID="c4a1b7e2-9d3f-4e58-8a6c-2f0d5b7e9a31"
+
 if [ "$RELEASE_DIR" = "/" ]; then
     die "RELEASE_DIR must not be /"
 fi
@@ -349,9 +360,14 @@ for tool in mcopy mdel mdir mlabel python3 cp truncate sha256sum mktemp realpath
     command -v "$tool" >/dev/null || die "missing host tool $tool"
 done
 MKE2FS_BIN=""
+DEBUGFS_BIN=""
 if [ "$REUSE_PAYLOAD" = 0 ]; then
     MKE2FS_BIN=$(command -v mke2fs || command -v mkfs.ext4 || true)
     [ -n "$MKE2FS_BIN" ] || die "missing host tool mke2fs/mkfs.ext4"
+    if [ "$PIN_TIMES" = 1 ]; then
+        DEBUGFS_BIN=$(command -v debugfs || true)
+        [ -n "$DEBUGFS_BIN" ] || die "missing host tool debugfs"
+    fi
 fi
 
 OUT_SHA256="${OUT}.sha256"
@@ -398,6 +414,7 @@ require_regular_nonempty "grub-installer.cfg" "$GRUB_CFG"
 require_regular_nonempty "VOLUME_ICON" "$VOLUME_ICON"
 require_regular_nonempty "mkusb_gpt.py" "$MKUSB_PY"
 require_regular_nonempty "normalize-fat-times.py" "$FAT_NORMALIZE_PY"
+require_regular_nonempty "normalize-ext4-times.py" "$EXT4_NORMALIZE_PY"
 
 if [ "$REUSE_PAYLOAD" = 1 ]; then
     require_regular_nonempty "PAYLOAD_IMAGE" "$PAYLOAD_IMAGE"
@@ -411,7 +428,7 @@ if [ "$REUSE_PAYLOAD" = 1 ]; then
     fi
 fi
 
-PROTECTED_FILES=("${RELEASE_FILES[@]}" "$INITRAMFS" "$GRUB_CFG" "$VOLUME_ICON" "$MKUSB_PY" "$FAT_NORMALIZE_PY" "$SCRIPT_DIR/build-install-usb-image.sh")
+PROTECTED_FILES=("${RELEASE_FILES[@]}" "$INITRAMFS" "$GRUB_CFG" "$VOLUME_ICON" "$MKUSB_PY" "$FAT_NORMALIZE_PY" "$EXT4_NORMALIZE_PY" "$SCRIPT_DIR/build-install-usb-image.sh")
 if [ "$REUSE_PAYLOAD" = 1 ]; then
     PROTECTED_FILES+=("$PAYLOAD_IMAGE")
 fi
@@ -475,7 +492,18 @@ if [ "$REUSE_PAYLOAD" = 1 ]; then
 else
     echo "[3/5] build p2 ext4 payload partition image (${PAYLOAD_MIB} MiB, LABEL=SHUYUAN_PAYLOAD)"
     truncate -s "${PAYLOAD_MIB}M" "$WORK/payload.ext4"
-    "$MKE2FS_BIN" -q -t ext4 -F -L SHUYUAN_PAYLOAD -d "$WORK/payload" "$WORK/payload.ext4"
+    if [ "$PIN_TIMES" = 1 ]; then
+        echo "[3/5] pin p2 ext4 metadata (UUID=$PAYLOAD_FS_UUID, E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH)"
+        E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH" "$MKE2FS_BIN" -q -t ext4 -F -L SHUYUAN_PAYLOAD \
+            -U "$PAYLOAD_FS_UUID" \
+            -E "hash_seed=$PAYLOAD_FS_UUID,lazy_itable_init=0,lazy_journal_init=0,nodiscard" \
+            -d "$WORK/payload" "$WORK/payload.ext4" \
+            || die "cannot build p2 ext4 payload partition image"
+        python3 "$EXT4_NORMALIZE_PY" --epoch "$SOURCE_DATE_EPOCH" --debugfs "$DEBUGFS_BIN" "$WORK/payload.ext4" \
+            || die "cannot pin p2 ext4 inode timestamps"
+    else
+        "$MKE2FS_BIN" -q -t ext4 -F -L SHUYUAN_PAYLOAD -d "$WORK/payload" "$WORK/payload.ext4"
+    fi
 fi
 
 echo "[4/5] assemble GPT raw image (p1 ESP + p2 payload)"
