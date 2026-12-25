@@ -58,6 +58,13 @@ TARGET_SECTORS=0
 TARGET_MIB=0
 REQ_FIXED_MIB=0
 MIN_TARGET_MIB=0
+# 图形前端存活看门狗：UI 进程异常退出时自动重启并按 /run/sy-ui.state 重绘当前幕；
+# 连续失败达上限才走 ui_dead_fatal 兜底（绝不假成功、绝不越过“准”的确认）。
+UI_RESTARTS=0
+UI_RESTART_MAX=2
+UI_OUT_DEV=/dev/null
+UI_EV=""
+UI_KILL_SCENES=""
 
 now() {
     date +%Y-%m-%dT%H:%M:%S 2>/dev/null || echo unknown-time
@@ -120,8 +127,94 @@ ui_read_progress() {
     UI_PHASE="$_rph"
 }
 
-# 等待 UI 事件；参数为最大轮询次数（0 表示一直等）。结果写到 stdout（调用方用 $() 捕获）。
+# 图形前端是否仍在运行。僵尸进程也算死：/proc/PID 目录对僵尸仍存在，要看 stat 第 3 字段。
+ui_alive() {
+    [ -n "$UI_PID" ] || return 1
+    [ -r "/proc/$UI_PID/stat" ] || return 1
+    _ua_stat=""
+    IFS= read -r _ua_stat < "/proc/$UI_PID/stat" 2>/dev/null || return 1
+    _ua_state=${_ua_stat#*) }
+    _ua_state=${_ua_state%% *}
+    [ -n "$_ua_state" ] || return 1
+    [ "$_ua_state" != "Z" ] && [ "$_ua_state" != "X" ]
+}
+
+# 看门狗：图形前端意外退出后自动重启（上限 UI_RESTART_MAX 次）。
+# 新进程读 /run/sy-ui.state 重绘当前幕；事件协议不变（UI 只写 /run/sy-ui.event）。
+ui_revive_ui() {
+    _ru_old="$UI_PID"
+    wait "$_ru_old" 2>/dev/null   # 回收僵尸；非子进程或已被回收时返回非零，忽略
+    UI_PID=""
+    if [ "$UI_RESTARTS" -ge "$UI_RESTART_MAX" ]; then
+        log "WARN graphical UI exited again (pid=$_ru_old scene=$UI_SCENE restarts=$UI_RESTARTS max=$UI_RESTART_MAX); giving up"
+        return 1
+    fi
+    if [ ! -x /bin/sy-yingshi-ui ]; then
+        log "WARN graphical UI exited (pid=$_ru_old scene=$UI_SCENE) and /bin/sy-yingshi-ui is gone; giving up"
+        return 1
+    fi
+    UI_RESTARTS=$((UI_RESTARTS + 1))
+    log "WARN graphical UI exited unexpectedly (pid=$_ru_old scene=$UI_SCENE); restarting attempt=$UI_RESTARTS/$UI_RESTART_MAX"
+    log "SY_UI_RESTART scene=$UI_SCENE attempt=$UI_RESTARTS"
+    /bin/sy-yingshi-ui >> "$UI_OUT_DEV" 2>&1 &
+    UI_PID=$!
+    ui_sleep
+    ui_sleep
+    ui_sleep
+    if ! ui_alive; then
+        log "WARN graphical UI restart attempt=$UI_RESTARTS did not stay alive"
+        return 1
+    fi
+    log "SY_UI_RESTARTED scene=$UI_SCENE attempt=$UI_RESTARTS pid=$UI_PID"
+    return 0
+}
+
+# 看门狗最终兜底：图形前端连续退出、重启也无法恢复。不假成功，不无限空等。
+# - done 幕：安装已写后校验通过，只做安全关机（不自动重启，遵守“大政归位不自动重启”）。
+# - 其它幕：写失败报告（ESP/载荷可写时）后安全关机，绝不越过“准”的物理点击去清盘。
+ui_dead_fatal() {
+    UI_PID=""
+    GUI=0
+    log "SY_UI_DEAD_FATAL scene=$UI_SCENE restarts=$UI_RESTARTS"
+    if [ "$UI_SCENE" = "done" ]; then
+        log "SY_INSTALL_OK_UI_DEAD scene=done (install verified; safe poweroff, no auto-reboot)"
+    else
+        save_report fail "graphical UI exited repeatedly (scene=$UI_SCENE restarts=$UI_RESTARTS)" 2>/dev/null || true
+    fi
+    echo 1 > /proc/sys/kernel/printk 2>/dev/null || true
+    ui_cleanup_mounts
+    sync
+    log "ui watchdog: safe poweroff after repeated graphical UI failure"
+    poweroff -f
+    sleep 5
+    exit 1
+}
+
+# 仅测试用（内核命令行 sy.ui-kill-test=disks,done；与 sy.auto=1 同属 QEMU 冒烟钩子，正常启动不出现）：
+# 到达指定幕的等待点时杀一次图形前端，验证看门狗能自动拉起并按状态文件重绘当前幕。
+ui_selftest_maybe_kill() {
+    [ -n "$UI_KILL_SCENES" ] || return 0
+    _smk_hit=0
+    _smk_new=""
+    for _smk_s in $UI_KILL_SCENES; do
+        if [ "$_smk_s" = "$UI_SCENE" ] && [ "$_smk_hit" = "0" ]; then
+            _smk_hit=1
+        else
+            _smk_new="$_smk_new $_smk_s"
+        fi
+    done
+    [ "$_smk_hit" = "1" ] || return 0
+    UI_KILL_SCENES="$_smk_new"
+    log "SY_UI_SELFTEST_KILL scene=$UI_SCENE pid=$UI_PID"
+    kill -9 "$UI_PID" 2>/dev/null
+    return 0
+}
+
+# 等待 UI 事件：结果写入全局 UI_EV（返回 0=拿到事件，1=超时）。不用 $() 子 shell 调它——
+# 否则看门狗重启后的新 UI_PID / UI_RESTARTS 会丢在子 shell 里，父 shell 拿到的还是死 pid。
+# 等待期间每次轮询都确认图形前端仍存活：异常退出→自动重启（ui_revive_ui），重启也失败→ui_dead_fatal。
 ui_wait_event() {
+    UI_EV=""
     _we_max="${1:-0}"
     _we_i=0
     while :; do
@@ -131,8 +224,17 @@ ui_wait_event() {
             rm -f "$EVENT_FILE" 2>/dev/null
             [ -c /dev/ttyS0 ] && printf '[sy-install] ui_wait_event debug: got [%s]\n' "$_we_ev" > /dev/ttyS0 2>/dev/null
             if [ -n "$_we_ev" ]; then
-                printf '%s\n' "$_we_ev"
+                UI_EV="$_we_ev"
                 return 0
+            fi
+        fi
+        if [ "$GUI" = "1" ] && [ -n "$UI_PID" ]; then
+            ui_selftest_maybe_kill
+            if ! ui_alive; then
+                if ui_revive_ui; then
+                    continue
+                fi
+                ui_dead_fatal
             fi
         fi
         if [ "$_we_max" -gt 0 ] && [ "$_we_i" -ge "$_we_max" ]; then
@@ -239,6 +341,29 @@ ui_try_start() {
         *" sy.nogui=1 "*|*" sy.auto=1 "*)
             return 1 ;;
     esac
+    # 冒烟自测钩子：sy.ui-kill-test=disks,done（只认这五种幕名；其他值忽略并留日志）。
+    # 正常启动的命令行没有这个参数，看门狗只做被动存活检测，不主动杀 UI。
+    UI_KILL_SCENES=""
+    case " $(cat /proc/cmdline 2>/dev/null) " in
+        *" sy.ui-kill-test="*)
+            _uts_kt=" $(cat /proc/cmdline 2>/dev/null) "
+            _uts_kt="${_uts_kt#* sy.ui-kill-test=}"
+            _uts_kt="${_uts_kt%% *}"
+            while [ -n "$_uts_kt" ]; do
+                case "$_uts_kt" in
+                    *,*) _uts_tok="${_uts_kt%%,*}"; _uts_kt="${_uts_kt#*,}" ;;
+                    *) _uts_tok="$_uts_kt"; _uts_kt="" ;;
+                esac
+                case "$_uts_tok" in
+                    disks|confirm|done|fail)
+                        UI_KILL_SCENES="$UI_KILL_SCENES $_uts_tok" ;;
+                    *)
+                        log "gui: ignoring unknown sy.ui-kill-test scene=$_uts_tok" ;;
+                esac
+            done
+            [ -n "$UI_KILL_SCENES" ] && log "gui: SELFTEST ONLY sy.ui-kill-test armed for scene(s):$UI_KILL_SCENES"
+            ;;
+    esac
     if [ ! -c /dev/fb0 ]; then
         log "gui: /dev/fb0 not available; text mode"
         return 1
@@ -283,7 +408,8 @@ ui_try_start() {
     ui_sleep
     ui_sleep
     ui_sleep
-    if [ ! -d "/proc/$UI_PID" ]; then
+    if ! ui_alive; then
+        wait "$UI_PID" 2>/dev/null
         log "WARN graphical UI failed to start; falling back to text/serial mode"
         cat "$RUNDIR/sy-ui.out" >> "$LOG_BUF" 2>/dev/null
         log "gui: sy-yingshi-ui output: $(sed -n '1,5p' "$RUNDIR/sy-ui.out" 2>/dev/null)"
@@ -580,7 +706,8 @@ fail() {
         log "SY_INSTALL_FAIL_UI code=$_ff_code"
         ui_show_fail "$_ff_code" "$_ff_reason" "redetect,exit"
         while :; do
-            _ff_ev=$(ui_wait_event 0)
+            ui_wait_event 0
+            _ff_ev="$UI_EV"
             case "$_ff_ev" in
                 option=redetect)
                     ui_reexec
@@ -966,7 +1093,8 @@ gui_select_and_confirm() {
             ui_show_disks_state
             _gsc_wait_ev=1
             while [ "$_gsc_wait_ev" = "1" ]; do
-                _gsc_ev=$(ui_wait_event 0)
+                ui_wait_event 0
+                _gsc_ev="$UI_EV"
                 log "ui disks event: [$_gsc_ev]"
                 case "$_gsc_ev" in
                     select=*)
@@ -1001,7 +1129,8 @@ gui_select_and_confirm() {
         fi
         if [ "$_gsc_stage" = "confirm" ]; then
             ui_show_confirm_state
-            _gsc_ev2=$(ui_wait_event 0)
+            ui_wait_event 0
+            _gsc_ev2="$UI_EV"
             log "ui confirm event: [$_gsc_ev2]"
             case "$_gsc_ev2" in
                 confirm)
@@ -1269,7 +1398,8 @@ if [ "$GUI" = "1" ]; then
         ui_show_fail "$_if_code" "$_if_zh" "retry,replace_usb,exit"
         _if_wait=1
         while [ "$_if_wait" = "1" ]; do
-            _if_ev=$(ui_wait_event 0)
+            ui_wait_event 0
+            _if_ev="$UI_EV"
             case "$_if_ev" in
                 option=retry)
                     log "user chose retry from failure page"
@@ -1316,7 +1446,8 @@ if [ "$GUI" = "1" ]; then
     ui_write_state
     log "install complete: waiting for user reboot/stay choice"
     while :; do
-        _dn_ev=$(ui_wait_event 0)
+        ui_wait_event 0
+        _dn_ev="$UI_EV"
         case "$_dn_ev" in
             reboot)
                 log "user chose reboot"

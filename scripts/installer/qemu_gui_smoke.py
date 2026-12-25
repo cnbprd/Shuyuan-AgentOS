@@ -20,6 +20,11 @@ the second-stage init (p2/p3/p7 mounts).
 All writes go to regular image files in the work directory; no host block
 device is opened.  QEMU closed-loop evidence only: 3A6000 real-board USB boot
 and installation remain unverified.
+
+可选 --ui-kill-test disks,done：仅用于验证营室 init.sh 的“图形前端存活看门狗”
+（GUI 进程崩溃/被杀后自动重启并重绘当前幕）。该开关只加断言，不修改镜像：
+被引导的安装盘 grub.cfg 内核命令行需带同名参数 sy.ui-kill-test=<同样列表>，
+init.sh 到达对应幕的等待点时自行 kill -9 图形前端一次（测试钩子，正常启动不出现）。
 """
 import argparse
 import json
@@ -355,7 +360,10 @@ def execute(args):
     log_path = os.path.join(work, "stage1.log")
     sock_path = os.path.join(work, "qmp.sock")
     args_dict = {"usb_bytes": usb, "target_bytes": target_bytes}
-    print("GUI smoke: usb=%s (%d bytes) target=%s (%s GiB)" % (args.usb, usb, target, args.target_gib), flush=True)
+    kill_list = [x.strip() for x in (args.ui_kill_test or "").split(",") if x.strip()]
+    print("GUI smoke: usb=%s (%d bytes) target=%s (%s GiB)%s" % (
+        args.usb, usb, target, args.target_gib,
+        (" ui_kill_test=%s" % ",".join(kill_list)) if kill_list else ""), flush=True)
 
     sess = QemuSession(build_stage1_args(args.usb, target, sock_path), log_path, sock_path)
     checks = {}
@@ -369,6 +377,11 @@ def execute(args):
         if not sess.wait_scene("disks", args.select_timeout):
             fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
         print("scene disks reached", flush=True)
+        if "disks" in kill_list:
+            # 自测钩子在此幕 kill -9 了图形前端：等看门狗重启完成再截图/注入输入。
+            if not sess.wait_for("SY_UI_RESTARTED scene=disks ", 30):
+                fail("watchdog did not restart the graphical UI in disks scene; serial tail:\n" + sess.serial_tail(40))
+            print("watchdog restarted UI in disks scene", flush=True)
         time.sleep(0.8)
         snapshot(sess, shots, "01-disks", "ACT2")
 
@@ -459,6 +472,14 @@ def execute(args):
         print("install progress samples: %s" % prog_seen, flush=True)
         if not done:
             fail("install did not reach done scene within %ss; serial tail:\n%s" % (args.install_timeout, sess.serial_tail(50)))
+        if "done" in kill_list:
+            # 自测钩子在 done 幕等待点杀过图形前端：等看门狗重启并重绘“大政归位”后再截图/按键。
+            wd_end = time.time() + 30
+            while time.time() < wd_end and "SY_UI_RESTARTED scene=done " not in sess.text():
+                time.sleep(0.25)
+            if "SY_UI_RESTARTED scene=done " not in sess.text():
+                fail("watchdog did not restart the graphical UI in done scene; serial tail:\n" + sess.serial_tail(40))
+            print("watchdog restarted UI in done scene", flush=True)
         time.sleep(0.8)
         snapshot(sess, shots, "09-done", "ACT4")
         done_state = sess.text()
@@ -484,6 +505,13 @@ def execute(args):
         print("qemu exited after reboot request: %s (rc=%s)" % (sess.p.poll() is not None, sess.p.poll()), flush=True)
         snapshot_text = sess.text()
         checks["serial_no_install_fail"] = "SY_INSTALL_FAIL" not in snapshot_text
+        if kill_list:
+            # 看门狗自测断言：只在本轮带 --ui-kill-test 时启用。
+            checks["ui_kill_selftest_armed"] = "SELFTEST ONLY sy.ui-kill-test armed" in snapshot_text
+            for sc in kill_list:
+                checks["ui_selftest_kill_" + sc] = ("SY_UI_SELFTEST_KILL scene=%s " % sc) in snapshot_text
+                checks["ui_watchdog_restarted_" + sc] = ("SY_UI_RESTARTED scene=%s " % sc) in snapshot_text
+            checks["ui_watchdog_no_dead_fatal"] = "SY_UI_DEAD_FATAL" not in snapshot_text
     except GuiSmokeError as exc:
         fatal = str(exc)
     finally:
@@ -524,6 +552,9 @@ def main(argv=None):
     ap.add_argument("--install-timeout", type=int, default=2400)
     ap.add_argument("--boot-timeout", type=int, default=180)
     ap.add_argument("--skip-stage2", action="store_true")
+    ap.add_argument("--ui-kill-test", default=None,
+                    help="comma list of scenes (disks,confirm,done,fail) whose watchdog restart is asserted; "
+                         "the booted USB must carry the same sy.ui-kill-test=<list> on its kernel cmdline")
     args = ap.parse_args(argv)
     try:
         return execute(args)
