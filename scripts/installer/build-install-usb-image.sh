@@ -18,6 +18,10 @@
 #                 without formatting anything (D1077). Unset = build the payload with mkfs.
 #   VOLUME_ICON   ESP volume icon (default: <script>/common/shuyuan-volume-icon.ico)
 #   VOLUME_LABEL  FAT label / autorun label, [A-Z0-9_]{1,11} (default: SHUYUAN_OS)
+#   SOURCE_DATE_EPOCH optional epoch seconds 315532800..4354819198 (1980-01-01..2107-12-31):
+#                 pin every in-use ESP FAT directory-entry timestamp (create/access/write)
+#                 to this value via normalize-fat-times.py so identical inputs rebuild to a
+#                 byte-identical image (D1078). Unset = mtools stamps the current time.
 set -euo pipefail
 
 die() {
@@ -311,6 +315,26 @@ if [ "${PAYLOAD_IMAGE+x}" = x ]; then
     REUSE_PAYLOAD=1
 fi
 
+# D1078: reproducible builds (optional). With SOURCE_DATE_EPOCH set, every in-use
+# FAT directory entry of the staged ESP gets the same fixed create/access/write
+# time; mtools (mcopy/mlabel) would otherwise stamp "now" and the finished image
+# hash would differ on every rebuild. Unset = timestamps stay as mtools wrote them.
+PIN_TIMES=0
+FAT_NORMALIZE_PY="$SCRIPT_DIR/normalize-fat-times.py"
+if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+    [ -n "$SOURCE_DATE_EPOCH" ] || die "SOURCE_DATE_EPOCH must not be empty when set"
+    case "$SOURCE_DATE_EPOCH" in
+        *[!0-9]*) die "SOURCE_DATE_EPOCH must be a non-negative integer: $SOURCE_DATE_EPOCH" ;;
+    esac
+    if [ "${#SOURCE_DATE_EPOCH}" -gt 10 ] || { [ "${#SOURCE_DATE_EPOCH}" -gt 1 ] && [ "${SOURCE_DATE_EPOCH#0}" != "$SOURCE_DATE_EPOCH" ]; }; then
+        die "SOURCE_DATE_EPOCH must be within 1980-01-01..2107-12-31 (315532800..4354819198): $SOURCE_DATE_EPOCH"
+    fi
+    if [ "$((10#$SOURCE_DATE_EPOCH))" -lt 315532800 ] || [ "$((10#$SOURCE_DATE_EPOCH))" -gt 4354819198 ]; then
+        die "SOURCE_DATE_EPOCH must be within 1980-01-01..2107-12-31 (315532800..4354819198): $SOURCE_DATE_EPOCH"
+    fi
+    PIN_TIMES=1
+fi
+
 if [ "$RELEASE_DIR" = "/" ]; then
     die "RELEASE_DIR must not be /"
 fi
@@ -373,6 +397,7 @@ require_regular_nonempty "INITRAMFS" "$INITRAMFS"
 require_regular_nonempty "grub-installer.cfg" "$GRUB_CFG"
 require_regular_nonempty "VOLUME_ICON" "$VOLUME_ICON"
 require_regular_nonempty "mkusb_gpt.py" "$MKUSB_PY"
+require_regular_nonempty "normalize-fat-times.py" "$FAT_NORMALIZE_PY"
 
 if [ "$REUSE_PAYLOAD" = 1 ]; then
     require_regular_nonempty "PAYLOAD_IMAGE" "$PAYLOAD_IMAGE"
@@ -386,7 +411,7 @@ if [ "$REUSE_PAYLOAD" = 1 ]; then
     fi
 fi
 
-PROTECTED_FILES=("${RELEASE_FILES[@]}" "$INITRAMFS" "$GRUB_CFG" "$VOLUME_ICON" "$MKUSB_PY" "$SCRIPT_DIR/build-install-usb-image.sh")
+PROTECTED_FILES=("${RELEASE_FILES[@]}" "$INITRAMFS" "$GRUB_CFG" "$VOLUME_ICON" "$MKUSB_PY" "$FAT_NORMALIZE_PY" "$SCRIPT_DIR/build-install-usb-image.sh")
 if [ "$REUSE_PAYLOAD" = 1 ]; then
     PROTECTED_FILES+=("$PAYLOAD_IMAGE")
 fi
@@ -437,6 +462,10 @@ if [ -n "$MDIR_OUT" ]; then
     while IFS= read -r line; do
         printf '  %s\n' "$line"
     done <<< "$MDIR_OUT"
+fi
+if [ "$PIN_TIMES" = 1 ]; then
+    echo "[2/5] pin ESP FAT timestamps (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"
+    python3 "$FAT_NORMALIZE_PY" --epoch "$SOURCE_DATE_EPOCH" "$WORK/esp.img" || die "cannot pin ESP FAT timestamps"
 fi
 
 PAYLOAD_PATH="$WORK/payload.ext4"
