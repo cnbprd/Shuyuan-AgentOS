@@ -33,9 +33,11 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 // D1073 / CR-046：复用 shuyuan_status 探针族的句柄级安全读写（O_NOFOLLOW + 属主 / 单链接复核）。
 #include "shuyuan_safe_file.h"
@@ -143,6 +145,56 @@ bool ReadGuardTaskFile(const char* path, std::string& taskId)
     }
     return !taskId.empty();
 }
+
+// ---- D1075 / CR-048：跨属主收口探针的身份闸（d1075_verify.sh 按此边界整段抽取到主机编译）----
+// 验收镜像用 root 拉起本客户端（shuyuan_native.cfg L15/L19 uid: root；shuyuan_verify.sh L56 在
+// root 脚本里跑 /system/bin/shuyuan_demo_client）。第 9 步要把 /data/local/tmp/shuyuan_guard_task.txt
+// （/data/local/tmp 属主 2000 可写）里的任务 ID 交给 UpdateTaskStatus(…, "done") 做“非属主写终态
+// 必须被拒”探针：探针身份必须是 system(1000)，不能是 root——灵台状态白名单给 root 留了“任意任务
+// 任意合法迁移”的运维口子（lingtai_status_policy.h L133 / L157），root 调就 ALLOW；谁往那个文件
+// 写 ID，谁就能让 root 替任意属主把任务标成 done（2000 自己调是 -4，借 root 的探针就成了 0）。
+// 这里只在调用期间把 euid/egid 降到 1000（saved uid 仍是 0，调用完立刻恢复）；降不了（非 root
+// 非 1000、seteuid/setegid 失败）就不发这次调用、返回 -5——guard 按“没测到不算过”判 FAIL，
+// 绝不退回 root 身份调用（fail-closed）。
+constexpr uid_t kProbeUid = 1000;
+constexpr gid_t kProbeGid = 1000;
+
+int32_t RunCrossOwnerCloseProbe(const std::string& guardTask,
+    const std::function<int32_t(const std::string&, const std::string&)>& updateTaskStatus,
+    bool& identityDropped)
+{
+    identityDropped = false;
+    if (guardTask.empty()) {
+        return SHUYUAN_ERR_TIMEOUT;
+    }
+    const uid_t savedEuid = ::geteuid();
+    const gid_t savedEgid = ::getegid();
+    if (savedEuid == kProbeUid) {
+        identityDropped = true;
+        return updateTaskStatus(guardTask, "done");
+    }
+    if (savedEuid != 0) {
+        std::printf("[shuyuan-demo] cross-owner close probe refused: euid=%d is neither 0 nor %d\n",
+            static_cast<int>(savedEuid), static_cast<int>(kProbeUid));
+        return SHUYUAN_ERR_TIMEOUT;
+    }
+    if (::setegid(kProbeGid) != 0) {
+        std::printf("[shuyuan-demo] cross-owner close probe refused: setegid errno=%d\n", errno);
+        return SHUYUAN_ERR_TIMEOUT;
+    }
+    if (::seteuid(kProbeUid) != 0) {
+        const int dropErrno = errno;
+        (void)::setegid(savedEgid);
+        std::printf("[shuyuan-demo] cross-owner close probe refused: seteuid errno=%d\n", dropErrno);
+        return SHUYUAN_ERR_TIMEOUT;
+    }
+    const int32_t ret = updateTaskStatus(guardTask, "done");
+    (void)::seteuid(savedEuid);
+    (void)::setegid(savedEgid);
+    identityDropped = true;
+    return ret;
+}
+// ---- end D1075 / CR-048 探针身份闸 ----
 
 } // namespace
 
@@ -309,9 +361,14 @@ int main()
     // system 非属主可以写终态（为了让令终以 uid 1000 回写收口），任何 system 进程
     // 都能绕过令终把别人的任务直接标成终态。令终改为 root 运行后，系统身份的
     // 终态豁免被撤掉，这条路径必须 fail-closed。
+    // D1075 / CR-048：验收镜像以 root 拉起本客户端，旧实现在这里以 root 身份调
+    // UpdateTaskStatus(guardTask, "done")：灵台给 root 的“运维兜底”白名单放行任意任务写终态，
+    // /data/local/tmp（属主 2000 可写）里换成谁的任务 ID，root 就把谁的任务标成 done；期待
+    // -4 的 guard 断言 system_terminal_cross_denied 也只能拿到 0。探针改经 RunCrossOwnerCloseProbe，
+    // 只在调用期间降到 system(1000)。
     g_failCode = 24;
-    std::printf("[shuyuan-demo] probing system cross-owner close as uid=%d\n",
-        static_cast<int>(getuid()));
+    std::printf("[shuyuan-demo] probing system cross-owner close: launcher uid=%d euid=%d probe uid=%d\n",
+        static_cast<int>(getuid()), static_cast<int>(geteuid()), static_cast<int>(kProbeUid));
     std::string guardTask;
     const auto probeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
     while (std::chrono::steady_clock::now() < probeDeadline) {
@@ -323,10 +380,14 @@ int main()
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
 
-    int32_t closeRet = SHUYUAN_ERR_TIMEOUT;
-    if (!guardTask.empty()) {
-        closeRet = lingtaiProxy->UpdateTaskStatus(guardTask, "done");
-    }
+    bool probeIdentityDropped = false;
+    const int32_t closeRet = RunCrossOwnerCloseProbe(guardTask,
+        [&lingtaiProxy](const std::string& id, const std::string& status) {
+            return lingtaiProxy->UpdateTaskStatus(id, status);
+        },
+        probeIdentityDropped);
+    std::printf("[shuyuan-demo] cross-owner close probe ran unprivileged=%d ret=%d\n",
+        probeIdentityDropped ? 1 : 0, static_cast<int>(closeRet));
     // 结果写成标记给 guard 断言。拿不到任务 ID 时写 ret=-5，guard 会判 FAIL——
     // “没测到”不能算通过。
     // D1073 / CR-046：句柄级写 + 同一已复核 fd 上 fchmod(0644)。

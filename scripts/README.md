@@ -132,6 +132,8 @@ pwsh -File scripts/qemu-smoke-test-loongarch.ps1
 
 **2026-12-25 深挖漏洞（D1074，CR-047）**：`scripts/loongarch/shuyuan_verify.sh`（`shuyuan_verify.cfg` L9 `uid: root`）旧 L13–32 用 `>`（4 处）/ `>>`（6 处）把 `/data/shuyuan_selinux.log` / `shuyuan_status.log` / `shuyuan_demo.log` 写在 system(1000) 可写的 `/data` 根 → 预置符号链接让 root 截断 / 追加覆写任意文件、悬空链接新建、预置 FIFO 阻塞。现在 `set -C` + 代码行零 `>>` + 每份日志先 `rm -f` 再 `{ … } > 日志` 一次写出（日志名与 `summary=5/5 ready` / `status_rc=0` / `demo_rc=0` 口径不变，上方冒烟脚本与 `qemu-clean-userdata.sh` 不用改）；PoC 与三次一致结果见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-047。
 
+**2026-12-25 深挖漏洞（D1075，CR-048）**：验收镜像以 root 拉起的 `shuyuan_demo_client`（`scripts/loongarch/shuyuan_native.cfg` L15 / L19 `uid: root`、`scripts/loongarch/shuyuan_verify.sh` L56）第 9 步跨属主收口探针读 2000 可写的 `/data/local/tmp/shuyuan_guard_task.txt` 再以 root 调 `UpdateTaskStatus(id, "done")` → 灵台 root 白名单放行任意属主任务写终态（2000 自调是 -4）、guard 期望 -4 实得 0 必红。现在 `RunCrossOwnerCloseProbe` 只在调用期间 `setegid(1000)` + `seteuid(1000)`、调用后恢复，降不了就拒发调用返回 -5（fail-closed）；PoC 与三次一致结果见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-048。
+
 ## 构建环境位置
 
 WSL 发行版、安装包与虚拟磁盘统一放在项目内 `wsl/`（`F:\ShuyuanAgent OS\wsl`），已加入 `.gitignore`，不入库：
