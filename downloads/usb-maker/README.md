@@ -4,6 +4,8 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
+> **2026-12-25 重打包（十四）**：安全加固 D1064（CR-037，仅 Windows 端）——「铸简台」自提权不再 `ShellExecuteEx` 按自身路径重开 exe（D952：用户可写目录里的 exe 在 UAC 期间被改名替换，用户点「是」提升的是替换体）。改为：父进程以 `FileShare.Read`（不共享 Delete/Write）钉住自身 exe 并算 SHA-256 → `runas` 启动 System32 下的系统 PowerShell（`-EncodedCommand` 固定脚本）→ 脚本在 `%ProgramFiles%\ShuyuanUsbMaker\elev\run-<guid>\`（仅 SYSTEM+Administrators 完全控制、关继承）复制 exe → 复核副本 SHA-256 一致才从快照启动（不符即删目录 + 「无法以管理员身份启动：…」）；`--elevate-plan` 测试钩子只写计划不提权。验证 `d1064_verify.ps1` **39 PASS / 0 FAIL / 0 SKIP**（旧模型按路径重开执行替换体；新 exe 计划指向系统 PowerShell；解码脚本在 PS 5.1 跑：快照 ACL 恰 3 SID、tamper→拒绝、真 exe 快照运行；运行中改名/写/删被拒、退出后可改名）。exe 102,912 B → **109,568 B**，sha256 `930a5ff4bee6f1c5ba9ba6d84464d0f241a040fb071b3fbfb3f516f061c7ed23`；Linux tar.gz / macOS zip / OpenHarmony HAP 未重建。**不是真实 UAC 提权实测**。
+
 > **2026-12-25 重打包（十三）**：安全加固 D1063（CR-036，仅 macOS 端）——「铸简台」提权子进程（root）的 `--log` 不再「一次性路径校验后按路径 `>>` / `2>>` 重开」：`log_file_setup_elevated` 预检通过后立刻 `{ exec 9>>"${f}"; } 2>/dev/null` 把文件钉成 fd 9，再用 perl（`/usr/bin/perl`）`open(my $h, "<&=", 9)` dup fd 9 + `stat($h)` 复核属主（== `--caller-uid`）与类型（`S_IFREG`），不符即 `exec 9>&-`、`LOG_FILE=""` 丢弃文件日志（stderr `忽略不安全的日志路径（打开对象不是调用者所有的普通文件）`），通过后 `LOG_FD=9`，`log_line()` 只写 `>&9`、`dd` 的 stderr 写 `2>&9`、`diskutil list` 写 `>&9`——同 uid 进程在 root 校验后把日志路径换成符号链接也无法让 root 追加日志到任意文件（收口 CR-032/D1059 遗留，CWE-367/59，P2 条件性/本地）。验证：`d1063_verify.sh` **34 PASS / 0 FAIL**（旧版 30 ms 换链接 3–4/5 把 `提权写入启动` / `镜像校验通过` / `FAIL …不是外接物理整盘` 追加进 root:root 0644 victim，1 行 → 4 行；新版 5 次 0 命中、`/proc/<pid>/fd/9` 换链接后指向 `… (deleted)`、victim 保持 1 行 644、正常路径日志照常落盘），`test-zhuojian-flow.sh` **126 PASS / 0 FAIL**（T13 新增 13 条：8 静态 + 5 行为级）。macOS 包 `shuyuan-usb-maker-macos-v2.3.0.zip` 128,789 B → **129,514 B**，sha256 `98e16290776bb3ae448ba908168ad50a25110835e090b98c5576bdd148d561be`（包内主脚本 50,271 B / 1105 行，版本号仍 v2.3.0，**以下载目录新文件与 `.sha256` 为准**）；Linux tar.gz、Windows exe、OpenHarmony HAP 未重建。**不是真实 macOS 实测**。
 
 > **2026-12-25 重打包（十二）**：安全加固 D1062（CR-035，仅 Linux 端）——「铸简台」pkexec 子进程（`PKEXEC_UID`）的 `--log` 不再「一次性路径校验后按路径 `>>` / `chmod 600`」：预检通过后立刻 `{ exec 9>>"${LOG_FILE}"; } 2>/dev/null` 把文件钉成 fd 9，再用 `stat -L -c '%u'` / `stat -L -c '%F'` 复核 `/proc/self/fd/9`（属主 == PKEXEC_UID、类型 regular file / regular empty file，不符即 `exec 9>&-` 丢弃文件日志并 warn），通过后 `chmod 600 /proc/self/fd/9`、`log()` 只写 `>&"${LOG_FD}"`——同 uid 进程在 root 校验后把日志路径换成符号链接也无法让 root 追加/改权限任意文件（收口旧账 D870 第 2 项，CWE-367/59，P2 条件性/本地）。验证：`d1062_verify.sh` **25 PASS / 0 FAIL**（旧版 30 ms 换链接 5/5 把 `镜像校验通过` 等日志行追加进 root:root 0644 victim、高频翻转下 root `chmod 600` 落到 victim；新版 5 次 0 命中、`/proc/<pid>/fd/9` 换链接后指向 `… (deleted)`、victim 保持 1 行、正常路径日志照常落盘 600/属主 1000），`test-zhuojian-flow.sh` **126 PASS / 0 FAIL**（T13 新增 12 条）。Linux 包 `shuyuan-usb-maker-linux-v2.3.0.tar.gz` 49,533 B → **51,443 B**，sha256 `12fff85354a82edf464d139066884d26a38d255c4df892610b18dbb13b23ef5d`（包内主脚本 63,649 B / 1354 行）；Windows exe、macOS zip、OpenHarmony HAP 未重建。
@@ -32,7 +34,7 @@
 
 | 平台 | 文件 | 版本 / 大小 | 说明 |
 | :--- | :--- | :--- | :--- |
-| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 102,912 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
+| Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.1.1 · 109,568 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
 | Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 51,443 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
 | macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 129,514 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
@@ -42,7 +44,7 @@
 
 | 文件 | SHA-256 |
 | :--- | :--- |
-| `shuyuan-usb-maker.exe`（v2.1.1） | `7c93d1d8c63b5b10f3e676e34a8d402ddd6084f1d591c53279e44626821e6018` |
+| `shuyuan-usb-maker.exe`（v2.1.1） | `930a5ff4bee6f1c5ba9ba6d84464d0f241a040fb071b3fbfb3f516f061c7ed23` |
 | `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `12fff85354a82edf464d139066884d26a38d255c4df892610b18dbb13b23ef5d` |
 | `shuyuan-usb-maker-macos-v2.3.0.zip` | `98e16290776bb3ae448ba908168ad50a25110835e090b98c5576bdd148d561be` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |

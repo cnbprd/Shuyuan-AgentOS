@@ -3065,6 +3065,129 @@ namespace ShuyuanUsbMaker
             }
         }
 
+        // CR-037（D1064）：运行期间钉住自身 exe 的只读句柄（FileShare.Read：不共享 Delete/Write）——UAC 确认框
+        // 挂着的时候，攻击者也改不了正在运行的这个 exe 的名字/内容（D952 的利用手法），进程退出才释放。
+        private static FileStream selfImageLock;
+
+        // 只读共享打开自身 exe 并算 SHA-256；selfImageLock 一直持有到进程结束（见上）。
+        private static string HashSelfImageLocked(string path, out string err)
+        {
+            err = "";
+            try
+            {
+                FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                selfImageLock = fs;
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(fs);
+                    StringBuilder sb = new StringBuilder(64);
+                    for (int i = 0; i < h.Length; i++) sb.Append(h[i].ToString("x2"));
+                    return sb.ToString();
+                }
+            }
+            catch (Exception ex)
+            {
+                err = ex.Message;
+                return null;
+            }
+        }
+
+        // 固定提权启动器脚本（以 -EncodedCommand 交给 System32 下的系统 PowerShell 以 runas 运行，不落临时脚本文件）。
+        // 变量只有三处，均由父进程控制并做了转义：$src 单引号字面量（' → ''）、$want 64 位十六进制、$argB64 是 UTF-8 参数的 Base64。
+        // 脚本做的事：在 %ProgramFiles%\ShuyuanUsbMaker\elev\ 下建 run-<guid> 目录（显式 DACL：仅 SYSTEM + Administrators，
+        // 关闭继承）→ 把父进程给的 exe 复制进去 → 复核副本 SHA-256 == 父进程给的摘要 → 才从该目录启动副本并把参数原样转交；
+        // 摘要不符/出错就删快照目录并弹白话提示，绝不启动。旧的 run-* 目录（非重解析点）在开新目录前顺手清掉。
+        private static string BuildElevateScript(string srcPath, string shaHex, string argsLine)
+        {
+            string srcLit = (srcPath ?? "").Replace("'", "''");
+            string argsB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(argsLine ?? ""));
+            return
+                "$ErrorActionPreference = 'Stop'\r\n" +
+                "try {\r\n" +
+                "  $src = '" + srcLit + "'\r\n" +
+                "  $want = '" + shaHex + "'\r\n" +
+                "  $argB64 = '" + argsB64 + "'\r\n" +
+                "  if (-not [IO.Path]::IsPathRooted($src)) { throw '源路径不是绝对路径' }\r\n" +
+                "  if ($want -notmatch '^[0-9a-f]{64}$') { throw '摘要格式不正确' }\r\n" +
+                "  $root = Join-Path $env:ProgramFiles 'ShuyuanUsbMaker\\elev'\r\n" +
+                "  [void][IO.Directory]::CreateDirectory($root)\r\n" +
+                "  foreach ($old in [IO.Directory]::GetDirectories($root)) {\r\n" +
+                "    try { if ([IO.Path]::GetFileName($old) -like 'run-*' -and ([IO.File]::GetAttributes($old) -band [IO.FileAttributes]::ReparsePoint) -eq 0) { [IO.Directory]::Delete($old, $true) } } catch { }\r\n" +
+                "  }\r\n" +
+                "  $dir = Join-Path $root ('run-' + [Guid]::NewGuid().ToString('N'))\r\n" +
+                "  $acl = New-Object System.Security.AccessControl.DirectorySecurity\r\n" +
+                "  $acl.SetAccessRuleProtection($true, $false)\r\n" +
+                "  foreach ($sid in @('S-1-5-18', 'S-1-5-32-544')) {\r\n" +
+                "    $r = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier($sid)), [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)\r\n" +
+                "    $acl.AddAccessRule($r)\r\n" +
+                "  }\r\n" +
+                "  [void][IO.Directory]::CreateDirectory($dir, $acl)\r\n" +
+                "  $dst = Join-Path $dir 'shuyuan-usb-maker.exe'\r\n" +
+                "  [IO.File]::Copy($src, $dst, $false)\r\n" +
+                "  $sha = [Security.Cryptography.SHA256]::Create()\r\n" +
+                "  $fs = [IO.File]::OpenRead($dst)\r\n" +
+                "  try { $hex = ([BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLowerInvariant() } finally { $fs.Dispose() }\r\n" +
+                "  if ($hex -ne $want) { try { [IO.Directory]::Delete($dir, $true) } catch { }; throw '快照摘要与源文件不一致，已拒绝启动' }\r\n" +
+                "  $argLine = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($argB64))\r\n" +
+                "  $psi = New-Object System.Diagnostics.ProcessStartInfo\r\n" +
+                "  $psi.FileName = $dst\r\n" +
+                "  $psi.Arguments = $argLine\r\n" +
+                "  $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($src)\r\n" +
+                "  $psi.UseShellExecute = $false\r\n" +
+                "  [void][System.Diagnostics.Process]::Start($psi)\r\n" +
+                "} catch {\r\n" +
+                "  Add-Type -AssemblyName System.Windows.Forms\r\n" +
+                "  [void][System.Windows.Forms.MessageBox]::Show(('无法以管理员身份启动：' + $_.Exception.Message), '需要管理员权限')\r\n" +
+                "  exit 1\r\n" +
+                "}";
+        }
+
+        // 组装提权启动信息：FileName 固定是 %SystemDirectory%\WindowsPowerShell\v1.0\powershell.exe（系统盘受保护目录、不随用户目录变），
+        // 参数为 -EncodedCommand <UTF-16LE Base64 的固定脚本>，Verb=runas。--classic / --image 经脚本里的 $argB64 原样转给快照副本。
+        private static ProcessStartInfo BuildElevateStartInfo(string selfPath, string shaHex, bool classic, string imageArg, out string script)
+        {
+            string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            string extra = classic ? "--classic" : "";
+            if (!string.IsNullOrEmpty(imageArg))
+                extra += (extra.Length > 0 ? " " : "") + "--image \"" + imageArg.Replace("\"", "") + "\"";
+            script = BuildElevateScript(selfPath, shaHex, extra);
+            string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            ProcessStartInfo psi = new ProcessStartInfo(ps);
+            psi.UseShellExecute = true;
+            psi.Verb = "runas";
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            psi.Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand " + enc;
+            return psi;
+        }
+
+        // 测试钩子：--elevate-plan <文件> [--elevate-plan-wait <毫秒>]——走与真实自提权完全相同的构建路径（含自身只读共享锁 + 摘要），
+        // 只把「将要以 runas 启动的 FileName / Arguments / 源 exe / 摘要 / 解码后的脚本」写到文件，不真的弹 UAC；wait 期间进程存活（验证 exe 锁）。
+        private static int RunElevatePlan(string planPath, int waitMs, bool classic, string imageArg)
+        {
+            string self = Application.ExecutablePath;
+            string err;
+            string hex = HashSelfImageLocked(self, out err);
+            if (hex == null)
+            {
+                try { File.WriteAllText(planPath, "ERROR=" + err + "\r\n", new UTF8Encoding(false)); } catch { }
+                return 1;
+            }
+            string script;
+            ProcessStartInfo psi = BuildElevateStartInfo(self, hex, classic, imageArg, out script);
+            StringBuilder sb = new StringBuilder();
+            sb.Append("FileName=" + psi.FileName + "\r\n");
+            sb.Append("Arguments=" + psi.Arguments + "\r\n");
+            sb.Append("UseShellExecute=" + psi.UseShellExecute + "\r\n");
+            sb.Append("Verb=" + psi.Verb + "\r\n");
+            sb.Append("SourceExe=" + self + "\r\n");
+            sb.Append("SourceSha256=" + hex + "\r\n");
+            sb.Append("ScriptBase64=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(script)) + "\r\n");
+            try { File.WriteAllText(planPath, sb.ToString(), new UTF8Encoding(false)); }
+            catch { return 1; }
+            if (waitMs > 0) Thread.Sleep(Math.Min(waitMs, 60000));
+            return 0;
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -3076,6 +3199,8 @@ namespace ShuyuanUsbMaker
             bool noElevate = false;     // --no-elevate：跳过启动自提权（仅界面冒烟/截图用，写入仍被 StartWrite 的管理员检查拦下）
             string previewDir = null;
             string checkPath = null;
+            string elevatePlan = null;  // --elevate-plan <文件>：测试钩子，只写启动计划不提权
+            int elevatePlanWait = 0;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--image" && i + 1 < args.Length) { imageArg = args[i + 1]; i++; }
@@ -3084,6 +3209,8 @@ namespace ShuyuanUsbMaker
                 else if (args[i] == "--classic") classic = true;
                 else if (args[i] == "--no-elevate") noElevate = true;
                 else if (args[i] == "--zhuojian-preview" && i + 1 < args.Length) { previewDir = args[i + 1]; i++; }
+                else if (args[i] == "--elevate-plan" && i + 1 < args.Length) { elevatePlan = args[i + 1]; i++; }
+                else if (args[i] == "--elevate-plan-wait" && i + 1 < args.Length) { int.TryParse(args[i + 1], out elevatePlanWait); i++; }
                 else if (args[i] == "--silent") silent = true;
                 else if (args[i] == "--version") showVersion = true;
                 else if (!args[i].StartsWith("--") && imageArg == null && File.Exists(args[i])) imageArg = args[i];
@@ -3096,6 +3223,7 @@ namespace ShuyuanUsbMaker
                 else MessageBox.Show(v, "版本", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 0;
             }
+            if (elevatePlan != null) return RunElevatePlan(elevatePlan, elevatePlanWait, classic, imageArg);   // 测试钩子：只写启动计划，不真的提权
             if (check)
             {
                 string err;
@@ -3111,17 +3239,29 @@ namespace ShuyuanUsbMaker
             }
             // 图形界面启动时即请求管理员权限（UAC 一次完成，不在“开始”时关闭重启）。
             // --version / --check-image 等命令行校验不需要提权；--no-elevate 仅用于界面冒烟。
+            // CR-037（D1064）：不再用 ShellExecuteEx 按「自身路径」重新打开自己（D952：exe 在用户可写目录里被改名替换，
+            // 用户点「是」提升的就是替换体）。改为 runas 启动 System32 下受信任的系统 PowerShell，用 -EncodedCommand 传一段
+            // 固定脚本：把自身复制进 %ProgramFiles%\ShuyuanUsbMaker\elev\run-<guid>\（仅 SYSTEM+Administrators 完全控制）
+            // → 复核副本 SHA-256 == 本进程算出的自身摘要 → 才从那里启动副本。自身只读共享句柄一直持有到退出。
             if (!IsAdministrator() && !noElevate)
             {
+                string self = Application.ExecutablePath;
+                string hashErr;
+                string selfSha = HashSelfImageLocked(self, out hashErr);
+                if (selfSha == null)
+                {
+                    MessageBox.Show("无法确认程序自身完整性，已停止以管理员身份启动：" + hashErr, "需要管理员权限", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
+                string elevateScript;
+                ProcessStartInfo psi = BuildElevateStartInfo(self, selfSha, classic, imageArg, out elevateScript);
+                if (!File.Exists(psi.FileName))
+                {
+                    MessageBox.Show("找不到系统自带的 Windows PowerShell，已停止以管理员身份启动。请检查系统完整性后重试。", "需要管理员权限", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return 1;
+                }
                 try
                 {
-                    ProcessStartInfo psi = new ProcessStartInfo(Application.ExecutablePath);
-                    psi.UseShellExecute = true;
-                    psi.Verb = "runas";
-                    string extra = classic ? "--classic" : "";
-                    if (!string.IsNullOrEmpty(imageArg))
-                        extra += (extra.Length > 0 ? " " : "") + "--image \"" + imageArg.Replace("\"", "") + "\"";
-                    psi.Arguments = extra;
                     Process.Start(psi);
                     return 0;
                 }

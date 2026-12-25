@@ -12,6 +12,8 @@
 
 2026-12-25 D1058 安全加固（已重打包，CR-031）：`MainForm.Log()` 不再裸 `File.AppendAllText` 写 exe 同目录 `shuyuan-usb-maker.log`——新增 `LogFile.AppendLineSafe`：先 `HasReparsePointInChain` 逐级拒绝 junction/符号链接，再 `CreateFileW(…, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT + FILE_FLAG_BACKUP_SEMANTICS)` 在句柄上复核重解析点/目录与 `NumberOfLinks == 1`（拒硬链接），同一句柄 `Seek(End)+Write`；被做手脚时静默放弃本次日志，正常首次运行仍创建日志文件。exe 102,912 B / sha256 `7c93d1d8c63b5b10f3e676e34a8d402ddd6084f1d591c53279e44626821e6018`。
 
+2026-12-25 D1064 安全加固（已重打包，CR-037，收口 D952）：自提权不再以 `Verb=runas` 按自身路径重开 exe（用户可写目录里的 exe 在 UAC 框挂着时会被改名替换，点「是」提升的是替换体）。`Program.Main()` 改为：`HashSelfImageLocked` 以 `FileShare.Read`（不共享 Delete/Write）打开自身 exe、句柄存静态字段持有到进程退出并算出 SHA-256 → `BuildElevateStartInfo` 以 `runas` 启动 `%SystemDirectory%\WindowsPowerShell\v1.0\powershell.exe`（`-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand <UTF-16LE Base64 固定脚本>`）→ 脚本在 `%ProgramFiles%\ShuyuanUsbMaker\elev\run-<guid>\`（`SetAccessRuleProtection($true,$false)`，仅 `S-1-5-18`/`S-1-5-32-544` 完全控制）复制 exe → 复核副本 SHA-256 == `$want` → 才从快照启动副本（`WorkingDirectory` = 原 exe 目录，`--classic`/`--image` 经 `$argB64` 原样转交）；不符就删快照目录并弹「无法以管理员身份启动：…」。测试钩子 `--elevate-plan <文件> [--elevate-plan-wait <毫秒>]` 只写启动计划、不弹 UAC。exe 109,568 B / sha256 `930a5ff4bee6f1c5ba9ba6d84464d0f241a040fb071b3fbfb3f516f061c7ed23`；`release/installer/windows/` 同步同字节。
+
 仓库内下载副本：`downloads/usb-maker/`（`shuyuan-usb-maker.exe`、`.sha256`、`run-unblocked.cmd`、`README.md`；GitHub Release `usb-maker-v2.0.5` 同步提供同名附件）。`release/installer/windows/` 是本地构建产物目录，不入库。
 
 ## 产物
@@ -166,6 +168,7 @@ echo $LASTEXITCODE   # 0=校验通过，1=校验失败
 .\shuyuan-usb-maker.exe --classic            # 原 WinForms 表单（Rufus 风格）
 .\shuyuan-usb-maker.exe --zhuojian-preview .\zj-preview   # 离屏导出 8 张预览 PNG（不提权）
 .\shuyuan-usb-maker.exe --no-elevate         # 跳过启动自提权（仅界面冒烟；真正写入仍被管理员检查拦下）
+.\shuyuan-usb-maker.exe --elevate-plan plan.txt   # 测试钩子：把「将以 runas 启动的 PowerShell 路径/参数/自身摘要/解码脚本」写文件，不弹 UAC
 ```
 
 ## 已知边界
