@@ -72,6 +72,17 @@ EOF
 }
 
 log_file_setup() {
+  # pkexec 提权子进程（PKEXEC_UID 为调用者 uid）只认「调用者自己的普通文件」作为 --log：
+  # 不是普通文件、是符号链接、属主不是 PKEXEC_UID、或尚不存在 → 丢弃文件日志（只留 stderr），
+  # 防止 root 子进程被环境变量/参数引导去向 root 属主文件或任意路径写日志。
+  if [[ -n "${LOG_FILE}" && "${EUID}" -eq 0 && "${PKEXEC_UID:-}" =~ ^[1-9][0-9]*$ ]]; then
+    if [[ -L "${LOG_FILE}" || ! -f "${LOG_FILE}" || "$(stat -c '%u' -- "${LOG_FILE}" 2>/dev/null)" != "${PKEXEC_UID}" ]]; then
+      local bad_log="${LOG_FILE}"
+      LOG_FILE=""
+      warn "忽略不安全的日志路径（须为调用者所有的普通文件）: ${bad_log}"
+      return 0
+    fi
+  fi
   if [[ -n "${LOG_FILE}" ]]; then
     mkdir -p "$(dirname "${LOG_FILE}")" 2>/dev/null || true
     touch "${LOG_FILE}" 2>/dev/null || true
@@ -956,9 +967,13 @@ zj_act_write_and_finish() {
 
     # 6) 写入 + 读回校验：脉冲进度条，期间不能取消，提示勿拔盘勿关窗。
     logf="${LOG_FILE}"
-    mkdir -p "$(dirname "${logf}")" 2>/dev/null || logf="/tmp/shuyuan-usb-maker-zj-$$.log"
+    if ! mkdir -p "$(dirname "${logf}")" 2>/dev/null; then
+      # 状态目录建不出来（HOME 缺失/只读等）时，不再退回可预测的 /tmp/…$$ 固定名：
+      # 改用 mktemp 独占新建（O_EXCL、0600、名字不可猜）；再失败就只写 /dev/null，不落文件日志。
+      logf="$(mktemp "${TMPDIR:-/tmp}/shuyuan-usb-zj.XXXXXX.log" 2>/dev/null)" || logf="/dev/null"
+    fi
     : > "${logf}" 2>/dev/null || true
-    chmod 600 "${logf}" 2>/dev/null || true
+    [[ "${logf}" == "/dev/null" ]] || chmod 600 "${logf}" 2>/dev/null || true
     if ! zj_spawn_writer "${logf}"; then
       log "铸简台：写入子进程启动失败"
       zj_info "$(printf '无法启动写入程序，请重新打开本工具再试。')" 知道了 || true
@@ -1028,7 +1043,8 @@ zj_gui_main() {
   GUI_ACTIVE=1
   GUI_ZENITY="${ZENITY}"
   ZJ_ERR_FILE="$(mktemp "${TMPDIR:-/tmp}/shuyuan-zj-err.XXXXXX" 2>/dev/null)"
-  if [[ -z "${ZJ_ERR_FILE}" ]]; then ZJ_ERR_FILE="/tmp/shuyuan-zj-err.$$"; fi
+  # 失败时不退回可预测的 /tmp/…$$ 固定名（sticky /tmp 下可能被预置符号链接跟随），直接丢弃文件通道。
+  if [[ -z "${ZJ_ERR_FILE}" ]]; then ZJ_ERR_FILE="/dev/null"; fi
   log "铸简台启动（${VERSION}）"
 
   local wrc=0

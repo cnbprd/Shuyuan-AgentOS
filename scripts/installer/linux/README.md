@@ -65,7 +65,7 @@ sudo shuyuan-usb-maker --device /dev/sdb --image /path/x.img --yes  # 跳过交�
 - 确认后目标盘与源镜像绑定（防 TOCTOU）：确认设备时记录稳定身份串（设备路径、内核名、`/sys/class/block/<kname>` 真实路径、`MAJ:MIN`、容量、传输类型、型号、序列号、WWN），确认后、卸载后 `dd` 前各复核一次，任一字段变化或查询失败即中止；确认后重跑镜像校验并比对确认时的大小与 SHA-256，同大小改写或追加字节都会被拦截。GUI 经 `pkexec` 提权时把设备身份与镜像快照通过内部参数 `--expect-device-id`/`--expect-sha`/`--expect-size` 传给子进程，子进程按期望快照校验而不是只检查“当前是不是 USB”。
 - 镜像校验：≥4096 B 且 512 字节整数倍、MBR 55AA、`EFI PART`、主 GPT 头 CRC32、分区表项 CRC32、p1 EFI System GUID、`alternateLBA = 总扇区-1`、备份 GPT 头 CRC32；若存在 `<image>.sha256` 必须匹配，否则仍计算 SHA-256 并警告。
 - 写入命令：`dd if=镜像 of=整盘 bs=4M conv=fsync status=progress`，随后 `sync`、`blockdev --flushbufs`、`partprobe`/`blockdev --rereadpt`，并用 `sgdisk` 复核 p1 = EF00；读回用 `dd if=整盘 bs=4M iflag=count_bytes,skip_bytes count=镜像大小 | sha256sum` 与镜像 SHA-256 比对。
-- 日志：`~/.local/state/shuyuan-usb-maker/usb-maker.log`（可用 `--log` 或 `SHUYUAN_USB_MAKER_LOG` 覆盖；铸简台写盘前会清空该日志再写入本次记录）。
+- 日志：`~/.local/state/shuyuan-usb-maker/usb-maker.log`（可用 `--log` 或 `SHUYUAN_USB_MAKER_LOG` 覆盖；铸简台写盘前会清空该日志再写入本次记录）。铸简台写盘日志若状态目录建不出来（HOME 缺失/只读等），改 `mktemp` 随机名 `$TMPDIR/shuyuan-usb-zj.XXXXXX.log`（`O_EXCL`、0600；失败则只写 `/dev/null`），不再退回可预测的 `/tmp/…$$` 固定名；`pkexec` 提权子进程（`PKEXEC_UID` 存在）只向「调用者自己的普通文件」追加日志，符号链接 / 非本属主 / 不存在的 `--log` 路径一律丢弃文件日志（只留 stderr）；`ZJ_ERR_FILE` 在 `mktemp` 失败时回退 `/dev/null`。
 
 ## 校验说明
 
