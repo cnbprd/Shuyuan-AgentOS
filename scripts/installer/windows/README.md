@@ -1,6 +1,6 @@
 # 枢元 OS Windows 安装 U 盘制作工具（shuyuan-usb-maker.exe）
 
-`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前下载版本 **v2.1.1（2026-12-25）**：默认进入「铸简台」四幕小白向导（`--classic` 回原表单），v2.1.0 引入“选择 U 盘 → 选择安装镜像 → 开始制作 → 制作完成”四幕、v2.1.1 加制作中太极微动/失败页【保存诊断】/真实窗口冒烟；更早的 v2.0.5 在启动警告弹窗与写入前提醒弹窗新增龙芯 3A6000 上机启动提示（关闭 Secure Boot 与 CSM，设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；v2.0.4 将启动警告与点击“开始”后的写入前提醒改为显式选项弹窗；启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码）；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。另有 2026-12-21 源码加固（GPT 备份头/备份分区表项校验、磁盘枚举与整盘写入 fail-closed），**尚未重打包到下载 exe**，`downloads/usb-maker/shuyuan-usb-maker.exe` 仍为 v2.0.5。
+`shuyuan-usb-maker.exe` 是 Windows 图形版 raw DD 写入器，不依赖 Python、Linux 或 Rufus。源码在本目录，使用 Windows 自带的 .NET Framework 4.x `csc.exe` 编译。当前下载版本 **v2.3.0（2026-12-25）**：默认进入「铸简台」四幕小白向导（`--classic` 回原表单），v2.1.0 引入“选择 U 盘 → 选择安装镜像 → 开始制作 → 制作完成”四幕、v2.1.1 加制作中太极微动/失败页【保存诊断】/真实窗口冒烟；更早的 v2.0.5 在启动警告弹窗与写入前提醒弹窗新增龙芯 3A6000 上机启动提示（关闭 Secure Boot 与 CSM，设为 UEFI only，启动菜单选带 `UEFI:` 前缀的 U 盘）；v2.0.4 将启动警告与点击“开始”后的写入前提醒改为显式选项弹窗；启动图形界面时立即请求管理员权限（UAC 一次完成），点击“开始”不再关闭重启；界面结构与若干工程做法借鉴 Rufus 4.15（仅借鉴公开界面/行为，未复制其 GPLv3 代码）；v2.0.2 嵌入枢元主标应用图标；v2.0.1 修复无盘符卷未锁定的写入被拒问题。另有 2026-12-21 源码加固（GPT 备份头/备份分区表项校验、磁盘枚举与整盘写入 fail-closed），已随 v2.0.6 起重打包进下载 exe（现行下载版本 v2.3.0，见下文「v2.3.0」节）。
 
 2026-12-21 D662 再加固（仍未重打包）：`Write` 在触碰卷之前重新枚举 USB 磁盘，并要求目标盘的索引、容量、PNPDeviceID 与序列号全部与确认时保存的快照一致（任一不符/枚举失败/目标消失/不再是 USB/容量 <4 GiB 或小于镜像均拒绝写入），避免确认后拔插导致系统把同一 `PhysicalDriveN` 分配给另一块盘；`MainForm.PathsEqual` 将输入路径与校验返回路径都 `GetFullPath` 归一，修复 `--image` 相对路径校验通过后 UI 仍判“未校验”并锁死开始按钮；校验期间禁用浏览并忽略拖放；`collect-install-log.ps1` 冲突改名截断原名到 `128 - len("-N")` 再拼 `-N`，避免长报告 ID 生成 129/130 字符目录被上传/接收端拒收。验证见 `CHANGELOG.md` 与 `SECURITY_MODEL.md` INV-32；临时 csc 编译与 harness `22/22`、收集器旧/新 `8/8`，未在管理员真实 U 盘上拔插复测。
 
@@ -113,6 +113,14 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - **实测**：`--version --silent` → `shuyuan-usb-maker 2.1.0`；GPT fixture `--check-image --silent`：合法镜像 rc=0、坏备份头 rc=1（`Start-Process -Wait` 取退出码；注意 PowerShell 直接 `&` 不会等待 GUI 子系统进程，`$LASTEXITCODE` 会是旧值）。新增 `--zhuojian-preview <dir>`（离屏渲染，不提权、不弹窗）导出 7 张 980×660 PNG 到 `release/installer/zhuojian-preview/`：01 选盘（2 个可用盘 + 系统盘/非 U 盘锁定卡片）、02 验卷正常、03 验卷损坏、04 朱砂确认、05 写入 62%、06 完成、07 失败。
 - **边界**：`--zhuojian` 的**真实窗口交互流程**（WMI 卡片回填、UAC、鼠标命中与 hover、后台线程、真实物理 U 盘写入）**未做交互式实测**——本机无物理 U 盘且无法自动点 UAC；预览图与真实界面走同一 `DrawScene` 绘制路径，但数据是伪造的离屏渲染，不等于交互验证。默认启动仍是原表单，旧流程不受影响。
 
+## v2.3.0：版本号与 Linux/macOS 对齐（2026-12-25）
+
+- **背景**：Windows exe 已随 D1064（CR-037，13:21）重打包（109,568 B / SHA-256 `930a5ff4…ed23`），铸简台四幕默认入口、太极微动、失败页【保存诊断】与 CR-029 / CR-031 / CR-037 加固都在，功能并不落后；但版本号停在 2.1.1（`AssemblyVersion` 2.1.1.0、窗口标题、启动日志、`Program.AppVersion`），而 Linux / macOS 已升到 v2.3.0 → 下载页三端版本号不一致。本轮把 Windows 版本号对齐到 **v2.3.0**，三端同一版本口径。
+- **改动（只动版本号，7 处）**：`ShuyuanUsbMaker.cs` 3281 行 / 161,323 B / sha256 `b3a97d74…b9355f` → **3282 行 / 161,470 B / sha256 `55e4b442846b0e39771d4bcfa8ca1f4ff5337eb9db851624d51f986135d9fa73`**（+8/−7）：第 3 行头注释、第 4 行新增对齐说明、第 31/32 行 `AssemblyVersion("2.3.0.0")` / `AssemblyFileVersion("2.3.0.0")`、第 1121 / 1133 行窗口标题与内标题、第 1380 行启动日志、第 3053 行 `AppVersion = "2.3.0"`；`2.3.0` 出现 9 次 / 8 行，`2.1.1` 只在第 4 行说明「功能同 v2.1.1」1 处。写入引擎（`UsbWriter.Write`）、镜像校验（`ImageValidator`）、铸简台界面与自提权逻辑一行未改。
+- **版本与产物**：`build-exe.ps1 -OutDir downloads\usb-maker` → exe **109,568 B**（大小不变），SHA-256 `68f3490f03636bd4d0aa62c885a73acc465e93a4afbd2b39662a9e014658c93e`（`FileVersion` / `ProductVersion` 2.3.0.0）；`downloads/usb-maker/` 与 `release/installer/windows/` 的 exe + `.sha256` 同步。
+- **实测**：`--version --silent` → `shuyuan-usb-maker 2.3.0`（rc=0）；真实镜像 `--check-image … --silent` rc=0（约 21.6 s）；GPT fixture 合法 rc=0、坏备份头 rc=1、截断 1 MiB rc=1、不存在路径 rc=1；`--zhuojian-preview` 8 张 980×660 PNG + `preview.txt`；`zhuojian-live-smoke.ps1` 真实窗口 `exit=0`（窗口标题「枢元启动盘制作 · 铸简台」986×689，Esc 关窗）；`d1080_verify.ps1` **61 PASS / 0 FAIL** ×3 一致。
+- **边界**：只改版本号与文档，不宣称重测写入路径——未真实 U 盘写入、未自动点 UAC、未上 3A6000 真机；Linux / macOS 仍 v2.3.0，OpenHarmony 仍 v2.1.1；GitHub Release 未发 v2.1.1 / v2.3.0。
+
 ## v2.1.1：铸简台设为默认入口 + 太极微动 + 失败页【保存诊断】+ 真实窗口冒烟（2026-12-25 深夜）
 
 - **默认入口切换**：`shuyuan-usb-maker.exe` 双击/无参数启动即进入「铸简台」四幕向导（`--zhuojian` 仍接受，保留兼容）；`--classic` 回原 WinForms 表单（Rufus 风格，行为不变）。UAC 提权重启按 `--classic`/`--image` 透传；`--version`/`--check-image`/`--zhuojian-preview` 仍不需要管理员。
@@ -165,7 +173,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.1.1（不需要管理员权限）
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.3.0（不需要管理员权限）
 .\shuyuan-usb-maker.exe                      # 默认进入「铸简台」四幕向导（小白版）
 .\shuyuan-usb-maker.exe --classic            # 原 WinForms 表单（Rufus 风格）
 .\shuyuan-usb-maker.exe --zhuojian-preview .\zj-preview   # 离屏导出 8 张预览 PNG（不提权）

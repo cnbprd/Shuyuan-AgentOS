@@ -1,6 +1,7 @@
 // Copyright (c) 2026 枢元智能体操作系统 (Shuyuan AgentOS)
 // SPDX-License-Identifier: Apache-2.0
-// 枢元 OS 安装 U 盘制作工具 v2.1.1（Windows WinForms，.NET Framework 4.x，C# 5；默认进入「铸简台」四幕向导，--classic 用原表单）
+// 枢元 OS 安装 U 盘制作工具 v2.3.0（Windows WinForms，.NET Framework 4.x，C# 5；默认进入「铸简台」四幕向导，--classic 用原表单）
+// v2.3.0：版本号与 Linux/macOS 的 v2.3.0 对齐（功能同 v2.1.1，另含 CR-029/CR-031/CR-037 安全加固）；三端同一版本口径
 // 功能：校验 raw GPT 镜像（SHA-256 + MBR/GPT + GPT CRC32 + 备份头 + p1 EF00），
 //       枚举 USB 整盘（含盘符），DD 模式写入整盘并可选读回校验。
 // 交互布局与部分工程做法参考 Rufus 4.15 的公开界面/行为（GPLv3，未复制任何代码）：
@@ -27,8 +28,8 @@ using Microsoft.Win32.SafeHandles;
 [assembly: System.Reflection.AssemblyDescription("Shuyuan AgentOS Install USB Maker (Windows DD writer)")]
 [assembly: System.Reflection.AssemblyCompany("Shuyuan AgentOS")]
 [assembly: System.Reflection.AssemblyProduct("Shuyuan AgentOS Installer")]
-[assembly: System.Reflection.AssemblyVersion("2.1.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("2.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.3.0.0")]
 
 namespace ShuyuanUsbMaker
 {
@@ -1117,7 +1118,7 @@ namespace ShuyuanUsbMaker
 
         private void InitializeComponent()
         {
-            this.Text = "枢元 OS 安装 U 盘制作工具 v2.1.1";
+            this.Text = "枢元 OS 安装 U 盘制作工具 v2.3.0";
             this.ClientSize = new Size(900, 768);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -1129,7 +1130,7 @@ namespace ShuyuanUsbMaker
             this.DragDrop += OnFormDragDrop;
 
             Label title = new Label();
-            title.Text = "枢元 OS 安装 U 盘制作工具 v2.1.1";
+            title.Text = "枢元 OS 安装 U 盘制作工具 v2.3.0";
             title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold, GraphicsUnit.Point);
             title.SetBounds(16, 10, 420, 26);
             this.Controls.Add(title);
@@ -1376,7 +1377,7 @@ namespace ShuyuanUsbMaker
 
         private void OnFormLoad(object sender, EventArgs e)
         {
-            Log("枢元 OS 安装 U 盘制作工具 v2.1.1 启动");
+            Log("枢元 OS 安装 U 盘制作工具 v2.3.0 启动");
             string img = initialImage;
             if (string.IsNullOrEmpty(img))
             {
@@ -3049,7 +3050,7 @@ namespace ShuyuanUsbMaker
 
     internal static class Program
     {
-        internal const string AppVersion = "2.1.1";
+        internal const string AppVersion = "2.3.0";
 
         internal static bool IsAdministrator()
         {
