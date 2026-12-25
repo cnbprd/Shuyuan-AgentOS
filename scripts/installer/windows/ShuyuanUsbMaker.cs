@@ -203,7 +203,19 @@ namespace ShuyuanUsbMaker
             error = null;
             try
             {
-                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                if (string.IsNullOrWhiteSpace(path))
+                {
+                    error = "镜像文件不存在: " + path;
+                    return null;
+                }
+                // D1081：与 common/shuyuan-verify-image.py 同口径——镜像路径本身不能是符号链接/重解析点
+                // （含 WSL 符号链接），且必须在 File.Exists 之前判定（悬空链接也要报「符号链接」而不是「不存在」）。
+                if (IsReparsePoint(path))
+                {
+                    error = "镜像文件不能是符号链接: " + path;
+                    return null;
+                }
+                if (!File.Exists(path))
                 {
                     error = "镜像文件不存在: " + path;
                     return null;
@@ -223,15 +235,40 @@ namespace ShuyuanUsbMaker
                 string expected = null;
                 bool hasSidecar = false;
                 string shaPath = path + ".sha256";
+                if (IsReparsePoint(shaPath))
+                {
+                    error = "校验文件不能是符号链接: " + shaPath;
+                    return null;
+                }
                 if (File.Exists(shaPath))
                 {
-                    string[] lines = File.ReadAllLines(shaPath);
-                    if (lines.Length == 0)
+                    // D1081：只读首行且首行（不含换行）上限 4096 字节，与 py 的
+                    // readline(MAX_SIDECAR_LINE + 2) + line_len > MAX_SIDECAR_LINE 判定同口径。
+                    byte[] sbuf = new byte[4098];
+                    int sgot = 0;
+                    using (FileStream sfs = new FileStream(shaPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        while (sgot < sbuf.Length)
+                        {
+                            int r = sfs.Read(sbuf, sgot, sbuf.Length - sgot);
+                            if (r <= 0) break;
+                            sgot += r;
+                        }
+                    }
+                    if (sgot == 0)
                     {
                         error = "校验文件为空: " + shaPath;
                         return null;
                     }
-                    string[] parts = lines[0].Trim().Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                    int nl = Array.IndexOf(sbuf, (byte)'\n', 0, sgot);
+                    int lineLen = nl >= 0 ? nl : sgot;
+                    if (lineLen > 4096)
+                    {
+                        error = "校验文件首行过长（上限 4096 字节）: " + shaPath;
+                        return null;
+                    }
+                    string firstLine = Encoding.UTF8.GetString(sbuf, 0, lineLen).Trim();
+                    string[] parts = firstLine.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length == 0 || !IsHex64(parts[0]))
                     {
                         error = "校验文件格式无效（首字段必须是 64 位十六进制 SHA-256）: " + shaPath;
@@ -259,6 +296,17 @@ namespace ShuyuanUsbMaker
                         error = "镜像缺少 MBR 55AA 签名";
                         return null;
                     }
+                    // D1081：四个 MBR 分区槽位中至少要有一个 0xEE 保护分区表项（GPT 磁盘的 UEFI 规范要求，py 同口径）。
+                    bool hasProtective = false;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        if (mbr[446 + 16 * i + 4] == 0xEE) { hasProtective = true; break; }
+                    }
+                    if (!hasProtective)
+                    {
+                        error = "镜像 MBR 缺少 0xEE 保护分区表项";
+                        return null;
+                    }
 
                     byte[] hdr = new byte[512];
                     fs.Seek(512, SeekOrigin.Begin);
@@ -269,6 +317,7 @@ namespace ShuyuanUsbMaker
                         return null;
                     }
 
+                    uint revision = BitConverter.ToUInt32(hdr, 8);
                     uint headerSize = BitConverter.ToUInt32(hdr, 12);
                     uint headerCrc = BitConverter.ToUInt32(hdr, 16);
                     ulong myLba = BitConverter.ToUInt64(hdr, 24);
@@ -280,9 +329,20 @@ namespace ShuyuanUsbMaker
                     uint entrySize = BitConverter.ToUInt32(hdr, 84);
                     uint entriesCrc = BitConverter.ToUInt32(hdr, 88);
 
+                    // D1081：revision 必须为 0x00010000、保留字段（offset 20..23）必须为零（py 同口径）。
+                    if (revision != 0x00010000u)
+                    {
+                        error = string.Format("GPT 头 revision 异常: 0x{0:x8}", revision);
+                        return null;
+                    }
                     if (headerSize < 92 || headerSize > 512)
                     {
                         error = "GPT 头 headerSize 异常: " + headerSize;
+                        return null;
+                    }
+                    if (hdr[20] != 0 || hdr[21] != 0 || hdr[22] != 0 || hdr[23] != 0)
+                    {
+                        error = "GPT 头保留字段非零";
                         return null;
                     }
                     if (myLba != 1)
@@ -346,6 +406,14 @@ namespace ShuyuanUsbMaker
                             return null;
                         }
                     }
+                    // D1081：分区表项语义校验（唯一 GUID 非零/不重复、LBA 范围合法且在可用区内、互不重叠、
+                    // 至少一个有效项），与 py 的 _validate_partitions 同口径。
+                    string partErr = ValidatePartitions(entries, numEntries, entrySize, firstUsableLba, lastUsableLba);
+                    if (partErr != null)
+                    {
+                        error = partErr;
+                        return null;
+                    }
 
                     if (altLba != totalSectors - 1)
                     {
@@ -361,6 +429,7 @@ namespace ShuyuanUsbMaker
                         error = "镜像末尾缺少 GPT 备份头（镜像可能被截断）";
                         return null;
                     }
+                    uint bRevision = BitConverter.ToUInt32(backup, 8);
                     uint bHeaderSize = BitConverter.ToUInt32(backup, 12);
                     uint bHeaderCrc = BitConverter.ToUInt32(backup, 16);
                     ulong bMyLba = BitConverter.ToUInt64(backup, 24);
@@ -371,9 +440,20 @@ namespace ShuyuanUsbMaker
                     uint bNumEntries = BitConverter.ToUInt32(backup, 80);
                     uint bEntrySize = BitConverter.ToUInt32(backup, 84);
                     uint bEntriesCrc = BitConverter.ToUInt32(backup, 88);
+                    // D1081：备份头 revision / 保留字段 / 磁盘 GUID 也必须与主头一致（py 同口径）。
+                    if (bRevision != 0x00010000u)
+                    {
+                        error = string.Format("GPT 备份头 revision 异常: 0x{0:x8}", bRevision);
+                        return null;
+                    }
                     if (bHeaderSize < 92 || bHeaderSize > 512 || bMyLba != altLba)
                     {
                         error = "GPT 备份头字段异常";
+                        return null;
+                    }
+                    if (backup[20] != 0 || backup[21] != 0 || backup[22] != 0 || backup[23] != 0)
+                    {
+                        error = "GPT 备份头保留字段非零";
                         return null;
                     }
                     byte[] bCopy = new byte[bHeaderSize];
@@ -387,6 +467,16 @@ namespace ShuyuanUsbMaker
                     if (bAltLba != 1)
                     {
                         error = "GPT 备份头 alternateLBA 应为 1，实际 " + bAltLba;
+                        return null;
+                    }
+                    bool diskGuidSame = true;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        if (backup[56 + i] != hdr[56 + i]) { diskGuidSame = false; break; }
+                    }
+                    if (!diskGuidSame)
+                    {
+                        error = "GPT 备份头磁盘 GUID 与主头不一致";
                         return null;
                     }
                     if (bFirstUsableLba != firstUsableLba || bLastUsableLba != lastUsableLba)
@@ -439,6 +529,15 @@ namespace ShuyuanUsbMaker
                     }
                 }
 
+                // D1081：弱化的替换检测——校验期间镜像被移除或长度改变即失败
+                // （py 以 fstat 身份 + 路径 inode 复核，更严；这里至少拦住截断/追加/删除）。
+                FileInfo fiAfter = new FileInfo(path);
+                if (!fiAfter.Exists || fiAfter.Length != fi.Length)
+                {
+                    error = "镜像文件在校验期间发生变化（长度改变或已被移除）";
+                    return null;
+                }
+
                 ImageInfo info = new ImageInfo();
                 info.Path = Path.GetFullPath(path);
                 info.Size = fi.Length;
@@ -452,6 +551,89 @@ namespace ShuyuanUsbMaker
                 error = "校验镜像失败: " + ex.Message;
                 return null;
             }
+        }
+
+        // D1081：路径本身（最终组件）是否带 REPARSE_POINT 属性（NT 符号链接 / junction / WSL 符号链接）。
+        // 只判最终组件（父目录里的 junction 不在此列），与 py/perl 的 lstat 语义一致。
+        private static bool IsReparsePoint(string path)
+        {
+            try
+            {
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            catch { return false; }
+        }
+
+        // D1081：GPT 分区项语义校验，错误文案与 common/shuyuan-verify-image.py 的 _validate_partitions 对齐。
+        // 返回 null 表示通过。C# 5 语法（csc 4.0）。
+        private static string ValidatePartitions(byte[] entries, uint numEntries, uint entrySize,
+            ulong firstUsable, ulong lastUsable)
+        {
+            HashSet<string> seenUnique = new HashSet<string>(StringComparer.Ordinal);
+            List<ulong[]> ranges = new List<ulong[]>();
+            for (uint i = 0; i < numEntries; i++)
+            {
+                int off = (int)(i * entrySize);
+                bool empty = true;
+                for (int k = 0; k < 16; k++)
+                {
+                    if (entries[off + k] != 0) { empty = false; break; }
+                }
+                if (empty) continue;
+                bool uniqueZero = true;
+                for (int k = 0; k < 16; k++)
+                {
+                    if (entries[off + 16 + k] != 0) { uniqueZero = false; break; }
+                }
+                uint idx = i + 1;
+                if (uniqueZero)
+                {
+                    return string.Format("GPT 分区项 {0} 唯一 GUID 为空", idx);
+                }
+                string key = BitConverter.ToString(entries, off + 16, 16);
+                if (!seenUnique.Add(key))
+                {
+                    return string.Format("GPT 分区项 {0} 唯一 GUID 重复", idx);
+                }
+                ulong first = BitConverter.ToUInt64(entries, off + 32);
+                ulong last = BitConverter.ToUInt64(entries, off + 40);
+                if (first > last)
+                {
+                    return string.Format("GPT 分区项 {0} LBA 范围倒置: {1} > {2}", idx, first, last);
+                }
+                if (first < firstUsable || last > lastUsable)
+                {
+                    return string.Format("GPT 分区项 {0} LBA 超出可用区: {1}..{2} (可用 {3}..{4})",
+                        idx, first, last, firstUsable, lastUsable);
+                }
+                ranges.Add(new ulong[] { first, last, (ulong)idx });
+            }
+            if (ranges.Count == 0)
+            {
+                return "GPT 没有有效分区项";
+            }
+            ranges.Sort(delegate(ulong[] a, ulong[] b)
+            {
+                int c = a[0].CompareTo(b[0]);
+                if (c != 0) return c;
+                c = a[1].CompareTo(b[1]);
+                if (c != 0) return c;
+                return a[2].CompareTo(b[2]);
+            });
+            bool hasPrev = false;
+            ulong prevLast = 0;
+            for (int i = 0; i < ranges.Count; i++)
+            {
+                if (hasPrev && ranges[i][0] <= prevLast)
+                {
+                    return string.Format("GPT 分区项 {0} 与前一分区重叠", ranges[i][2]);
+                }
+                prevLast = ranges[i][1];
+                hasPrev = true;
+            }
+            return null;
         }
 
         private static bool IsHex64(string s)

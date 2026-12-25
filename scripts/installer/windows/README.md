@@ -113,6 +113,24 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - **实测**：`--version --silent` → `shuyuan-usb-maker 2.1.0`；GPT fixture `--check-image --silent`：合法镜像 rc=0、坏备份头 rc=1（`Start-Process -Wait` 取退出码；注意 PowerShell 直接 `&` 不会等待 GUI 子系统进程，`$LASTEXITCODE` 会是旧值）。新增 `--zhuojian-preview <dir>`（离屏渲染，不提权、不弹窗）导出 7 张 980×660 PNG 到 `release/installer/zhuojian-preview/`：01 选盘（2 个可用盘 + 系统盘/非 U 盘锁定卡片）、02 验卷正常、03 验卷损坏、04 朱砂确认、05 写入 62%、06 完成、07 失败。
 - **边界**：`--zhuojian` 的**真实窗口交互流程**（WMI 卡片回填、UAC、鼠标命中与 hover、后台线程、真实物理 U 盘写入）**未做交互式实测**——本机无物理 U 盘且无法自动点 UAC；预览图与真实界面走同一 `DrawScene` 绘制路径，但数据是伪造的离屏渲染，不等于交互验证。默认启动仍是原表单，旧流程不受影响。
 
+## v2.3.0 重打包（D1081）：ImageValidator 与共享校验器同口径（2026-12-25）
+
+- **背景**：共享校验器文档写着「核心校验项与 Windows 版 ImageValidator 对齐，并额外执行……」，反读即 Windows 少了共享校验器（`scripts/installer/common/shuyuan-verify-image.py` / `.pl`）的若干硬性检查——构造过的镜像可以在 Windows 显示「镜像正常」而在 Linux/macOS 被拒。本轮把 Windows 补齐到同一口径，并新建五端一致性回归固化（`scripts/installer/tests/`）。
+- **补齐的 7 类检查**（`ShuyuanUsbMaker.cs` 3282 行 / 161,470 B / sha256 `55e4b442…fa73` → **3464 行 / 170,348 B / sha256 `4889e7341d74790e7a18b879c6c9e820754a12154d54d9cf4883af8ecd4d2725`**，+182 行；版本号保持 v2.3.0）：
+  1. **MBR 0xEE**：55AA 之后检查 4 个槽位任一 `type==0xEE`（`镜像 MBR 缺少 0xEE 保护分区表项`）；
+  2. **GPT 主头**：`revision`（offset 8）必须 `0x00010000`（`GPT 头 revision 异常: 0x%08x`）、保留字段 offset 20..23 全零（`GPT 头保留字段非零`）；
+  3. **分区表项语义**：新私有 `ValidatePartitions(entries, numEntries, entrySize, firstUsable, lastUsable)`——非空项唯一 GUID 全零 / 重复、`first>last` 倒置、`first<first_usable || last>last_usable` 越界、按 `first,last,序号` 排序判 `first<=prev_last` 重叠、无有效项报 `GPT 没有有效分区项`；文案逐字对齐 py `_validate_partitions`；
+  4. **备份头**：`bRevision==0x00010000`、备份保留字段全零、磁盘 GUID（offset 56..71）与主头逐字节一致（`GPT 备份头磁盘 GUID 与主头不一致`）；
+  5. **符号链接 / 重解析点**：镜像与 `.sha256` 先 `File.GetAttributes & ReparsePoint`（新私有 `IsReparsePoint`，只判最终组件，与 lstat 语义一致）→ 拒（`镜像文件不能是符号链接: …` / `校验文件不能是符号链接: …`）；判定在 `File.Exists` 之前；
+  6. **sidecar 首行**：改读最多 4098 字节取首行，首行（不含换行）>4096 字节报 `校验文件首行过长（上限 4096 字节）`（与 py `readline(MAX_SIDECAR_LINE+2)` 同口径）；空文件仍报 `校验文件为空`；
+  7. **弱化替换检测**：校验结束前复核镜像仍存在且长度未变（`镜像文件在校验期间发生变化（长度改变或已被移除）`）；py 是 fstat 身份 + 路径 inode 复核，Windows 这条是弱化版，代码注释已写明边界。
+- **未改**：`UsbWriter` 写入引擎、铸简台界面、自提权、版本号（仍 v2.3.0）、`--check-image` 返回值语义（0 通过 / 1 失败）。
+- **五端一致性回归（新增）**：`scripts/installer/tests/gen-gpt-fixtures.py`（498f34443828…，37 个 1 MiB GPT fixture：4 accept［合法基线、sidecar 匹配、0xEE 放第 2 槽位、硬链接］/ 33 reject［11–13、17–23、25–39 结构变异 + 40 镜像符号链接、41 sidecar 符号链接、42 sidecar 首行 5065 字节］，自动重算 CRC，确定性）；`scripts/installer/tests/cross-validator-parity.sh <fixture-dir> <win-exe>`（74b5bb69e231…，WSL 下驱动五端：Windows exe 经 interop 用 `wslpath -w` 目录拼 Windows 路径 + `--check-image … --silent` 取退出码；Python；Perl `LC_ALL=C`；Linux 铸简台 `--check-image --image`；macOS 铸简台 `--check-image`；逐 fixture 比退出码并输出 TSV）。
+- **实测**：旧 exe（`68f3490f…c93e`）在 37 例上 **24 OK / 13 DIVERGE**（11-mbr-no-ee、12-gpt-revision、13-gpt-reserved、17-unique-zero、18-unique-dup、19-lba-inverted、20-lba-outside-usable、21-overlap、31-backup-disk-guid、32-backup-revision、33-backup-reserved、39-p1-first-below-usable、42-sidecar-long-line 全部 win=0 放行而 py/pl/linux/macos=1）→ 新 exe **`SUMMARY total=37 ok=37 diverge=0`**（37/37 全一致；37×5 = 185 个退出码全部等于期望）；新 exe 校验正式镜像 `release/installer/shuyuan-install-usb.img` rc=0、d1080 旧 fixture rc=0、43 硬链接 rc=0；`--version --silent` 仍 `shuyuan-usb-maker 2.3.0`。
+- **顺带修 Linux 端同类口径差**：`scripts/installer/linux/shuyuan-usb-maker.sh`（69,228 B / 1472 行 / `02305e17…4546`）的 `verify_image()` 在 `readlink -f` 之前加 `if [[ -L "${IMAGE}" ]]` 拒绝符号链接镜像（34 例基线里 `40-symlink-valid` 五端仅 linux=0 放行）；`test-zhuojian-flow.sh` 126 → **129 PASS / 0 FAIL**（T8 新增 3 条：符号链接 rc=1、提示原因、父目录是链接 rc=0）。
+- **产物**：`build-exe.ps1 -OutDir downloads\usb-maker` → exe 109,568 → **112,128 B**，sha256 `68f3490f03636bd4d0aa62c885a73acc465e93a4afbd2b39662a9e014658c93e` → **`90640399da2b6318d0310f4adf396ddf364fd15a89cae9df72f80a02c8f1d1bd`**（`.sha256` 与 `release/installer/windows/` 同步）；Linux 包 54,732 → **56,030 B** / sha256 `f3e51acb6b6dfd6146c4cda1b63e1397445916c53ac7a8cbd1783fa0182a46bd`（`release/installer/linux/` 同步，`.sha256` 更新）；macOS zip、OpenHarmony HAP 未重建。`d1081_verify.sh` **77 PASS / 0 FAIL** ×3 逐字节一致。
+- **边界**：本机无创建 NT 符号链接权限（`New-Item -ItemType SymbolicLink` 需管理员）——链接分支用 WSL 符号链接（NTFS 重解析点 `IO_REPARSE_TAG_LX_SYMLINK`）验证，真实 NT 符号链接 / junction 形态未独立实测；Windows 替换检测只做长度 / 存在性复核（非 py 的 fstat 身份）；未真实 U 盘写入、未跑真实窗体交互冒烟（界面代码未改）。
+
 ## v2.3.0：版本号与 Linux/macOS 对齐（2026-12-25）
 
 - **背景**：Windows exe 已随 D1064（CR-037，13:21）重打包（109,568 B / SHA-256 `930a5ff4…ed23`），铸简台四幕默认入口、太极微动、失败页【保存诊断】与 CR-029 / CR-031 / CR-037 加固都在，功能并不落后；但版本号停在 2.1.1（`AssemblyVersion` 2.1.1.0、窗口标题、启动日志、`Program.AppVersion`），而 Linux / macOS 已升到 v2.3.0 → 下载页三端版本号不一致。本轮把 Windows 版本号对齐到 **v2.3.0**，三端同一版本口径。

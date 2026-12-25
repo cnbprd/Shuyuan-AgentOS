@@ -599,6 +599,13 @@ check_device() {
 # 校验镜像并设置 IMAGE_SIZE / IMAGE_SHA。失败时打印原因并返回 1。
 verify_image() {
   [[ -n "${IMAGE}" ]] || { warn "未指定镜像，且未在默认位置找到 shuyuan-install-usb.img"; return 1; }
+  # D1081：镜像本身是符号链接（含悬空）时直接拒绝，与 common/shuyuan-verify-image.py（O_NOFOLLOW + lstat）
+  # 和 macOS 端同口径——不能通过链接把校验/写入目标调到别处。只判最终组件；父目录中的符号链接不在此列，
+  # 下面仍用 readlink -f 规范化相对路径与父目录，之后全程只用规范化路径。
+  if [[ -L "${IMAGE}" ]]; then
+    warn "镜像文件不能是符号链接: ${IMAGE}"
+    return 1
+  fi
   IMAGE="$(readlink -f -- "${IMAGE}" 2>/dev/null || printf '%s' "${IMAGE}")"
   [[ -f "${IMAGE}" ]] || { warn "镜像不存在: ${IMAGE}"; return 1; }
 

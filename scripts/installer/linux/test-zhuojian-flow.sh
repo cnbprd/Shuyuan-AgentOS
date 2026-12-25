@@ -429,6 +429,19 @@ bash "${SCRIPT}" --check-image --image "${FIX_GOOD}" >/dev/null 2>&1
 eq "T8 好镜像 --check-image rc=0" "$?" "0"
 bash "${SCRIPT}" --check-image --image "${FIX_BAD}" >/dev/null 2>&1
 eq "T8 坏备份头 --check-image rc=1" "$?" "1"
+# D1081：镜像路径本身是符号链接时必须拒绝（与 common/shuyuan-verify-image.py、macOS、Windows 同口径）
+T8D="${WORK}/t8"; mkdir -p "${T8D}"
+SYMLINK_IMG="${T8D}/link-good.img"
+rm -f "${SYMLINK_IMG}" && ln -s "${FIX_GOOD}" "${SYMLINK_IMG}"
+bash "${SCRIPT}" --check-image --image "${SYMLINK_IMG}" >"${T8D}/link.out" 2>&1
+eq "T8 符号链接镜像 --check-image rc=1" "$?" "1"
+grep -q "镜像文件不能是符号链接" "${T8D}/link.out"
+eq "T8 符号链接镜像 提示原因" "$?" "0"
+# 父目录是符号链接、最终组件是普通文件 → 不在此列（readlink -f 规范化父目录后照常通过，不误伤）
+mkdir -p "${T8D}/real" && cp -f "${FIX_GOOD}" "${T8D}/real/good.img"
+ln -sfn "${T8D}/real" "${T8D}/linkdir"
+bash "${SCRIPT}" --check-image --image "${T8D}/linkdir/good.img" >/dev/null 2>&1
+eq "T8 父目录是符号链接（最终组件普通文件）--check-image rc=0" "$?" "0"
 bash -n "${SCRIPT}"
 eq "T8 bash -n 语法" "$?" "0"
 
