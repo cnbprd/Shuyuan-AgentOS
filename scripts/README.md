@@ -130,6 +130,8 @@ pwsh -File scripts/qemu-smoke-test-loongarch.ps1
 
 脚本会复制镜像、注入一次性的 `shuyuan_verify` 服务与 `shuyuan_verify.sh`，按正确盘序 `updater → system → vendor → userdata` 启动，并从 `userdata` 镜像读回 `shuyuan_status.log`、`shuyuan_demo.log` 与 `shuyuan_selinux.log`。判定不只查 `final=done`，还要求每层 `ret=0`、`status_rc=0`、`demo_rc=0`、授权 `verdict=0`、协作派发与任务收口状态一致；启用 SELinux 后 `Publish` 行可能不进内核日志，此时以 SAMgr 查询 `present=1` 为准。默认超时 150s（启用策略后服务启动点从 11.8s 推迟到 24.6s，验证脚本自身还要 `sleep 25`）。若镜像里已预置验证脚本（如 enforcing 对照实验，改镜像会破坏标签），用 `SKIP_INJECT=1` 跳过注入；镜像目录可用 `OUT_DIR` 指向替代目录。要求 QEMU 8.1+（`qemu-system-loongarch64`）与 `/usr/share/edk2/loongarch64/QEMU_EFI.fd`。详细移植记录见 [`16-LoongArch64移植记录.md`](16-LoongArch64移植记录.md)，缺陷清单见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md)。
 
+**2026-12-25 深挖漏洞（D1074，CR-047）**：`scripts/loongarch/shuyuan_verify.sh`（`shuyuan_verify.cfg` L9 `uid: root`）旧 L13–32 用 `>`（4 处）/ `>>`（6 处）把 `/data/shuyuan_selinux.log` / `shuyuan_status.log` / `shuyuan_demo.log` 写在 system(1000) 可写的 `/data` 根 → 预置符号链接让 root 截断 / 追加覆写任意文件、悬空链接新建、预置 FIFO 阻塞。现在 `set -C` + 代码行零 `>>` + 每份日志先 `rm -f` 再 `{ … } > 日志` 一次写出（日志名与 `summary=5/5 ready` / `status_rc=0` / `demo_rc=0` 口径不变，上方冒烟脚本与 `qemu-clean-userdata.sh` 不用改）；PoC 与三次一致结果见 [`17-漏洞与Bug审计.md`](17-漏洞与Bug审计.md) CR-047。
+
 ## 构建环境位置
 
 WSL 发行版、安装包与虚拟磁盘统一放在项目内 `wsl/`（`F:\ShuyuanAgent OS\wsl`），已加入 `.gitignore`，不入库：
