@@ -25,6 +25,11 @@ and installation remain unverified.
 （GUI 进程崩溃/被杀后自动重启并重绘当前幕）。该开关只加断言，不修改镜像：
 被引导的安装盘 grub.cfg 内核命令行需带同名参数 sy.ui-kill-test=<同样列表>，
 init.sh 到达对应幕的等待点时自行 kill -9 图形前端一次（测试钩子，正常启动不出现）。
+
+可选 --ui-kill-done-fatal：仅用于验证看门狗兜底 ui_dead_fatal 的 done 分支
+（安装已写后校验通过：记 SY_INSTALL_OK_UI_DEAD、不写失败报告、不自动重启、安全关机）。
+被引导的安装盘 grub.cfg 内核命令行需带 sy.ui-kill-test=done:3（done 幕连杀 3 次 →
+重启用尽）。该模式下走完四幕到 done 后不再做 Tab/Enter 重启，也不跑 stage2。
 """
 import argparse
 import json
@@ -51,6 +56,10 @@ SCREEN_H = 800
 
 class GuiSmokeError(Exception):
     pass
+
+
+class _DoneFatalHandled(Exception):
+    """Internal: the --ui-kill-done-fatal branch already collected its checks."""
 
 
 def fail(msg):
@@ -472,6 +481,25 @@ def execute(args):
         print("install progress samples: %s" % prog_seen, flush=True)
         if not done:
             fail("install did not reach done scene within %ss; serial tail:\n%s" % (args.install_timeout, sess.serial_tail(50)))
+        if args.ui_kill_done_fatal:
+            # done 幕连杀 3 次 → 重启用尽 → ui_dead_fatal 的 done 分支：
+            # 安装已写后校验通过，只记 SY_INSTALL_OK_UI_DEAD 并安全关机，不写失败报告、不自动重启。
+            if not sess.wait_for("SY_UI_DEAD_FATAL scene=done restarts=2", 90):
+                fail("ui_dead_fatal(done) not reached; serial tail:\n" + sess.serial_tail(50))
+            dt_end = time.time() + 60
+            while time.time() < dt_end and sess.p.poll() is None:
+                time.sleep(0.25)
+            txt = sess.text()
+            checks["done_dead_fatal_logged"] = "SY_UI_DEAD_FATAL scene=done restarts=2" in txt
+            checks["done_dead_fatal_keeps_install_ok"] = "SY_INSTALL_OK_UI_DEAD scene=done" in txt
+            checks["done_dead_fatal_no_reboot_requested"] = "SY_REBOOT_REQUESTED" not in txt
+            checks["done_dead_fatal_no_failure_report"] = "SY_LOG_SAVED" not in txt
+            checks["done_dead_fatal_no_install_fail"] = "SY_INSTALL_FAIL" not in txt
+            checks["done_dead_fatal_three_kills"] = txt.count("SY_UI_SELFTEST_KILL scene=done ") == 3
+            checks["done_dead_fatal_restarted_twice"] = txt.count("SY_UI_RESTARTED scene=done ") == 2
+            checks["done_dead_fatal_qemu_powered_off"] = sess.p.poll() is not None
+            checks["done_dead_fatal_no_stay_scene"] = "SY_UI_STATE scene=stay" not in txt
+            raise _DoneFatalHandled()
         if "done" in kill_list:
             # 自测钩子在 done 幕等待点杀过图形前端：等看门狗重启并重绘“大政归位”后再截图/按键。
             wd_end = time.time() + 30
@@ -512,6 +540,8 @@ def execute(args):
                 checks["ui_selftest_kill_" + sc] = ("SY_UI_SELFTEST_KILL scene=%s " % sc) in snapshot_text
                 checks["ui_watchdog_restarted_" + sc] = ("SY_UI_RESTARTED scene=%s " % sc) in snapshot_text
             checks["ui_watchdog_no_dead_fatal"] = "SY_UI_DEAD_FATAL" not in snapshot_text
+    except _DoneFatalHandled:
+        pass
     except GuiSmokeError as exc:
         fatal = str(exc)
     finally:
@@ -528,6 +558,11 @@ def execute(args):
         print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
     if not all(checks.values()):
         return 1
+
+    if args.ui_kill_done_fatal:
+        print("UI_DONE_FATAL_SMOKE_OK (watchdog dead_fatal at done scene: install kept verified, safe poweroff, "
+              "no auto-reboot; QEMU closed loop only; 3A6000 real-board unverified)", flush=True)
+        return 0
 
     if args.skip_stage2:
         print("GUI_SMOKE_STAGE1_OK (stage2 skipped; QEMU flow only, 3A6000 real-board boot unverified)", flush=True)
@@ -555,6 +590,9 @@ def main(argv=None):
     ap.add_argument("--ui-kill-test", default=None,
                     help="comma list of scenes (disks,confirm,done,fail) whose watchdog restart is asserted; "
                          "the booted USB must carry the same sy.ui-kill-test=<list> on its kernel cmdline")
+    ap.add_argument("--ui-kill-done-fatal", action="store_true",
+                    help="assert the watchdog's ui_dead_fatal branch at the done scene (SY_INSTALL_OK_UI_DEAD + "
+                         "safe poweroff, no report, no auto-reboot); the booted USB needs sy.ui-kill-test=done:3")
     args = ap.parse_args(argv)
     try:
         return execute(args)
