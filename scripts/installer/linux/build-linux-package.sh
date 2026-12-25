@@ -31,7 +31,7 @@ fi
 
 SRC_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "${SRC_DIR}/../../.." && pwd -P)"
-VERSION="2.3.0"
+VERSION="2.3.1"
 NAME="shuyuan-usb-maker-linux-v${VERSION}"
 command -v realpath >/dev/null 2>&1 || fail "缺少 realpath"
 if [[ -n "$RAW_OUT" ]]; then

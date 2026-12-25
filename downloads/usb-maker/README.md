@@ -4,6 +4,8 @@
 
 四端启动警告弹窗与写入前提醒弹窗均已加入上机启动提示：**在龙芯 3A6000 主板固件中关闭 Secure Boot（安全启动）与 CSM（兼容模式），启动模式设为 UEFI only，启动菜单选择带 `UEFI:` 前缀的 U 盘**。
 
+> **2026-12-26 重打包（二十）**：**Linux / macOS 铸简台升 v2.3.1（三端版本口径统一）+ 下载物换 v2.3.1 包**：D1082 把 Windows 升到 v2.3.1 后 Linux / macOS 仍停在 v2.3.0，三端版本号又对不上。本轮把 Linux（`shuyuan-usb-maker.sh` 头注释 + `VERSION`、`build-linux-package.sh` `VERSION`、`test-zhuojian-flow.sh` T8 / T9 断言）与 macOS（`ShuyuanUsbMaker.app` 主脚本头注释 + `VERSION`、`Info.plist` 两处、`build-macos-package.py` `VERSION` / 输出名 / `使用说明.txt` 首行、`test-zhuojian-flow.sh` T9 / T10 断言）统一升到 **v2.3.1**（功能同 v2.3.0，仅版本口径 + 重打包）；`--version` 输出 `shuyuan-usb-maker (Linux) 2.3.1` / `shuyuan-usb-maker (macOS) 2.3.1`。无头流程测试回归：Linux **129 PASS / 0 FAIL**、macOS **133 PASS / 0 FAIL**（仍为 mock zenity / mock osascript + 设备函数桩，未真实桌面 / 真实 macOS 实测）。重打包：`shuyuan-usb-maker-linux-v2.3.1.tar.gz`（56,224 B / SHA-256 `3e71d1a9…55eb`，包内 `VERSION="2.3.1"`、README 同步 v2.3.1）、`shuyuan-usb-maker-macos-v2.3.1.zip`（131,015 B / SHA-256 `b72fe6e3…9011`，9 条目、可执行位 755 保留、解包脚本 / plist / Perl 校验器与工作树同字节、`Info.plist` 两处 2.3.1、`使用说明.txt` 首行 v2.3.1）。`downloads/usb-maker/` 移除 v2.3.0 两包（归档保留在 `release/installer/{linux,macos}/`），[`SHA256SUMS`](SHA256SUMS) 重建（5 条，`sha256sum -c` 5 OK）。Windows exe 未改（仍 `f3630cfc…798e`）；OpenHarmony HAP 未重建（仍 v2.1.1，无 DevEco/hvigor 工具链）。另：D1082 文档遗留的 16 处未替换模板占位符（`CHANGELOG.md` / 31 号 / 45 号）已按 D1082 实测值回填。
+
 > **2026-12-26 重打包（十九）**：**Windows「铸简台」界面口径对齐 Linux / macOS（升 v2.3.1）+ 四端下载物集中到 `downloads/usb-maker/` 一个目录**：Windows `YingshiForm` 自绘四幕向导的步骤标题、提示语、按钮、选盘展示与诊断码逐条对齐 Linux（zenity）/ macOS（osascript）「铸简台」：① 页头主标题 `枢元启动盘制作 · 铸简台`；② 四幕标题 `第一步 · 选择 U 盘（选玉）` / `第二步 · 选择安装镜像（验卷）` / `第三步 · 开始制作（铭刻）` / `第四步 · 制作完成（封验）` 并配同口径副文；③ 选盘幕只列 USB 整盘（型号 / 约 X GB · 序列号），**不再显示盘符、不再画系统盘/非 U 盘锁定灰卡**（与 Linux / macOS「系统盘与其他非 U 盘不显示」同口径），单盘预选、多盘必须点选，过小盘保留「容量不足 · 不可选」灰卡，按钮【安全退出】【刷新】【下一步 · 选好了】（未选盘置灰）；④ 验卷幕通过显示「已找到安装镜像：/ 文件名（约 X）/ 镜像检查通过，可以用于制作启动盘。」，坏镜像显示「这个安装镜像不完整或已损坏。/ 请重新下载安装包，或选择另一个镜像文件。（文件：…）」，按钮【安全退出】【选择其他镜像…】【用这个镜像】（坏镜像 / 校验中置灰），去掉【上一步】；⑤ 确认幕朱砂卡「将清空这只 U 盘的全部数据，而且无法恢复：」+「U 盘：… / 镜像：…」+「点【止 · 取消】不会写入任何数据。确定开始制作吗？」，按钮【止 · 取消】【准 · 开始制作】，默认焦点【止 · 取消】（回车 / Esc 都是取消，另附两行 Windows 键盘说明）；⑥ 制作中「铭刻 · 正在写入并校验，通常需要几分钟。」+「请勿拔出 U 盘，也不要关闭本窗口……」；⑦ 完成幕「启动盘已就绪，请拔出 U 盘。」+「下一步：把 U 盘插到 3A6000 上，开机时选择从 U 盘启动，就能进入枢元安装程序。（若主板设置里开着“安全启动”，请先把它关掉。）」，按钮【再做一个】【完成】；⑧ 失败页四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】（默认【安全退出】），文案「诊断码：Exx（可交客服查看）」，新增 `E10`（工具文件可能被替换 / 位置不安全 / 完整性无法确认 / 摘要不符，拒绝提权写入）；⑨ 顺带修掉鼠标命中按 `cardRects[i]` 取 `disks[i]` 的潜在下标错位（改按 `DiskInfo.Index` 的 `cardDiskIds`）；版本 2.3.0 → **2.3.1**（`AssemblyVersion` / `FileVersion` 2.3.1.0、窗口标题 / 启动日志 / `--version` 同步）。**下载物集中**：Windows exe + `.sha256`、`run-unblocked.cmd`、Linux tar.gz + `.sha256`、macOS zip + `.sha256`、OpenHarmony HAP + `.sha256`、本说明全部在 `downloads/usb-maker/` 一个目录；新增 [`SHA256SUMS`](SHA256SUMS)（5 条汇总，`sha256sum -c` 全 OK）；`.gitignore` 末尾加 `!downloads/usb-maker/*.tar.gz` 例外让 Linux 包入库。验证：`zhuojian-live-smoke.ps1` 重写（回车推进 + 确认幕往返逐字节一致 + Esc 退出；当前会话 `PostMessage WM_LBUTTONDOWN/UP` 点击对旧 v2.3.0 exe 同样无效，判定为会话桌面环境问题、非本次回归）真窗实拍 4 图（`release/installer/zhuojian-live/`）；`--zhuojian-preview` 8 图重出（`release/installer/zhuojian-preview/`）；`d1082_verify.sh` **132 PASS / 0 FAIL** ×3 一致。**不是真实 U 盘写入，未自动点 UAC**。
 
 > **2026-12-25 重打包（十八）**：安全加固 D1081（仅 Windows `ImageValidator` + Linux 端 `verify_image`）——**镜像校验口径统一 + 五端一致性回归**：Windows `ImageValidator` 原先比共享校验器（`scripts/installer/common/shuyuan-verify-image.py` / `.pl`）少若干硬性检查，构造过的镜像可以在 Windows 显示「镜像正常」而在 Linux/macOS 被拒。补齐：① MBR 四个槽位至少一个 0xEE 保护分区表项；② 主头 `revision==0x00010000`、保留字段（offset 20..23）全零；③ 分区表项语义（新 `ValidatePartitions`：非空项唯一 GUID 非零且不重复、`first<=last`、落在 `first_usable..last_usable` 内、排序后互不重叠、至少一个有效项，文案逐字对齐 py `_validate_partitions`）；④ 备份头 `revision` / 保留字段 / 磁盘 GUID 与主头一致；⑤ 镜像路径与 `.sha256` 是符号链接/重解析点直接拒绝（新 `IsReparsePoint`，`File.GetAttributes & ReparsePoint`，只判最终组件，判定在 `File.Exists` 之前，悬空链接也报「不能是符号链接」）；⑥ `.sha256` 改读最多 4098 字节取首行，首行 >4096 字节拒（与 py `readline(MAX_SIDECAR_LINE+2)` 同口径）；⑦ 校验结束后复核镜像仍存在且长度未变（弱化版替换检测，py 是 fstat 身份 + 路径 inode 复核）。Linux「铸简台」`verify_image()` 原先 `readlink -f` 直接把符号链接镜像解析成目标继续校验（34 例基线里 `40-symlink-valid` 五端仅 linux=0 放行）→ 在 `readlink -f` 之前加 `[[ -L "${IMAGE}" ]]` 拒绝（只判最终组件，父目录里的符号链接照常规范化）。新增 `scripts/installer/tests/gen-gpt-fixtures.py`（37 个 1 MiB GPT fixture：4 accept［合法基线、sidecar 匹配、0xEE 放第 2 槽位、硬链接］/ 33 reject［含 12 个旧 Windows 放行的结构性变异、40 镜像符号链接、41 sidecar 符号链接、42 sidecar 首行 5065 字节］）与 `scripts/installer/tests/cross-validator-parity.sh`（WSL 下一次驱动五端：Windows exe 经 interop + Python + Perl + Linux 铸简台 + macOS 铸简台，逐 fixture 比退出码）。验证：旧 exe（`68f3490f…c93e`，37 例基线）**24 OK / 13 DIVERGE**（11–13、17–21、31–33、39、42 全部 win=0 放行而其余四端=1）→ 新 exe **`SUMMARY total=37 ok=37 diverge=0`**；新 exe 校验正式镜像 `shuyuan-install-usb.img` rc=0、d1080 合法 fixture rc=0；Linux `test-zhuojian-flow.sh` **129 PASS / 0 FAIL**（T8 新增 3 条符号链接用例）；`d1081_verify.sh` **77 PASS / 0 FAIL** ×3 逐字节一致。重打包：exe 109,568 → **112,128 B**，sha256 `68f3490f…c93e` → `90640399da2b6318d0310f4adf396ddf364fd15a89cae9df72f80a02c8f1d1bd`（`.sha256` 与 `release/installer/windows/` 同步；版本号仍 v2.3.0）；Linux 包 `shuyuan-usb-maker-linux-v2.3.0.tar.gz` 54,732 → **56,030 B**，sha256 `827f4f1c…15a9` → `f3e51acb6b6dfd6146c4cda1b63e1397445916c53ac7a8cbd1783fa0182a46bd`（包内主脚本 69,228 B / 1472 行 / `02305e17…4546`）；macOS zip、OpenHarmony HAP 未重建。**不是真实 U 盘写入；本机无创建 NT 符号链接权限，链接分支用 WSL 符号链接（NTFS 重解析点）验证**。
@@ -46,8 +48,8 @@
 | :--- | :--- | :--- | :--- |
 | Windows x64 | [`shuyuan-usb-maker.exe`](shuyuan-usb-maker.exe) | v2.3.1 · 112,128 B | WinForms 主程序；默认进入“铸简台”四幕小白向导（`--classic` 用原表单），界面口径与 Linux / macOS 一致（选盘只列 U 盘 + 序列号、验卷【用这个镜像】、【第四步 · 制作完成（封验）】、失败页默认【安全退出】），嵌入枢元主标图标 |
 | Windows | [`run-unblocked.cmd`](run-unblocked.cmd) | — | 解除下载锁定（SmartScreen）后启动 |
-| Linux | [`shuyuan-usb-maker-linux-v2.3.0.tar.gz`](shuyuan-usb-maker-linux-v2.3.0.tar.gz) | v2.3.0 · 56,030 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
-| macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.0.zip`](shuyuan-usb-maker-macos-v2.3.0.zip) | v2.3.0 · 130,989 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
+| Linux | [`shuyuan-usb-maker-linux-v2.3.1.tar.gz`](shuyuan-usb-maker-linux-v2.3.1.tar.gz) | v2.3.1 · 56,224 B | Bash + zenity「铸简台」四幕小白向导（`--gui`）+ `pkexec` 提权 + 失败页【保存诊断】；含 `.desktop` 与安装脚本 |
+| macOS 11+ | [`shuyuan-usb-maker-macos-v2.3.1.zip`](shuyuan-usb-maker-macos-v2.3.1.zip) | v2.3.1 · 131,015 B | `ShuyuanUsbMaker.app`（Bash + osascript「铸简台」四幕小白向导 + 失败页【保存诊断】+ Perl 校验器），未签名未公证 |
 | OpenHarmony | [`shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap`](shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap) | v2.1.1 · 252,279 B | 未签名调试 HAP（DevEco 26.0.1 编译），OTG + USB Mass Storage (BOT) 写入 |
 
 四端下载物全部集中在 `downloads/usb-maker/` 这一个目录：Windows exe + `.sha256`、`run-unblocked.cmd`、Linux tar.gz + `.sha256`、macOS zip + `.sha256`、OpenHarmony HAP + `.sha256`、本说明，以及汇总清单 [`SHA256SUMS`](SHA256SUMS)（5 条：四端下载物 + `run-unblocked.cmd`；`sha256sum -c SHA256SUMS` 一次校验全部）。
@@ -57,10 +59,10 @@
 | 文件 | SHA-256 |
 | :--- | :--- |
 | `shuyuan-usb-maker.exe`（v2.3.1） | `f3630cfc69354d2607d504cecdde6a451a81ebd65752fdba1dc3580b0618798e` |
-| `shuyuan-usb-maker-linux-v2.3.0.tar.gz` | `f3e51acb6b6dfd6146c4cda1b63e1397445916c53ac7a8cbd1783fa0182a46bd` |
-| `shuyuan-usb-maker-macos-v2.3.0.zip` | `828234b6582909ea79233330ff8b63b9e76d036ec74426d4fd76eba2ce1f07c9` |
+| `shuyuan-usb-maker-linux-v2.3.1.tar.gz` | `3e71d1a93574735807d23d56b84850f289b617d2893955ae18242231140d55eb` |
+| `shuyuan-usb-maker-macos-v2.3.1.zip` | `b72fe6e325ed4827c46b79797cbc58d260301580af957f42893b26b15ebf9011` |
 | `shuyuan-usb-maker-openharmony-v2.1.1-unsigned.hap` | `ff27e80098cdf3b0fec740d4d836adf352b403052d23a7b5bbfaba36125eaa22` |
-| `SHA256SUMS`（汇总清单本身） | `0fb12e8867a0b6df1763663959eef2039c5199193272b67bf7dd042a7ff9dde3` |
+| `SHA256SUMS`（汇总清单本身） | `ecadb81e442016a71e148bd0172438cb0511b589b5f0820107654875f2af3def` |
 
 校验下载是否完整：
 
@@ -71,12 +73,12 @@ Get-FileHash .\shuyuan-usb-maker.exe -Algorithm SHA256
 
 ```bash
 # Linux / macOS
-sha256sum -c shuyuan-usb-maker-linux-v2.3.0.tar.gz.sha256
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.0.zip.sha256
+sha256sum -c shuyuan-usb-maker-linux-v2.3.1.tar.gz.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.1.zip.sha256
 sha256sum -c SHA256SUMS   # 一次校验本目录 5 个下载物（WSL / Linux / Git Bash）
 ```
 
-- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.3.1（Windows）/ v2.3.0（Linux、macOS）尚未创建 Release（OpenHarmony 停在 v2.1.1）。
+- 已发布 GitHub Release（旧版）：`usb-maker-v2.0.5`（Windows）、`usb-maker-v2.1.1`（Linux / macOS / OpenHarmony）；更早归档：`usb-maker-v2.0.4`、`usb-maker-v2.1.0`。v2.3.1（Windows / Linux / macOS）尚未创建 Release（OpenHarmony 停在 v2.1.1）。
 
 ## 各平台用法
 
@@ -99,12 +101,12 @@ v2.3.1 更新（D1082）：铸简台界面口径对齐 Linux / macOS（页头「
 
 v2.1.1 更新：铸简台设为默认入口（`--classic` 回原表单）；制作中“铭刻”幕加太极微动（120 ms 定时器仅该幕推进）；失败页新增【保存诊断】（本地 `%LOCALAPPDATA%\ShuyuanUsbMaker\diag\zhuojian-<时间>.txt`）；新增 `--no-elevate` 仅用于界面冒烟（真正写入仍被 `StartWrite()` 管理员检查拦下，E01）；exe 100,864 B / SHA-256 `8bdcee9a…`；`zhuojian-live-smoke.ps1` 真实窗体抓图验证（真机 aigo U312 自动选中、系统盘锁定、点【下一步】进镜像幕、Esc 关窗 exit=0）。v2.1.0：新增 `--zhuojian`「铸简台」四幕向导（`YingshiForm` 自绘 980×660；`DiskEnumerator.GetLockedDisks` 灰置展示系统盘/非 U 盘；`--zhuojian-preview` 离屏预览）；写入强制读回校验、默认焦点【止】、失败白话化 + 诊断码；默认启动仍是原表单。v2.0.6：重打包 2026-12-21 源码加固——`ImageValidator` 补齐 GPT 备份头（`alternateLBA == 1`、备份可用区/分区项数量/大小/`entriesCrc` 与主头一致）与备份分区表项数组（CRC32 + 字节等于主分区表项）校验；`DiskEnumerator.GetSystemDiskIndex` 查询失败不再返回 `-1`，USB 枚举失败界面明示并禁用写入；`UsbWriter` 卷打开/锁定/卸载失败直接抛错，按源长度封顶写入并边写边校验源 SHA-256。v2.0.5：弹窗加入关闭 Secure Boot 与 CSM 提示。v2.0.4：启动警告与写入前提醒均为显式选项弹窗，写入前提醒列出目标磁盘/镜像/模式/读回校验与刷新分区表选项。v2.0.3：启动图形界面即请求 UAC，点击“开始”不再重启。v2.0.2：嵌入枢元主标图标。v2.0.1：修复无盘符 U 盘写入被拒。
 
-### Linux（v2.3.0）
+### Linux（v2.3.1）
 
 ```bash
-sha256sum -c shuyuan-usb-maker-linux-v2.3.0.tar.gz.sha256
-tar -xzf shuyuan-usb-maker-linux-v2.3.0.tar.gz
-cd shuyuan-usb-maker-linux-v2.3.0
+sha256sum -c shuyuan-usb-maker-linux-v2.3.1.tar.gz.sha256
+tar -xzf shuyuan-usb-maker-linux-v2.3.1.tar.gz
+cd shuyuan-usb-maker-linux-v2.3.1
 ./install.sh                 # 安装到 ~/.local，不需要 root
 shuyuan-usb-maker --gui      # 铸简台四幕向导（需要 zenity）；无 zenity 自动回退终端
 ```
@@ -114,18 +116,18 @@ shuyuan-usb-maker --gui      # 铸简台四幕向导（需要 zenity）；无 ze
 - **【保存诊断】（v2.3.0）**：把版本 / 诊断码 / 白话原因 / 原始失败原因（工程细节）/ 所选 U 盘型号·容量·身份串 / 镜像路径·大小·SHA-256 / 日志最近 60 行写到本机 `$XDG_STATE_HOME/shuyuan-usb-maker/diag/zhuojian-<时间>.txt`（默认 `~/.local/state/...`，权限 `600`，同名自动加后缀，只写本地、不自动上传），弹窗只显示保存路径；目录不可写或是符号链接时 fail-closed（不跟随链接、不留半成品）并白话提示“没能保存诊断文件”+ 诊断码，随后回到失败页可继续选。
 - 命令行（保留）：`--list`、`--check-image --image <img>`、`--device /dev/sdX --image <img> --dry-run`、`--verify/--no-verify`、`--yes`、`--allow-non-usb`、`--log`、`--version`；内部参数 `--verify-py <path>`、`--verify-py-sha <64位hex>`（提权启动器注入的快照校验器与摘要，root 侧复核后才运行，直调缺摘要/错摘要/非 root 属主/符号链接一律拒绝）。
 - 安全校验（图形与命令行同一套函数）：整盘、拒绝 loop/ram/zram/sr/dm/md/nbd、默认仅 USB、拒绝已挂载/swap/LVM/LUKS/RAID/ZFS/BCache、排除 `/ /boot /boot/efi /home /usr /var` 根盘、容量 ≥ 4 GiB、镜像不在目标盘上；`--expect-device-id/--expect-sha/--expect-size` 把确认时的快照交给提权子进程复核；写入后 `partprobe`/`sgdisk` 检查 p1 `EF00`。
-- 测试：`test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩，T1–T13）**129 PASS / 0 FAIL**（D1081 在 T8 新增 3 条：镜像本身是符号链接 rc=1、提示 `镜像文件不能是符号链接`、父目录是符号链接不影响 rc=0；D1068 改写 T13 为 O_NOFOLLOW 接收器 12 条：7 静态［O_NOFOLLOW 不 O_CREAT 打开、fstat 复核属主/普通文件、fchmod 0600、FD_CLOEXEC、旧 `exec 9>>` 已移除 0 处、`log()` 写 `>&"${LOG_FD}"`、EXIT trap 含 `log_sink_close`］+ 5 行为级［root 下：属主不是 PKEXEC_UID 丢弃、调用者普通文件被接受并拿动态管道 fd（≥10）/ 接收器 chmod 600、日志经接收器落盘可见、校验后换符号链接 victim 不被追加且权限不变］；v2.3.0 新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写；D1061 新增 T12 提权链 19 条：`/bin/bash -c` 固定启动器、摘要参数、`pathok`、`h1/h2` 复核、`E10`、`sy-elev.*) trap` 等 + 启动器 `bash -n`）；**未在真实 Linux 桌面 + 真 U 盘实测 GUI/写入，zenity 弹窗外观与按钮行为待真机验证**。
+- 测试：`test-zhuojian-flow.sh`（mock zenity 队列 + 设备函数桩，T1–T13）**129 PASS / 0 FAIL**（D1081 在 T8 新增 3 条：镜像本身是符号链接 rc=1、提示 `镜像文件不能是符号链接`、父目录是符号链接不影响 rc=0；D1068 改写 T13 为 O_NOFOLLOW 接收器 12 条：7 静态［O_NOFOLLOW 不 O_CREAT 打开、fstat 复核属主/普通文件、fchmod 0600、FD_CLOEXEC、旧 `exec 9>>` 已移除 0 处、`log()` 写 `>&"${LOG_FD}"`、EXIT trap 含 `log_sink_close`］+ 5 行为级［root 下：属主不是 PKEXEC_UID 丢弃、调用者普通文件被接受并拿动态管道 fd（≥10）/ 接收器 chmod 600、日志经接收器落盘可见、校验后换符号链接 victim 不被追加且权限不变］；v2.3.0 新增 T9 保存诊断、T10 目录不可写、T11 符号链接目录拒写；D1061 新增 T12 提权链 19 条：`/bin/bash -c` 固定启动器、摘要参数、`pathok`、`h1/h2` 复核、`E10`、`sy-elev.*) trap` 等 + 启动器 `bash -n`）；**未在真实 Linux 桌面 + 真 U 盘实测 GUI/写入，zenity 弹窗外观与按钮行为待真机验证**。D1083（2026-12-26）升 v2.3.1 后保持 **129 PASS / 0 FAIL**（T8 `--version` == `shuyuan-usb-maker (Linux) 2.3.1`、T9 诊断含 `版本: 2.3.1`）。
 - 详见 [`scripts/installer/linux/README.md`](../../scripts/installer/linux/README.md)。
 
-### macOS 11+（v2.3.0）
+### macOS 11+（v2.3.1）
 
-1. 解压 `shuyuan-usb-maker-macos-v2.3.0.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
+1. 解压 `shuyuan-usb-maker-macos-v2.3.1.zip`，将 `ShuyuanUsbMaker.app` 拖入“应用程序”（或直接双击）。
 2. 首次打开未签名应用：右键 → 打开 → 确认打开；或执行 `xattr -dr com.apple.quarantine ShuyuanUsbMaker.app`。
 3. **铸简台四幕（双击即进入）**：**选择 U 盘**（选玉；`choose from list` 只列 `diskutil list external physical` 的外接物理整盘，列表只显示“型号 — 容量”，`/dev/diskN` 不进弹窗；只有一个可用盘时默认已选中，多个盘必须自己点选；无盘提示“未发现可用的 U 盘”可点【刷新】）→ **选择安装镜像**（验卷；自动找到 `shuyuan-install-usb.img` 先校验，通过显示“镜像检查通过”，坏了白话提示并可【选择其他镜像…】；校验走内置 Perl 校验器：SHA-256、GPT 主/备头 CRC32、分区表项 CRC32、p1 EF00）→ **开始制作**（铭刻；朱砂警示“将清空这只 U 盘的全部数据，而且无法恢复”，**默认按钮【止 · 取消】**，必须亲自点【准 · 开始制作】；随后 `osascript ... with administrator privileges` 弹系统授权框；**注意：macOS 无实时进度条，授权后同步写入，期间请勿拔出 U 盘或关闭程序**）→ **制作完成**（封验；提权子进程 `diskutil unmountDisk force` + `dd if=镜像 of=/dev/rdiskN bs=1048576` + `sync` + `head -c <镜像字节> /dev/rdiskN | shasum -a 256` 读回比对 + `diskutil list` 检查 `1: EFI EFI` 全通过才显示“启动盘已就绪，请拔出 U 盘”，可【完成】或【再做一个】，随后 `diskutil eject`）。
 4. **失败兜底**：预检（非外接整盘/系统根盘/容量 < 4 GiB/镜像大于盘/镜像在目标盘上/身份变化）或写入、读回、管理员授权失败 → 白话原因 + 诊断码 E01–E10，失败页选项面板（`choose from list`，因 `display alert` 最多三个按钮）四选一【重试】【换一个 U 盘】【保存诊断】【安全退出】（**默认预选【安全退出】**，回车即安全退出）。弹窗不出现 `/dev/diskN`、DD、ISO、GPT、EF00、GRUB、INSTALL、CSM、UEFI、Secure Boot 等工程术语。
 5. **【保存诊断】（v2.3.0）**：写到 `~/Library/Application Support/ShuyuanUsbMaker/diag/zhuojian-<时间>.txt`（`umask 077` + `chmod 600`，同名自动加 `-2`…`-200`，含版本/诊断码/白话原因/原始原因/所选 U 盘身份/镜像路径·大小·SHA-256/日志末 60 行；只写本地、不自动上传，弹窗只显示路径并声明“不会自动上传”），保存后回到失败页；目录不可写或是符号链接时 fail-closed，弹窗“没能保存诊断文件（目录不可写）…请记下诊断码：Exx”。
 6. 命令行（保留）：`--version`、`--list`、`--check-image <image>`；提权入口 `--elevated-write --device --image --log --sha --size --device-id --caller-uid --verify-pl --verify-pl-sha`（必须带确认阶段三份快照 + 校验器摘要；由父进程经 `/bin/bash -c` 快照启动器调用）。
-7. 测试：`test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩，T1–T13）**133 PASS / 0 FAIL**（D1069 改写 T13 为 O_NOFOLLOW 接收器 21 条：9 静态 + 11 行为级［root 下：属主是调用者→`LOG_FILE|9|1`、`probe-line` 经接收器落盘且权限 600、属主 99999→丢弃、启动即悬空链接第一道门拒且目标未新建、打开后换符号链接 victim 不被追加且仍 644、直接喂接收器悬空链接 `rc=0` 不新建文件且 stderr 含 ELOOP 文案］；D1060 起 T1 新增 6 条“提权走 /bin/bash -c 快照启动器”断言；v2.3.0 新增 T10 保存诊断、T11 符号链接目录拒写、T12 目录不可写；T3/T4/T7 失败页改 `list` 应答）；**未在真实 macOS + 真 U 盘上实测 GUI/写入，失败页选项面板 `choose from list`、单按钮“知道了”弹窗、`display alert` 外观、【保存诊断】在 Mac 上落盘与 `do shell script ... with administrator privileges` 授权流程待真机验证**。
+7. 测试：`test-zhuojian-flow.sh`（mock osascript 队列 + 设备函数桩，T1–T13）**133 PASS / 0 FAIL**（D1069 改写 T13 为 O_NOFOLLOW 接收器 21 条：9 静态 + 11 行为级［root 下：属主是调用者→`LOG_FILE|9|1`、`probe-line` 经接收器落盘且权限 600、属主 99999→丢弃、启动即悬空链接第一道门拒且目标未新建、打开后换符号链接 victim 不被追加且仍 644、直接喂接收器悬空链接 `rc=0` 不新建文件且 stderr 含 ELOOP 文案］；D1060 起 T1 新增 6 条“提权走 /bin/bash -c 快照启动器”断言；v2.3.0 新增 T10 保存诊断、T11 符号链接目录拒写、T12 目录不可写；T3/T4/T7 失败页改 `list` 应答）；**未在真实 macOS + 真 U 盘上实测 GUI/写入，失败页选项面板 `choose from list`、单按钮“知道了”弹窗、`display alert` 外观、【保存诊断】在 Mac 上落盘与 `do shell script ... with administrator privileges` 授权流程待真机验证**。D1083（2026-12-26）升 v2.3.1 后保持 **133 PASS / 0 FAIL**（T9 `--version` == `shuyuan-usb-maker (macOS) 2.3.1`、T10 诊断含 `版本: 2.3.1`）。
 8. 详见 [`scripts/installer/macos/README.md`](../../scripts/installer/macos/README.md)。
 
 ### OpenHarmony（v2.1.1，未签名 HAP）

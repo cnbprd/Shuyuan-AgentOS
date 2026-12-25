@@ -361,7 +361,7 @@ eq   "T10 生成 2 份诊断文件（同名加后缀不覆盖）" "$(find "${DIA
 DIAG_FILE="$(find "${DIAG_DIR}" -maxdepth 1 -name 'zhuojian-*.txt' -type f 2>/dev/null | head -n 1 || true)"
 if [[ -n "${DIAG_FILE}" && -f "${DIAG_FILE}" ]]; then ok "T10 诊断文件已生成"; else bad "T10 诊断文件已生成"; DIAG_FILE=/dev/null; fi
 has  "T10 弹窗显示诊断文件名" "$(basename "${DIAG_FILE}")" "${T}/calls.log"
-has  "T10 诊断含版本" "版本: 2.3.0" "${DIAG_FILE}"
+has  "T10 诊断含版本" "版本: 2.3.1" "${DIAG_FILE}"
 has  "T10 诊断含诊断码" "诊断码: E05" "${DIAG_FILE}"
 has  "T10 诊断含白话原因" "白话原因: 读回校验没有通过" "${DIAG_FILE}"
 has  "T10 诊断含原始原因" "原始原因: ERR:读回校验不一致: src=aaaa dst=bbbb" "${DIAG_FILE}"
@@ -464,7 +464,7 @@ fi
 # ---------------------------------------------------------------------------
 # T9 CLI 回归（不依赖 mock osascript；走真实 Perl 校验器）
 # ---------------------------------------------------------------------------
-eq "T9 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (macOS) 2.3.0"
+eq "T9 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (macOS) 2.3.1"
 bash "${SCRIPT}" --check-image "${FIX_GOOD}" >/dev/null 2>&1
 eq "T9 好镜像 --check-image rc=0" "$?" "0"
 bash "${SCRIPT}" --check-image "${FIX_BAD}" >/dev/null 2>&1

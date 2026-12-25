@@ -113,6 +113,13 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 - **实测**：`--version --silent` → `shuyuan-usb-maker 2.1.0`；GPT fixture `--check-image --silent`：合法镜像 rc=0、坏备份头 rc=1（`Start-Process -Wait` 取退出码；注意 PowerShell 直接 `&` 不会等待 GUI 子系统进程，`$LASTEXITCODE` 会是旧值）。新增 `--zhuojian-preview <dir>`（离屏渲染，不提权、不弹窗）导出 7 张 980×660 PNG 到 `release/installer/zhuojian-preview/`：01 选盘（2 个可用盘 + 系统盘/非 U 盘锁定卡片）、02 验卷正常、03 验卷损坏、04 朱砂确认、05 写入 62%、06 完成、07 失败。
 - **边界**：`--zhuojian` 的**真实窗口交互流程**（WMI 卡片回填、UAC、鼠标命中与 hover、后台线程、真实物理 U 盘写入）**未做交互式实测**——本机无物理 U 盘且无法自动点 UAC；预览图与真实界面走同一 `DrawScene` 绘制路径，但数据是伪造的离屏渲染，不等于交互验证。默认启动仍是原表单，旧流程不受影响。
 
+## v2.3.1（D1083）：Linux / macOS 同步升 v2.3.1 + 下载物换 v2.3.1 包 + 文档占位符修复（2026-12-26）
+
+- **背景**：D1082 把 Windows 升到 v2.3.1 后 Linux / macOS 仍 v2.3.0（三端版本口径再次不一致）；另 D1082 文档更新脚本在 3 份文档残留 16 处未替换模板占位符（CS_SHA / SM_SHA / EXE_SHA / SUMS_SHA / PASS_N），且本文件「命令行校验」处 `--version` 注释仍写 2.3.0。
+- **Linux / macOS 升 v2.3.1**（功能同 v2.3.0，仅版本口径与重打包）：Linux `VERSION="2.3.0"` → `"2.3.1"`（头注释 + 打包脚本 `VERSION` + 测试 T8 / T9 断言）；macOS `VERSION` 与头注释、`Info.plist` 两处、`build-macos-package.py`（`VERSION` / 输出名 / `使用说明.txt` 首行）、`test-zhuojian-flow.sh` T9 / T10 断言。无头流程测试：Linux **129 PASS / 0 FAIL**、macOS **133 PASS / 0 FAIL**（mock zenity / mock osascript，未真实桌面 / 真实 macOS 实测）。
+- **重打包**：`shuyuan-usb-maker-linux-v2.3.1.tar.gz` 56,224 B / sha256 `3e71d1a93574735807d23d56b84850f289b617d2893955ae18242231140d55eb`；`shuyuan-usb-maker-macos-v2.3.1.zip` 131,015 B / sha256 `b72fe6e325ed4827c46b79797cbc58d260301580af957f42893b26b15ebf9011`（9 条目、解包脚本与工作树逐字节一致、`--version` → `shuyuan-usb-maker (macOS) 2.3.1`、`使用说明.txt` 首行 v2.3.1）；`downloads/usb-maker/` 移除 v2.3.0 两包（旧包在 `release/installer/{linux,macos}/` 归档），`SHA256SUMS` 重建（493 B / 5 行 / `ecadb81e442016a71e148bd0172438cb0511b589b5f0820107654875f2af3def`）。Windows exe、OpenHarmony HAP 未重建（HAP 仍 v2.1.1）。
+- **文档**：本文件「命令行校验」处 `--version` 注释 2.3.0 → 2.3.1；CHANGELOG / 31 号 / 45 号占位符按 D1082 实测值回填；`downloads/usb-maker/README.md` 重打包（二十）+ 表与 sha 表换 v2.3.1；`scripts/installer/linux/README.md`、`scripts/installer/macos/README.md`、`scripts/README.md` 同步升 v2.3.1。
+
 ## v2.3.1（D1082）：铸简台界面口径对齐 Linux/macOS + 四端下载物集中（2026-12-26）
 
 - **背景**：用户反馈「Windows 版本界面怎么没有和其他版本一致」。对照 Linux（`scripts/installer/linux/shuyuan-usb-maker.sh`，zenity）/ macOS（`ShuyuanUsbMaker.app`，osascript）的「铸简台」：四幕标题有「第一步 · 选择 U 盘（选玉）」等古典副标，Windows 只有「选择 U 盘」；Windows 选盘卡片显示盘符并把系统盘 / 非 U 盘画成锁定灰卡，而 Linux / macOS 只列 USB 整盘、系统盘不显示；Windows 验卷幕有【上一步】、通过后按钮叫【下一步】而非【用这个镜像】、坏镜像文案不同；完成幕、失败页（【换个 U 盘】vs【换一个 U 盘】、【保存诊断】位置）与诊断码 E10 也对不上。本轮**只改 Windows 去对齐 Linux / macOS**（Linux / macOS 源码与 mock 测试一行未动）。
@@ -210,7 +217,7 @@ powershell -ExecutionPolicy Bypass -File scripts\installer\windows\collect-insta
 ```powershell
 .\shuyuan-usb-maker.exe --check-image "F:\ShuyuanAgent OS\release\installer\shuyuan-install-usb.img" --silent
 echo $LASTEXITCODE   # 0=校验通过，1=校验失败
-.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.3.0（不需要管理员权限）
+.\shuyuan-usb-maker.exe --version --silent   # 输出 shuyuan-usb-maker 2.3.1（不需要管理员权限）
 .\shuyuan-usb-maker.exe                      # 默认进入「铸简台」四幕向导（小白版）
 .\shuyuan-usb-maker.exe --classic            # 原 WinForms 表单（Rufus 风格）
 .\shuyuan-usb-maker.exe --zhuojian-preview .\zj-preview   # 离屏导出 8 张预览 PNG（不提权）

@@ -5,7 +5,7 @@
 
 - 从 assets/brand/logo/shuyuan-logo-primary-hero-dark-1024.png 生成 .icns；
 - 同步 common/shuyuan-verify-image.pl 到 app Resources；
-- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.0.zip（并在 zip 中保留可执行位），
+- 生成 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.1.zip（并在 zip 中保留可执行位），
   同时写入 .sha256 与 release/installer/macos/ 副本。
 """
 from __future__ import annotations
@@ -25,11 +25,11 @@ REPO_ROOT = HERE.parents[2]
 APP_SRC = HERE / "ShuyuanUsbMaker.app"
 COMMON_PL = REPO_ROOT / "scripts" / "installer" / "common" / "shuyuan-verify-image.pl"
 LOGO = REPO_ROOT / "assets" / "brand" / "logo" / "shuyuan-logo-primary-hero-dark-1024.png"
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 OUT_DIR = REPO_ROOT / "downloads" / "usb-maker"
 RELEASE_DIR = REPO_ROOT / "release" / "installer" / "macos"
 
-README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.3.0（铸简台）
+README_TXT = """枢元 OS 安装 U 盘制作工具 — macOS 版 v2.3.1（铸简台）
 
 首次打开（未签名/未公证，Gatekeeper 可能拦截）：
   方法 A：在访达中右键点击 ShuyuanUsbMaker.app → 打开 → 在弹窗中再点“打开”。

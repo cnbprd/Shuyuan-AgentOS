@@ -1,18 +1,18 @@
-# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.3.0「铸简台」）
+# 枢元 OS 安装 U 盘制作工具 — macOS 版（v2.3.1「铸简台」）
 
-把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + osascript 弹窗 + `diskutil` + `dd`），v2.2.0 起图形入口改为**「铸简台」四幕小白向导**（选玉 → 验卷 → 铭刻 → 封验），与 Windows v2.1.1、Linux v2.3.0 同一套白话流程；**v2.3.0 失败页新增【保存诊断】**（本地诊断文件，权限 600，不上传），写入安全逻辑与提权快照机制沿用 v2.1.2。
+把 `shuyuan-install-usb.img` 以 **GPT + UEFI (non-CSM) + DD raw** 模式写入整块 U 盘，供龙芯 3A6000 主板 UEFI 启动枢元安装器。应用形态为原生 `ShuyuanUsbMaker.app`（bash + osascript 弹窗 + `diskutil` + `dd`），v2.2.0 起图形入口改为**「铸简台」四幕小白向导**（选玉 → 验卷 → 铭刻 → 封验），与 Windows v2.1.1、Linux v2.3.0 同一套白话流程；**v2.3.0 失败页新增【保存诊断】**（本地诊断文件，权限 600，不上传），写入安全逻辑与提权快照机制沿用 v2.1.2；**v2.3.1 版本口径对齐 Windows v2.3.1**（功能同 v2.3.0，仅版本号 + 重打包）。
 
 ## 下载与首次打开
 
 从仓库 `downloads/usb-maker/` 获取：
 
-- `shuyuan-usb-maker-macos-v2.3.0.zip`（130,989 B）
-- `shuyuan-usb-maker-macos-v2.3.0.zip.sha256`（SHA-256 `828234b6582909ea79233330ff8b63b9e76d036ec74426d4fd76eba2ce1f07c9`）
+- `shuyuan-usb-maker-macos-v2.3.1.zip`（131,015 B）
+- `shuyuan-usb-maker-macos-v2.3.1.zip.sha256`（SHA-256 `b72fe6e325ed4827c46b79797cbc58d260301580af957f42893b26b15ebf9011`）
 
 校验（macOS 自带 `shasum`）：
 
 ```bash
-shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.0.zip.sha256
+shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.1.zip.sha256
 ```
 
 解压后把 `ShuyuanUsbMaker.app` 拖到“应用程序”（或任意目录）。本应用**未做 Apple 开发者签名和公证**，首次打开时 Gatekeeper 可能提示“无法验证开发者”：
@@ -57,7 +57,7 @@ shasum -a 256 -c shuyuan-usb-maker-macos-v2.3.0.zip.sha256
 ## 命令行（保留）
 
 ```bash
-ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version          # shuyuan-usb-maker (macOS) 2.3.0
+ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --version          # shuyuan-usb-maker (macOS) 2.3.1
 ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --list             # 列出外接物理整盘
 ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校验镜像（rc=0/1）
 # 提权入口（由 GUI 调用，必须带确认阶段三份快照）：
@@ -82,13 +82,14 @@ ShuyuanUsbMaker.app/Contents/MacOS/shuyuan-usb-maker --check-image <img> # 校�
 
 ```bash
 python3 scripts/installer/macos/build-macos-package.py
-# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.0.zip 及 .sha256，并镜像到 release/installer/macos/
+# 输出 downloads/usb-maker/shuyuan-usb-maker-macos-v2.3.1.zip 及 .sha256，并镜像到 release/installer/macos/
 ```
 
-脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（v2.3.0 zip 已解包复核：9 个条目、`--version` → `shuyuan-usb-maker (macOS) 2.3.0`、`bash -n` rc=0、`Info.plist` 两处 2.3.0 且无 2.2.0、`使用说明.txt` 首行 v2.3.0 且含【保存诊断】、包内脚本/plist 与工作树逐字节一致、脚本 54,147 B mode 755）。
+脚本会从品牌 Logo 生成 `.icns`、同步内置校验器与 `使用说明.txt`，并在 zip 中保留 `Contents/MacOS/shuyuan-usb-maker` 的可执行位（v2.3.1 zip 已解包复核：9 个条目、`--version` → `shuyuan-usb-maker (macOS) 2.3.1`、`bash -n` rc=0、`Info.plist` 两处 2.3.1 且无 2.2.0、`使用说明.txt` 首行 v2.3.1 且含【保存诊断】、包内脚本/plist/Perl 校验器与工作树逐字节一致、脚本 54,183 B mode 755；131,015 B / SHA-256 `b72fe6e3…9011`）。
 
 ## 已测试范围与未实测边界
 
+- **2026-12-26（v2.3.1）**：版本口径对齐 Windows v2.3.1（功能同 v2.3.0，仅版本号、`Info.plist`、使用说明与重打包）：主脚本头注释 + `VERSION`、`Info.plist` 两处、`build-macos-package.py`（`VERSION` / 文档串 / `使用说明.txt` 首行）、`test-zhuojian-flow.sh` T9 / T10 两条版本断言；`test-zhuojian-flow.sh` 保持 **133 PASS / 0 FAIL**；重打包 `shuyuan-usb-maker-macos-v2.3.1.zip` 131,015 B / SHA-256 `b72fe6e325ed4827c46b79797cbc58d260301580af957f42893b26b15ebf9011`。
 - **2026-12-25（D1069 / CR-042）**：提权子进程 `--log` 改 perl 接收器（见上“安全约束”）；`test-zhuojian-flow.sh` T13 改写为 21 条（9 静态：旧 `{ exec 9>>"${f}"; } 2>/dev/null` 已移除 0 处、`sysopen(… O_NOFOLLOW)` 不 `O_CREAT`、fstat 复核 `S_IFREG`/属主 == uid、`chmod(0600, $h)`、`fcntl(F_SETFD, FD_CLOEXEC)`、`exec 9> >("${perl_bin}" -e "${LOG_SINK_PL}" …)`、`log_line` `>&9`、`dd … 2>&9 || dd_rc=$?`、EXIT trap 先 `log_sink_close`；11 行为级［仅 root 下跑，source 后直调］：调用者属主 → `LOG_FILE|9|1`、`probe-line` 经接收器落盘且权限 600、属主 99999 → 丢弃、启动即悬空链接第一道门拒且目标未新建、打开后换符号链接 victim 未被追加且仍 644、直接喂接收器悬空链接 `rc=0` 不新建文件 + stderr 含 `Too many levels of symbolic links`）→ **133 PASS / 0 FAIL**（连跑 3 次一致）；`d1069_verify.sh`（WSL root + `setpriv` uid 1000，旧脚本 = `git show HEAD:` 副本）**88 PASS / 0 FAIL**（连跑 3 次一致）：旧版自然竞争 60 次命中 3–4 次落地 `regular empty file|0:0|644|0`（C `renameat2(RENAME_EXCHANGE)` flipper；perl 进程内 flipper 0/20）、LD_PRELOAD `lstat` 闸门 1/1 放大落地、`shasum` shim 见子进程 fd `9 -> /srv/d1069/logs/u.log`；新版闸门 `TARGET` 不存在 + stderr `无法以 O_NOFOLLOW 打开调用者的日志文件` / `Too many levels of symbolic links` + 脚本照跑 `rc=1`、自然竞争 0/45、子进程只继承 `9 -> pipe:[…]`、接收器日志 fd `fdinfo flags=02502001` 含 `O_CLOEXEC|O_APPEND|O_WRONLY`、正常路径 `wait` 返回即落盘 `600:1000` 含 `FAIL /dev/disk9 不是外接物理整盘`、`--version` / `--check-image`（root 好·坏镜像、非 root）回归；重打包（十六）`shuyuan-usb-maker-macos-v2.3.0.zip` 129,514 → **130,989 B**、sha256 `828234b6582909ea79233330ff8b63b9e76d036ec74426d4fd76eba2ce1f07c9`（包内主脚本 54,147 B / 1184 行 / `07127fa4…72cd`）。**WSL 模拟，不是真实 macOS + osascript 授权框 + 真 U 盘**；perl 5.34 代 macOS 5.30；放大窗口靠 LD_PRELOAD `lstat` 闸门。
 - **2026-12-25（D1063 / CR-036）**：提权子进程 `--log` 由「一次性路径预检」改为「预检后钉 fd 9 + perl fstat 复核」（见上“安全约束”）；`test-zhuojian-flow.sh` 新增 T13 13 条（8 静态：`{ exec 9>>"${f}"; } 2>/dev/null`、perl fstat 行、`"${fd_meta}" != "${uid} 1"`、`exec 9>&-`、`LOG_FD=9`、`log_line` `>&9`、`diskutil list` `>&9`、`dd … 2>&9 || dd_rc=$?`；5 行为级［仅 root 下跑，source 后直调］：调用者属主 → `LOG_FILE|9|1` 且 `probe-line` 落入文件、属主 99999 → `|` 丢弃、校验后 `rm+ln -s victim` 再 `log_line` → victim 仍 `ORIG` 且 644）→ **126 PASS / 0 FAIL**；`d1063_verify.sh`（WSL root；直接以 root 跑 `--elevated-write --device /dev/disk9 --image <fixture> --log /srv/d1063/logs/u.log --sha d173… --size 6308352 --device-id 'node=/dev/disk9|…' --caller-uid 1000 --verify-pl /srv/d1063/pl/shuyuan-verify-image.pl --verify-pl-sha 72602565…`，旧脚本取 `git show HEAD`，uid1000 经 `setpriv` 做 `ln -sfn victim tmp && mv -Tf tmp LOGF`）**34 PASS / 0 FAIL**（连跑 3 次一致）：旧版 OLD-A 起跑 30 ms 后换符号链接 3 次分别 4/5、3/5、4/5 命中（victim 1 行 → 4 行，追加 `INFO 提权写入启动…` / `INFO 镜像校验通过: …（6308352 bytes, SHA-256 d173a88c…）` / `FAIL /dev/disk9 不是外接物理整盘…`，仍 0:0 644）；新版 NEW-A 同 30 ms 换链接 5 次 victim 0 命中且 stderr 5/5 有 `镜像校验通过`、NEW-B 起跑即符号链接 old/new 都 `忽略不安全的日志路径`、NEW-C `/proc/<pid>/fd/9` 先 `…/u.log` 后 `… (deleted)` 且 victim 1 行、NEW-D 正常路径三行日志经 fd 9 落盘 / 属主 1000 / rc=1、NEW-E 旧版正常路径对照；重打包（十三）zip 128,789 B → 129,514 B sha256 `98e16290…`，包内脚本 50,271 B / 1105 行。**WSL 模拟，不是真实 macOS 实测**；`dd` / `diskutil list` 两处 fd 化仅静态断言（WSL 走不到）。
 - **2026-12-25（D1060 / CR-033）**：提权命令改为 `/bin/bash -c` 快照启动器 + 校验器摘要钉死（见上“安全约束”）；`test-zhuojian-flow.sh` T1 新增 6 条断言（走 `/bin/bash -c`、`sy-elev '<脚本>' '<sha>'`、`.app` 内脚本不再直接排首位、校验器快照参数、启动器副本复核、`--verify-pl … --verify-pl-sha "$P4" "$@"` 注入）→ **113 PASS / 0 FAIL**；`d1060_verify.sh`（WSL root + `setpriv` uid1000，`/srv/d1060` 下 1000:1000 的 `.app` 副本，`/bin/sh -c` 模拟 `do shell script`）**37 PASS / 0 FAIL**：旧版恶意校验器（`old_A_malicious_verifier_ran_as_root=1`，marker `euid=0`）与恶意主脚本（`old_B_malicious_script_ran_as_root=1`）被 root 执行复现；新版别人属主 `.app` 99、777 目录 99、确认后换校验器 98、确认后换主脚本 98、符号链接路径 99、组可写目录/文件 99、直调缺摘要/错摘要/非 root 属主/符号链接全拒；调用者自己的 `.app` 与 root 所有（pkg 形态）`.app` 正向通过（日志 `镜像校验通过`），快照目录退出即清。

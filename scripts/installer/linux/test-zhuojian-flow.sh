@@ -310,7 +310,7 @@ eq   "T9 诊断文件只生成 1 份" "$(find "${DIAG_DIR}" -maxdepth 1 -name 'z
 DIAG_FILE="$(find "${DIAG_DIR}" -maxdepth 1 -name 'zhuojian-*.txt' -type f 2>/dev/null | head -n 1 || true)"
 if [[ -n "${DIAG_FILE}" && -f "${DIAG_FILE}" ]]; then ok "T9 诊断文件已生成"; else bad "T9 诊断文件已生成"; DIAG_FILE=/dev/null; fi
 has  "T9 弹窗显示诊断文件路径" "$(basename -- "${DIAG_FILE}")" "${T}/calls.log"
-has  "T9 诊断含版本" "版本: 2.3.0" "${DIAG_FILE}"
+has  "T9 诊断含版本" "版本: 2.3.1" "${DIAG_FILE}"
 has  "T9 诊断含诊断码" "诊断码: E05" "${DIAG_FILE}"
 has  "T9 诊断含白话原因" "白话原因: 读回校验没有通过" "${DIAG_FILE}"
 has  "T9 诊断含原始原因" "原始原因: 读回校验不一致: src=aaaa dst=bbbb" "${DIAG_FILE}"
@@ -424,7 +424,7 @@ fi
 # ---------------------------------------------------------------------------
 # T8 CLI 回归（不依赖 mock zenity）
 # ---------------------------------------------------------------------------
-eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.3.0"
+eq "T8 --version" "$(bash "${SCRIPT}" --version 2>/dev/null)" "shuyuan-usb-maker (Linux) 2.3.1"
 bash "${SCRIPT}" --check-image --image "${FIX_GOOD}" >/dev/null 2>&1
 eq "T8 好镜像 --check-image rc=0" "$?" "0"
 bash "${SCRIPT}" --check-image --image "${FIX_BAD}" >/dev/null 2>&1
