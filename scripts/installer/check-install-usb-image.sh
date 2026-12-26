@@ -18,6 +18,10 @@
 # autorun.inf；模板里其余文件（引导程序、grub 模块、字体、主题…）若镜像内仍是旧版而 efi.img 已更新，
 # 旧版只认被点名的那几个路径不会报错——本版把 efi.img 与 ESP 两棵树整树解出逐路径对比（缺失/多余/
 # 类型/字节），模板文件除被覆盖的 grub.cfg 与删掉的 ramdisk.img 外必须与 efi.img 同字节。
+# D1112 起再核对 p2 的「目录树基线」：p2 由 build-install-usb-image.sh 第 [1/5] 步只产出 /images/ 6 个
+# 镜像、/policy/partition.json、/SHA256SUMS（外加 mke2fs 自动建的 /lost+found）；旧版只按点名路径读内容，
+# p2 里多出来的旧构建残留/备份/额外目录（如 /images/efi.img.old、/backup/）不会被发现——本版用 debugfs
+# 递归枚举 p2 全树，逐路径核对缺失、多余、类型（file/dir/symlink）。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -553,6 +557,141 @@ for n in $RELEASE_IMAGES; do
         bad "p2 /images/$n 实际字节与 release 源不一致：镜像内 $ACT_SZ B $(short_sha "$ACT_SHA") vs 本机 $EXP_SZ B $(short_sha "$EXP_SHA") —— 载荷文件过期/损坏，需重建正式镜像"
     fi
 done
+
+# 6c) 载体目录树基线（D1112）：p2 由 build-install-usb-image.sh 第 [1/5] 步只产出 /images/ 6 个镜像、
+#     /policy/partition.json、/SHA256SUMS（外加 mke2fs 自动建的 /lost+found 目录）；上面 6a/6b 与
+#     partition.json 的核对只按点名路径读内容，p2 里若多出旧构建残留/备份/额外目录（如
+#     /images/efi.img.old、/backup/），旧版不报错。这里用 debugfs ls -p 递归枚举 p2 全树，与构建产物
+#     白名单逐路径核对：缺失、多余、类型（file/dir/symlink）。
+P2TREE_REPORT="$TMP/p2-tree.report"
+python3 - "$TMP/p2.ext4" "$P2TREE_REPORT" <<'PY' || die "p2 目录树枚举脚本失败"
+import subprocess, sys
+img, out = sys.argv[1], sys.argv[2]
+REQUIRED = {
+    "images": "dir",
+    "policy": "dir",
+    "SHA256SUMS": "file",
+    "policy/partition.json": "file",
+    "images/efi.img": "file",
+    "images/system.img": "file",
+    "images/vendor.img": "file",
+    "images/eng_system.img": "file",
+    "images/vmlinux.efi": "file",
+    "images/ramdisk.img": "file",
+}
+OPTIONAL_DIRS = {"lost+found"}
+
+
+def ftype(mode):
+    m = mode & 0o170000
+    if m == 0o040000:
+        return "dir"
+    if m == 0o100000:
+        return "file"
+    if m == 0o120000:
+        return "symlink"
+    return "other(0%o)" % m
+
+
+def dbg_ls(path):
+    r = subprocess.run(["debugfs", "-R", "ls -p " + path, img], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("debugfs ls -p %s 失败: %s" % (path, r.stderr.strip()[:200]))
+    entries = []
+    for line in r.stdout.splitlines():
+        if not line.startswith("/"):
+            continue
+        parts = line.split("/")
+        if len(parts) < 8:
+            sys.exit("debugfs ls -p 输出格式异常: %r" % line)
+        ino = int(parts[1])
+        name = parts[5]
+        # 空目录槽（inode 0 / 空名）：debugfs ls -p 会把目录预分配块里未使用的槽位也打印成
+        # “/0/000000/0/0//0/”（/lost+found 的 16 KiB 预分配块里就有 3 条），不是真实条目，跳过。
+        if ino == 0 or name == "":
+            continue
+        entries.append((ino, int(parts[2], 8), name))
+    return entries
+
+
+found = {}
+seen_dirs = set()
+stack = [""]
+while stack:
+    cur = stack.pop()
+    path = "/" + cur if cur else "/"
+    for ino, mode, name in dbg_ls(path):
+        if name in (".", ".."):
+            continue
+        rel = (cur + "/" + name) if cur else name
+        t = ftype(mode)
+        found[rel] = t
+        if t == "dir" and ino not in seen_dirs:
+            seen_dirs.add(ino)
+            stack.append(rel)
+
+lines = []
+missing = sorted(p for p in REQUIRED if p not in found)
+for p in missing:
+    lines.append("MISSING\t%s\t%s" % (p, REQUIRED[p]))
+extra = sorted(p for p in found if p not in REQUIRED and p not in OPTIONAL_DIRS)
+for p in extra:
+    lines.append("EXTRA\t%s\t%s" % (p, found[p]))
+ntype = 0
+for p in sorted(p for p in REQUIRED if p in found):
+    if found[p] != REQUIRED[p]:
+        ntype += 1
+        lines.append("TYPE\t%s\t%s\t%s" % (p, REQUIRED[p], found[p]))
+for p in sorted(p for p in OPTIONAL_DIRS if p in found):
+    if found[p] != "dir":
+        ntype += 1
+        lines.append("TYPE\t%s\tdir\t%s" % (p, found[p]))
+ndirs = sum(1 for v in found.values() if v == "dir")
+nfiles = sum(1 for v in found.values() if v == "file")
+lf = 1 if "lost+found" in found else 0
+lines.append("SUMMARY\t%d\t%d\t%d\t%d\t%d\t%d\t%d" % (len(found), ndirs, nfiles, len(missing), len(extra), ntype, lf))
+with open(out, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PY
+P2_MISSING_N=0
+P2_EXTRA_N=0
+P2_TYPE_N=0
+P2_FOUND_N=0
+P2_DIRS_N=0
+P2_FILES_N=0
+P2_LF=0
+while IFS=$'\t' read -r kind a b c d e f g; do
+    case "$kind" in
+        MISSING)
+            P2_MISSING_N=$((P2_MISSING_N + 1))
+            bad "p2 缺少构建应当产出的路径（期望 $b）：/$a —— 载荷目录树不完整，需重建正式镜像"
+            ;;
+        EXTRA)
+            P2_EXTRA_N=$((P2_EXTRA_N + 1))
+            bad "p2 含构建产物与 /lost+found 之外的多余条目（$b）：/$a —— 载荷目录树已过期，需重建正式镜像"
+            ;;
+        TYPE)
+            P2_TYPE_N=$((P2_TYPE_N + 1))
+            bad "p2 条目类型与构建产物不符：/$a（期望 $b，实际 $c）"
+            ;;
+        SUMMARY)
+            P2_FOUND_N=$a
+            P2_DIRS_N=$b
+            P2_FILES_N=$c
+            P2_LF=$g
+            ;;
+    esac
+done < "$P2TREE_REPORT"
+if [ "$P2_MISSING_N" -eq 0 ] && [ "$P2_TYPE_N" -eq 0 ]; then
+    ok "p2 载荷目录树齐备：/images（6 个镜像）+ /policy/partition.json + /SHA256SUMS 共 8 个文件 / 2 个目录全部在位（类型一致）"
+fi
+if [ "$P2_EXTRA_N" -eq 0 ]; then
+    if [ "$P2_LF" = 1 ]; then
+        ok "p2 无构建产物与 /lost+found 之外的多余条目（全树 $P2_FOUND_N 项 = $P2_DIRS_N 目录 + $P2_FILES_N 文件；/lost+found 存在，mke2fs 自动创建，允许）"
+    else
+        ok "p2 无构建产物与 /lost+found 之外的多余条目（全树 $P2_FOUND_N 项 = $P2_DIRS_N 目录 + $P2_FILES_N 文件；无 /lost+found，允许）"
+    fi
+fi
 
 debugfs -R "cat /policy/partition.json" "$TMP/p2.ext4" > "$TMP/p2-partition.json" 2>/dev/null || true
 if cmp -s -- "$TMP/p2-partition.json" "$RELEASE_DIR/flash_tool/partition_config.json"; then
