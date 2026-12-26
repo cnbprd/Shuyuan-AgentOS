@@ -13,6 +13,11 @@
 # D1110 起 p2 /images/* 不只核对 /SHA256SUMS 的清单行（那只是「声明」），还会用 debugfs 把 ext4 里
 # 的实际文件字节抽出来复算 SHA-256（那才是「事实」，大小另经 debugfs stat 报出供定位）：清单行
 # 全新而实际内容过期/损坏的镜像旧版会放行，本版必 [FAIL]。
+# D1111 起还核对 ESP 的「模板基线」：ESP 以 release 源 efi.img 为模板构建，构建只显式改写
+# install-yingshi.img / boot/grub/grub.cfg、删 ramdisk.img、新增 SY-INSTALL-TAG / .VolumeIcon.ico /
+# autorun.inf；模板里其余文件（引导程序、grub 模块、字体、主题…）若镜像内仍是旧版而 efi.img 已更新，
+# 旧版只认被点名的那几个路径不会报错——本版把 efi.img 与 ESP 两棵树整树解出逐路径对比（缺失/多余/
+# 类型/字节），模板文件除被覆盖的 grub.cfg 与删掉的 ramdisk.img 外必须与 efi.img 同字节。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -359,6 +364,119 @@ if mdir -i "$ESP_SPEC" ::/ramdisk.img >/dev/null 2>&1; then
     bad "ESP 根目录仍带 ramdisk.img（安装器 ESP 不应包含它）"
 else
     ok "ESP 根目录无 ramdisk.img"
+fi
+
+# 7) ESP 模板基线（D1111）：ESP 以 release 源 efi.img 为模板构建（build-install-usb-image.sh 第 [2/5] 步），
+#    只显式改动 6 个路径：删 ramdisk.img；覆盖 install-yingshi.img、boot/grub/grub.cfg；新增 SY-INSTALL-TAG、
+#    .VolumeIcon.ico、autorun.inf（卷标另设）。上面 1)–6) 只覆盖了被点名的那几个文件；模板里其余
+#    「引导程序 / grub 模块 / 字体 / 主题…」若镜像内仍是旧版而 release 源 efi.img 已更新，旧版校验器不报错。
+#    这里把 efi.img 与 ESP 两棵树整树解到 $TMP，逐路径对：缺失、多余、类型、字节（模板文件除被覆盖的
+#    grub.cfg 与删掉的 ramdisk.img 外，SHA-256 必须与 efi.img 一致）。
+mkdir -p -- "$TMP/efi-tree" "$TMP/esp-tree"
+if ! mcopy -s -n -i "$RELEASE_DIR/efi.img" ::/ "$TMP/efi-tree/" 2>"$TMP/efi-tree.err"; then
+    die "无法解出 release 源 efi.img 模板树（本地输入损坏）: $(head -2 "$TMP/efi-tree.err" | tr '\n' ' ')"
+fi
+ESP_TREE_OK=1
+if ! mcopy -s -n -i "$ESP_SPEC" ::/ "$TMP/esp-tree/" 2>"$TMP/esp-tree.err"; then
+    ESP_TREE_OK=0
+    bad "ESP 无法整树解出（mtools mcopy -s 失败）：$(head -2 "$TMP/esp-tree.err" | tr '\n' ' ')"
+fi
+if [ "$ESP_TREE_OK" = 1 ]; then
+    TREE_REPORT="$TMP/esp-template.report"
+    python3 - "$TMP/efi-tree" "$TMP/esp-tree" "$TREE_REPORT" <<'PY' || die "ESP 模板树对比脚本失败"
+import hashlib, os, sys
+tpl, img, out = sys.argv[1], sys.argv[2], sys.argv[3]
+OVERRIDE = {"boot/grub/grub.cfg", "install-yingshi.img", ".VolumeIcon.ico", "SY-INSTALL-TAG", "autorun.inf"}
+FORBIDDEN = {"ramdisk.img"}
+
+
+def walk(root):
+    files, dirs = {}, set()
+    for dp, _dn, fn in os.walk(root):
+        rel = os.path.relpath(dp, root)
+        if rel != ".":
+            dirs.add(rel.replace(os.sep, "/"))
+        for f in fn:
+            full = os.path.join(dp, f)
+            files[os.path.relpath(full, root).replace(os.sep, "/")] = full
+    return files, dirs
+
+
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+tf, td = walk(tpl)
+imf, imd = walk(img)
+tpaths = set(tf) | td
+ipaths = set(imf) | imd
+lines = []
+missing = sorted(p for p in tpaths if p not in ipaths and p not in FORBIDDEN)
+for p in missing:
+    lines.append("MISSING\t%s\t%s" % (p, "dir" if p in td else "file"))
+extra = sorted(p for p in ipaths if p not in tpaths and p not in OVERRIDE)
+for p in extra:
+    lines.append("EXTRA\t%s\t%s" % (p, "dir" if p in imd else "file"))
+for p in sorted((tpaths & ipaths) - FORBIDDEN):
+    if (p in tf) != (p in imf):
+        lines.append("TYPE\t%s\ttpl=%s,img=%s" % (p, "dir" if p in td else "file", "dir" if p in imd else "file"))
+compared = sorted((set(tf) & set(imf)) - FORBIDDEN - OVERRIDE)
+diffs = 0
+for p in compared:
+    a = sha(tf[p])
+    b = sha(imf[p])
+    if a != b:
+        diffs += 1
+        lines.append("DIFF\t%s\t%d\t%s\t%d\t%s" % (p, os.path.getsize(imf[p]), b, os.path.getsize(tf[p]), a))
+lines.append("SUMMARY\t%d\t%d\t%d\t%d\t%d\t%d" % (len(tf), len(td), len(compared), len(missing), len(extra), diffs))
+with open(out, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PY
+    TPL_FILES_N=0
+    TPL_DIRS_N=0
+    TPL_COMPARED_N=0
+    TPL_MISSING_N=0
+    TPL_EXTRA_N=0
+    TPL_TYPE_N=0
+    TPL_DIFF_N=0
+    while IFS=$'\t' read -r kind a b c d e; do
+        case "$kind" in
+            MISSING)
+                TPL_MISSING_N=$((TPL_MISSING_N + 1))
+                bad "ESP 缺少 release 源 efi.img 模板中的路径（$b）：$a"
+                ;;
+            EXTRA)
+                TPL_EXTRA_N=$((TPL_EXTRA_N + 1))
+                bad "ESP 含 release 源 efi.img 模板与构建新增路径之外的多余条目（$b）：$a"
+                ;;
+            TYPE)
+                TPL_TYPE_N=$((TPL_TYPE_N + 1))
+                bad "ESP 条目类型与 release 源 efi.img 模板不一致：$a（$b）"
+                ;;
+            DIFF)
+                TPL_DIFF_N=$((TPL_DIFF_N + 1))
+                bad "ESP $a 与 release 源 efi.img 模板不一致：镜像内 $b B $(short_sha "$c") vs 模板 $d B $(short_sha "$e") —— ESP 模板已过期，需重建正式镜像"
+                ;;
+            SUMMARY)
+                TPL_FILES_N=$a
+                TPL_DIRS_N=$b
+                TPL_COMPARED_N=$c
+                ;;
+        esac
+    done < "$TREE_REPORT"
+    if [ "$TPL_MISSING_N" -eq 0 ] && [ "$TPL_TYPE_N" -eq 0 ]; then
+        ok "ESP 模板路径齐备：release 源 efi.img 的 $TPL_FILES_N 个文件 / $TPL_DIRS_N 个目录除 ramdisk.img 外全部在 ESP（类型一致）"
+    fi
+    if [ "$TPL_EXTRA_N" -eq 0 ]; then
+        ok "ESP 无模板与构建新增路径之外的多余条目（允许新增：install-yingshi.img / SY-INSTALL-TAG / .VolumeIcon.ico / autorun.inf）"
+    fi
+    if [ "$TPL_DIFF_N" -eq 0 ]; then
+        ok "ESP 模板文件逐字节 == release 源 efi.img（$TPL_COMPARED_N 个文件，豁免被覆盖的 boot/grub/grub.cfg 与已删的 ramdisk.img）"
+    fi
 fi
 
 # ---- p2（ext4 载荷）内容新鲜度 ----
