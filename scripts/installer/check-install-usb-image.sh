@@ -35,6 +35,14 @@
 # （如 BPB_HiddSec）都不影响 mtools 读出同样的文件，旧版全绿放行——本版按 efi.img 模板的 FAT32 几何
 # 直读 p1 的 64 MiB 文件系统区：BPB == 模板（仅卷标域）+ 备份引导扇区 == 引导扇区 + FSInfo 与 FAT 实算
 # 一致 + FAT1 == FAT2 逐字节 + 全树簇链自洽（已分配簇 == 被引用簇，无孤儿/交叉/环，链长 == ceil(size/簇)）。
+# D1115 起再核对 p2 的「ext4 结构基线」：上面 p2 只经 dumpe2fs -h（读主超级块）+ debugfs（按常规
+# 读路径跟随 extent）取内容，默认不跑 e2fsck——超级块校验和/定型字段被改、备份超级块或备份 GDT 损坏、
+# 组描述符校验和/空闲计数与位图不符、块位图有孤儿块或漏标被引用块（分配器会二次分配）、inode 位图与
+# inode 表不一致/孤立 inode/悬空目录项/nlink 不符、inode 或位图校验和错误、extent 越界重叠、resize
+# inode 保留 GDT 残缺、journal 超级块脏（s_start≠0）……这些 debugfs 都能读出同样的文件、旧版全绿放行——
+# 本版直读 p2.ext4 按 mke2fs 定型几何核对：超级块字段与 crc32c、5 份备份超级块/GDT、18 组组描述符
+# 校验和与位图计数、块位图 == 元数据 + resize + inode extent + journal 实际引用块集合（0 孤儿 0 漏标，
+# 无交叉引用）、inode 表校验和 + 目录项/nlink + extent 有序性 + inode 7 resize 技巧 + journal 超级块。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -1272,6 +1280,780 @@ if cmp -s -- "$TMP/p2-partition.json" "$RELEASE_DIR/flash_tool/partition_config.
 else
     bad "p2 /policy/partition.json 与 release flash_tool/partition_config.json 不一致"
 fi
+
+# ---- p2 ext4 结构基线（D1115）----
+# 上面 p2 只经 dumpe2fs -h（读主超级块）+ debugfs 读内容，默认不跑 e2fsck：ext4 内部结构（超级块定型字段/
+# 校验和、备份超级块与备份 GDT、组描述符校验和与计数、块位图 ↔ 实际引用块、inode 位图 ↔ inode 表、
+# inode/extent/journal 完整性）被改坏，debugfs/libext2fs 常规读路径照样能读出同样内容，旧版全绿放行。
+# 这里直读抽出的 $TMP/p2.ext4 按 mke2fs 定型几何逐项核对（只读），5 类：SB / BK / GD / BITMAP / INODE。
+EXT4BASE_REPORT="$TMP/p2-ext4-baseline.report"
+python3 - "$TMP/p2.ext4" "$EXT4BASE_REPORT" "$P2_BYTES" "$PINNED_UUID" <<'PY' || die "p2 ext4 结构基线核对脚本失败"
+import struct
+import sys
+
+img, out, p2_bytes, uuid_str = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+
+S = 4096            # 块大小（mke2fs 默认 4 KiB）
+BPG = 32768         # 每组块数
+IPG = 8192          # 每组 inode 数
+ISIZE = 256         # inode 大小
+DSIZE = 64          # 组描述符大小（64bit 特性）
+BLOCKS = p2_bytes // S
+NGROUPS = (BLOCKS + BPG - 1) // BPG
+ITBL = IPG * ISIZE // S     # 每组 inode 表块数（512）
+RSVD_GDT = 287      # s_reserved_gdt_blocks
+FIRST_INO = 11
+PIN_EPOCH = 1798156800      # 2026-12-25T00:00:00Z（构建时 SOURCE_DATE_EPOCH / E2FSPROGS_FAKE_TIME）
+PIN_UUID = bytes.fromhex(uuid_str.replace("-", ""))
+PIN_VOLUME = b"SHUYUAN_PAYLOAD"
+
+u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
+u32 = lambda b, o: struct.unpack_from("<I", b, o)[0]
+be32 = lambda b, o: struct.unpack_from(">I", b, o)[0]
+
+_TAB = []
+for _i in range(256):
+    _c = _i
+    for _ in range(8):
+        _c = (_c >> 1) ^ 0x82F63B78 if (_c & 1) else (_c >> 1)
+    _TAB.append(_c)
+
+
+def crc(data, state=0xFFFFFFFF):
+    # crc32c（Castagnoli）续算：state 为上一段结果（首段传 0xFFFFFFFF，即 raw_crc(0xFFFFFFFF, data)）
+    tab = _TAB
+    for x in data:
+        state = tab[(state ^ x) & 0xFF] ^ (state >> 8)
+    return state & 0xFFFFFFFF
+
+
+def popcount(data):
+    return bin(int.from_bytes(data, "little")).count("1")
+
+
+fh = open(img, "rb")
+
+
+def rd(off, n):
+    fh.seek(off)
+    return fh.read(n)
+
+
+def rd_blk(blk):
+    if blk < 0 or blk >= BLOCKS:
+        return b""
+    return rd(blk * S, S)
+
+
+def is_sparse(g):
+    # sparse_super：组 0、1 与 3/5/7 的幂次组写超级块备份
+    if g in (0, 1):
+        return True
+    for base in (3, 5, 7):
+        p = base
+        while p < g:
+            p *= base
+        if p == g:
+            return True
+    return False
+
+
+SPARSE = [g for g in range(NGROUPS) if is_sparse(g)]
+BACKUPS = [g for g in SPARSE if g != 0]
+
+F = {"SB": [], "BK": [], "GD": [], "BITMAP": [], "INODE": []}
+OKM = {}
+
+
+def add(cat, msg):
+    if len(F[cat]) < 12:
+        F[cat].append(msg)
+
+
+def finish():
+    lines, nfail = [], 0
+    for k in ("SB", "BK", "GD", "BITMAP", "INODE"):
+        for m in F[k]:
+            lines.append("FAIL\t" + m)
+            nfail += 1
+        if k in OKM:
+            lines.append("OK\t" + OKM[k])
+    lines.append("SUMMARY\t%d\t%d" % (nfail, len(OKM)))
+    with open(out, "w", encoding="utf-8") as fo:
+        fo.write("\n".join(lines) + "\n")
+
+
+SEED = crc(PIN_UUID)
+sb = rd(1024, 1024)
+if len(sb) < 1024:
+    add("SB", "p2 ext4 超级块读不出（p2.ext4 不足 2048 B）")
+    finish()
+    sys.exit(0)
+
+# ---------------- SB：主超级块定型字段 ----------------
+SBF = [
+    ("s_inodes_count", 0x0, "<I", NGROUPS * IPG),
+    ("s_blocks_count_lo", 0x4, "<I", BLOCKS),
+    ("s_blocks_count_hi", 0x150, "<I", 0),
+    ("s_r_blocks_count_lo", 0x8, "<I", BLOCKS // 20),
+    ("s_r_blocks_count_hi", 0x154, "<I", 0),
+    ("s_first_data_block", 0x14, "<I", 0),
+    ("s_log_block_size", 0x18, "<I", 2),
+    ("s_log_cluster_size", 0x1C, "<I", 2),
+    ("s_blocks_per_group", 0x20, "<I", BPG),
+    ("s_clusters_per_group", 0x24, "<I", BPG),
+    ("s_inodes_per_group", 0x28, "<I", IPG),
+    ("s_mtime", 0x2C, "<I", 0),
+    ("s_wtime", 0x30, "<I", PIN_EPOCH),
+    ("s_mnt_count", 0x34, "<H", 0),
+    ("s_max_mnt_count", 0x36, "<H", 0xFFFF),
+    ("s_magic", 0x38, "<H", 0xEF53),
+    ("s_state", 0x3A, "<H", 1),
+    ("s_errors", 0x3C, "<H", 1),
+    ("s_minor_rev_level", 0x3E, "<H", 0),
+    ("s_lastcheck", 0x40, "<I", PIN_EPOCH),
+    ("s_checkinterval", 0x44, "<I", 0),
+    ("s_creator_os", 0x48, "<I", 0),
+    ("s_rev_level", 0x4C, "<I", 1),
+    ("s_def_resuid", 0x50, "<H", 0),
+    ("s_def_resgid", 0x52, "<H", 0),
+    ("s_first_ino", 0x54, "<I", FIRST_INO),
+    ("s_inode_size", 0x58, "<H", ISIZE),
+    ("s_block_group_nr", 0x5A, "<H", 0),
+    ("s_feature_compat", 0x5C, "<I", 0x3C),
+    ("s_feature_incompat", 0x60, "<I", 0x2C2),
+    ("s_feature_ro_compat", 0x64, "<I", 0x46B),
+    ("s_algorithm_usage_bitmap", 0xC8, "<I", 0),
+    ("s_prealloc_blocks", 0xCC, "<B", 0),
+    ("s_prealloc_dir_blocks", 0xCD, "<B", 0),
+    ("s_reserved_gdt_blocks", 0xCE, "<H", RSVD_GDT),
+    ("s_journal_inum", 0xE0, "<I", 8),
+    ("s_journal_dev", 0xE4, "<I", 0),
+    ("s_last_orphan", 0xE8, "<I", 0),
+    ("s_def_hash_version", 0xFC, "<B", 1),
+    ("s_jnl_backup_type", 0xFD, "<B", 1),
+    ("s_desc_size", 0xFE, "<H", DSIZE),
+    ("s_default_mount_opts", 0x100, "<I", 0xC),
+    ("s_first_meta_bg", 0x104, "<I", 0),
+    ("s_mkfs_time", 0x108, "<I", PIN_EPOCH),
+    ("s_min_extra_isize", 0x15C, "<H", 32),
+    ("s_want_extra_isize", 0x15E, "<H", 32),
+    ("s_flags", 0x160, "<I", 1),
+    ("s_raid_stride", 0x164, "<H", 0),
+    ("s_mmp_update_interval", 0x166, "<H", 0),
+    ("s_mmp_block", 0x168, "<Q", 0),
+    ("s_raid_stripe_width", 0x170, "<I", 0),
+    ("s_log_groups_per_flex", 0x174, "<B", 4),
+    ("s_checksum_type", 0x175, "<B", 1),
+    ("s_snapshot_inum", 0x180, "<I", 0),
+    ("s_snapshot_id", 0x184, "<I", 0),
+    ("s_snapshot_r_blocks_count", 0x188, "<Q", 0),
+    ("s_snapshot_list", 0x190, "<I", 0),
+    ("s_error_count", 0x194, "<I", 0),
+    ("s_first_error_time", 0x198, "<I", 0),
+    ("s_first_error_ino", 0x19C, "<I", 0),
+    ("s_first_error_block", 0x1A0, "<Q", 0),
+    ("s_first_error_line", 0x1C8, "<I", 0),
+    ("s_last_error_time", 0x1CC, "<I", 0),
+    ("s_last_error_ino", 0x1D0, "<I", 0),
+    ("s_last_error_line", 0x1D4, "<I", 0),
+    ("s_last_error_block", 0x1D8, "<Q", 0),
+    ("s_usr_quota_inum", 0x240, "<I", 0),
+    ("s_grp_quota_inum", 0x244, "<I", 0),
+    ("s_backup_bgs0", 0x24C, "<I", 0),
+    ("s_backup_bgs1", 0x250, "<I", 0),
+    ("s_lpf_ino", 0x268, "<I", 0),
+    ("s_prj_quota_inum", 0x26C, "<I", 0),
+    ("s_checksum_seed", 0x270, "<I", 0),
+    ("s_encoding", 0x27C, "<H", 0),
+    ("s_encoding_flags", 0x27E, "<H", 0),
+    ("s_orphan_file_inum", 0x280, "<I", 0),
+]
+for name, off, fmt, exp in SBF:
+    val = struct.unpack_from(fmt, sb, off)[0]
+    if val != exp:
+        add("SB", "p2 超级块 %s=%d（0x%X），期望 %d（0x%X）—— 已偏离 mke2fs 定型参数" % (name, val, val, exp, exp))
+if sb[0x68:0x78] != PIN_UUID:
+    add("SB", "p2 超级块 s_uuid=%s，期望固定值 %s" % (sb[0x68:0x78].hex(), uuid_str))
+if sb[0xEC:0xFC] != PIN_UUID:
+    add("SB", "p2 超级块 s_hash_seed=%s，期望 == UUID（-E hash_seed=UUID）" % sb[0xEC:0xFC].hex())
+if sb[0x78:0x88] != PIN_VOLUME.ljust(16, b"\0"):
+    add("SB", "p2 超级块 s_volume_name=%r，期望 %r" % (sb[0x78:0x88].split(b"\0")[0], PIN_VOLUME))
+for name, off, n in (("s_last_mounted", 0x88, 64), ("s_journal_uuid", 0xD0, 16),
+                     ("s_first_error_func", 0x1A8, 32), ("s_last_error_func", 0x1E0, 32),
+                     ("s_mount_opts", 0x200, 64), ("s_encrypt_algos", 0x254, 4),
+                     ("s_encrypt_pw_salt", 0x258, 16), ("s_*_hi（0x274..0x27B）", 0x274, 8),
+                     ("s_reserved", 0x284, 0x3FC - 0x284)):
+    nz = sum(1 for x in sb[off:off + n] if x)
+    if nz:
+        add("SB", "p2 超级块 %s 有 %d 字节非零（应为 0）" % (name, nz))
+sb_ck_stored = u32(sb, 0x3FC)
+sb_ck_calc = crc(sb[:0x3FC])
+if sb_ck_stored != sb_ck_calc:
+    add("SB", "p2 超级块 s_checksum=0x%08X ≠ crc32c(sb[0..1020]) 实算 0x%08X —— 超级块被改过或损坏" % (sb_ck_stored, sb_ck_calc))
+SB_FREE_B = u32(sb, 0xC) | (u32(sb, 0x158) << 32)
+SB_FREE_I = u32(sb, 0x10)
+SB_OVERHEAD = u32(sb, 0x248)
+
+gdt = rd(S, NGROUPS * DSIZE)
+if len(gdt) < NGROUPS * DSIZE:
+    add("GD", "p2 组描述符表（块 1 起 %d B）读不出" % (NGROUPS * DSIZE))
+    gdt = gdt + b"\0" * (NGROUPS * DSIZE - len(gdt))
+
+# ---------------- BK：备份超级块 + 备份 GDT ----------------
+for g in BACKUPS:
+    off = g * BPG * S
+    b = rd(off, 1024)
+    if len(b) < 1024:
+        add("BK", "p2 备份超级块（组 %d，块 %d 起始）读不出" % (g, g * BPG))
+        continue
+    probs = []
+    diffs = [i for i in range(1020) if i not in (0x3A, 0x5A, 0x5B) and b[i] != sb[i]]
+    if diffs:
+        show = "、".join("0x%X（0x%02X≠0x%02X）" % (i, b[i], sb[i]) for i in diffs[:4])
+        probs.append("与主超级块有 %d 字节不同：%s%s" % (len(diffs), show, " …" if len(diffs) > 4 else ""))
+    if u16(b, 0x38) != 0xEF53:
+        probs.append("s_magic=0x%04X" % u16(b, 0x38))
+    if b[0x3A] != 0:
+        probs.append("s_state=%d（备份应写 0）" % b[0x3A])
+    if u16(b, 0x5A) != g:
+        probs.append("s_block_group_nr=%d（应为 %d）" % (u16(b, 0x5A), g))
+    ckb = u32(b, 0x3FC)
+    ckc = crc(b[:0x3FC])
+    if ckb != ckc:
+        probs.append("s_checksum=0x%08X ≠ crc32c 实算 0x%08X" % (ckb, ckc))
+    if probs:
+        add("BK", "p2 备份超级块（组 %d，块 %d 起始）异常：%s" % (g, g * BPG, "；".join(probs)))
+    gb = rd(off + S, NGROUPS * DSIZE)
+    if len(gb) < NGROUPS * DSIZE or gb != gdt:
+        nd = sum(1 for i in range(min(len(gb), len(gdt))) if gb[i] != gdt[i]) + abs(len(gb) - len(gdt))
+        add("BK", "p2 备份组描述符表（组 %d，块 %d 起始）与主 GDT 不一致（%d 字节不同）" % (g, g * BPG + 1, nd))
+
+# ---------------- GD：18 个组描述符 ----------------
+gds = []
+for g in range(NGROUPS):
+    d = gdt[g * DSIZE:(g + 1) * DSIZE]
+    gds.append(dict(
+        bb=u32(d, 0) | (u32(d, 0x20) << 32), ib=u32(d, 4) | (u32(d, 0x24) << 32),
+        it=u32(d, 8) | (u32(d, 0x28) << 32), fb=u16(d, 0xC) | (u16(d, 0x2C) << 16),
+        fi=u16(d, 0xE) | (u16(d, 0x2E) << 16), ud=u16(d, 0x10) | (u16(d, 0x30) << 16),
+        fl=u16(d, 0x12), exc=u32(d, 0x14) | (u32(d, 0x34) << 32),
+        bbc=u16(d, 0x18) | (u16(d, 0x38) << 16), ibc=u16(d, 0x1A) | (u16(d, 0x3A) << 16),
+        itu=u16(d, 0x1C) | (u16(d, 0x32) << 16), ck=u16(d, 0x1E), raw=d))
+
+bbmaps, ibmaps = {}, {}
+init_groups, uninit_groups = [], []
+seen_meta_blk = {}
+for g in range(NGROUPS):
+    G = gds[g]
+    dz = bytearray(G["raw"])
+    dz[0x1E:0x20] = b"\0\0"
+    ckc = crc(bytes(dz), crc(struct.pack("<I", g), SEED)) & 0xFFFF
+    if ckc != G["ck"]:
+        add("GD", "p2 组描述符 #%d 校验和 0x%04X ≠ crc32c(uuid+组号+描述符) 实算 0x%04X" % (g, G["ck"], ckc))
+    blk_cnt = BPG if g < NGROUPS - 1 else BLOCKS - g * BPG
+    bm = (2 + RSVD_GDT) if g in BACKUPS else 0
+    for label, v in (("块位图", G["bb"]), ("inode 位图", G["ib"]), ("inode 表", G["it"])):
+        if v >= BLOCKS:
+            add("GD", "p2 组描述符 #%d 的%s块号 %d 越界（≥ %d）" % (g, label, v, BLOCKS))
+    if G["it"] + ITBL > BLOCKS:
+        add("GD", "p2 组描述符 #%d 的 inode 表 %d..%d 越界（≥ %d 块）" % (g, G["it"], G["it"] + ITBL - 1, BLOCKS))
+    for label, v in (("块位图", G["bb"]), ("inode 位图", G["ib"])):
+        if v in seen_meta_blk:
+            add("GD", "p2 组 %d 的%s块 %d 与组 %d 的元数据块重复" % (g, label, v, seen_meta_blk[v]))
+        else:
+            seen_meta_blk[v] = g
+    for b in range(G["it"], G["it"] + ITBL):
+        if b in seen_meta_blk and seen_meta_blk[b] != g:
+            add("GD", "p2 组 %d 的 inode 表块 %d 与组 %d 的元数据块重叠" % (g, b, seen_meta_blk[b]))
+            break
+        seen_meta_blk.setdefault(b, g)
+    if G["fl"] & ~0x7:
+        add("GD", "p2 组描述符 #%d flags=0x%X 含未知位（允许 0x1 INODE_UNINIT / 0x2 BLOCK_UNINIT / 0x4 INODE_ZEROED）" % (g, G["fl"]))
+    if G["exc"]:
+        add("GD", "p2 组描述符 #%d exclude_bitmap 块号 %d 非零（未启用 exclude 特性，应为 0）" % (g, G["exc"]))
+    blk_uninit = bool(G["fl"] & 0x2)
+    ino_uninit = bool(G["fl"] & 0x1)
+    bbm = rd_blk(G["bb"])
+    ibm = rd_blk(G["ib"])
+    if len(bbm) < S:
+        add("GD", "p2 组 %d 的块位图（块 %d）读不出" % (g, G["bb"]))
+        bbm = b"\0" * S
+    if len(ibm) < S:
+        add("GD", "p2 组 %d 的 inode 位图（块 %d）读不出" % (g, G["ib"]))
+        ibm = b"\0" * S
+    bbmaps[g] = bbm
+    ibmaps[g] = ibm
+    if blk_uninit:
+        uninit_groups.append(g)
+        if G["bbc"] != 0:
+            add("GD", "p2 组 %d 标了 BLOCK_UNINIT 但块位图 checksum=0x%08X（应为 0，未初始化位图不参与校验）" % (g, G["bbc"]))
+        nzb = sum(1 for x in bbm if x)
+        if nzb:
+            add("GD", "p2 组 %d 标了 BLOCK_UNINIT 但块位图有 %d 字节非零（基线应为全零）" % (g, nzb))
+        if G["fb"] != blk_cnt - bm:
+            add("GD", "p2 组 %d（BLOCK_UNINIT）free_blocks=%d ≠ 组内块数 %d − 备份元数据 %d = %d" % (g, G["fb"], blk_cnt, bm, blk_cnt - bm))
+    else:
+        init_groups.append(g)
+        c = crc(bbm, SEED)
+        if c != G["bbc"]:
+            add("GD", "p2 组 %d 块位图 checksum 0x%08X ≠ crc32c(uuid+位图) 实算 0x%08X" % (g, G["bbc"], c))
+        ones = popcount(bbm)
+        if G["fb"] != BPG - ones:
+            add("GD", "p2 组 %d free_blocks=%d ≠ 组内块数 %d − 块位图已置位 %d = %d —— 空闲计数与位图实算不一致" % (g, G["fb"], BPG, ones, BPG - ones))
+        if g == NGROUPS - 1:
+            pad = BPG - blk_cnt
+            pad_ones = sum(1 for i in range(blk_cnt, BPG) if (bbm[i >> 3] >> (i & 7)) & 1)
+            if pad_ones != pad:
+                add("GD", "p2 末组（组 %d）块位图越界填充位（块 %d..%d 共 %d 位）置位 %d 个，期望全部置 1" % (g, blk_cnt, BPG - 1, pad, pad_ones))
+    bn = IPG // 8
+    if ino_uninit:
+        if G["ibc"] != 0:
+            add("GD", "p2 组 %d 标了 INODE_UNINIT 但 inode 位图 checksum=0x%08X（应为 0）" % (g, G["ibc"]))
+        nzi = sum(1 for x in ibm if x)
+        if nzi:
+            add("GD", "p2 组 %d 标了 INODE_UNINIT 但 inode 位图有 %d 字节非零（基线应为全零）" % (g, nzi))
+        if G["fi"] != IPG:
+            add("GD", "p2 组 %d（INODE_UNINIT）free_inodes=%d ≠ %d" % (g, G["fi"], IPG))
+        if G["itu"] != IPG:
+            add("GD", "p2 组 %d（INODE_UNINIT）itable_unused=%d ≠ %d" % (g, G["itu"], IPG))
+    else:
+        c = crc(ibm[:bn], SEED)
+        if c != G["ibc"]:
+            add("GD", "p2 组 %d inode 位图 checksum 0x%08X ≠ crc32c(uuid+位图) 实算 0x%08X" % (g, G["ibc"], c))
+        ones = popcount(ibm[:bn])
+        if G["fi"] != IPG - ones:
+            add("GD", "p2 组 %d free_inodes=%d ≠ %d − inode 位图已置位 %d = %d" % (g, G["fi"], IPG, ones, IPG - ones))
+        if G["itu"] != IPG - ones:
+            add("GD", "p2 组 %d itable_unused=%d ≠ %d − 已分配 %d = %d" % (g, G["itu"], IPG, ones, IPG - ones))
+        bad_tail = [i for i in range(bn, S) if ibm[i] != 0xFF]
+        if bad_tail:
+            add("GD", "p2 组 %d inode 位图尾部（偏移 %d..%d，超出 %d 个 inode 的位）应为 0xFF 填充，实际有 %d 字节不是 0xFF（首个偏移 %d = 0x%02X）" % (
+                g, bn, S - 1, IPG, len(bad_tail), bad_tail[0], ibm[bad_tail[0]]))
+
+sum_fb = sum(x["fb"] for x in gds)
+sum_fi = sum(x["fi"] for x in gds)
+if sum_fb != SB_FREE_B:
+    add("GD", "p2 %d 个组描述符 free_blocks 合计 %d ≠ 超级块 s_free_blocks_count %d" % (NGROUPS, sum_fb, SB_FREE_B))
+if sum_fi != SB_FREE_I:
+    add("GD", "p2 %d 个组描述符 free_inodes 合计 %d ≠ 超级块 s_free_inodes_count %d" % (NGROUPS, sum_fi, SB_FREE_I))
+
+# ---------------- INODE：已分配 inode 扫描 + 引用块登记 ----------------
+alloc = []
+for g in range(NGROUPS):
+    if gds[g]["fl"] & 0x1:
+        continue
+    bm_bytes = ibmaps[g]
+    for i in range(IPG):
+        if (bm_bytes[i >> 3] >> (i & 7)) & 1:
+            alloc.append(g * IPG + i + 1)
+alloc_set = set(alloc)
+
+META = set()
+for g in SPARSE:
+    base = g * BPG
+    META.add(base)
+    META.add(base + 1)
+    META.update(range(base + 2, base + 2 + RSVD_GDT))
+for g in range(NGROUPS):
+    G = gds[g]
+    META.add(G["bb"])
+    META.add(G["ib"])
+    META.update(range(G["it"], G["it"] + ITBL))
+META = set(b for b in META if 0 <= b < BLOCKS)
+owner = dict((b, "元数据") for b in META)
+
+
+def claim(blk, who):
+    if blk < 0 or blk >= BLOCKS:
+        add("BITMAP", "%s 指向越界块 %d（合法 0..%d）" % (who, blk, BLOCKS - 1))
+        return
+    if blk in owner:
+        add("BITMAP", "p2 块 %d 被 %s 与 %s 同时引用 —— 交叉引用" % (blk, owner[blk], who))
+        return
+    owner[blk] = who
+
+
+def inode_bytes(ino):
+    g, idx = (ino - 1) // IPG, (ino - 1) % IPG
+    x = rd(gds[g]["it"] * S + idx * ISIZE, ISIZE)
+    if len(x) < ISIZE:
+        x = x + b"\0" * (ISIZE - len(x))
+    return x
+
+
+def walk_extents(x, ino):
+    exts, tree, probs = [], [], []
+    ih = x[0x28:0x64]
+    if u16(ih, 0) != 0xF30A:
+        probs.append("extent 头 magic=0x%04X（期望 0xF30A）" % u16(ih, 0))
+        return exts, tree, probs
+
+    def rec(buf, off, where):
+        if len(buf) < off + 12:
+            probs.append("%s 读不出 extent 头（块越界/太短）" % where)
+            return
+        magic, ent, mxx, dd = u16(buf, off), u16(buf, off + 2), u16(buf, off + 4), u16(buf, off + 6)
+        if magic != 0xF30A:
+            probs.append("%s extent 头 magic=0x%04X" % (where, magic))
+            return
+        if ent > mxx:
+            probs.append("%s entries=%d > max=%d" % (where, ent, mxx))
+            return
+        for i in range(ent):
+            o = off + 12 + i * 12
+            if dd == 0:
+                el = u16(buf, o + 4)
+                unw = el > 32768
+                if unw:
+                    el -= 32768
+                st = (u16(buf, o + 6) << 32) | u32(buf, o + 8)
+                exts.append((u32(buf, o), el, st, unw))
+            else:
+                lb = u32(buf, o + 4) | (u16(buf, o + 8) << 32)
+                if lb < 1 or lb >= BLOCKS:
+                    probs.append("%s 索引项指向越界块 %d" % (where, lb))
+                    continue
+                tree.append(lb)
+                rec(rd_blk(lb), 0, "inode %d 索引块 %d" % (ino, lb))
+
+    ent0, mx0, dep0 = u16(ih, 2), u16(ih, 4), u16(ih, 6)
+    if ent0 > mx0 or mx0 > 4:
+        probs.append("inode 内 extent 头 entries=%d max=%d 越界（最多 4 项）" % (ent0, mx0))
+    if dep0 > 5:
+        probs.append("extent 树深度 %d > 5" % dep0)
+    rec(ih, 0, "inode %d" % ino)
+    return exts, tree, probs
+
+
+modes, links_map = {}, {}
+dir_entries = {}
+tree_n = 0
+journal_blocks = 0
+extent_ino_n = 0
+resize_dind = None
+
+
+def check_resize(x, b512, flags, acl):
+    global resize_dind
+    mode, links = u16(x, 0), u16(x, 0x1A)
+    if mode != 0o100600 or links != 1:
+        add("INODE", "p2 inode 7（resize inode）mode=0%o links=%d，期望 0100600 / 1" % (mode, links))
+    if flags != 0:
+        add("INODE", "p2 inode 7（resize inode）i_flags=0x%X，期望 0（用块映射而非 extent）" % flags)
+    if acl:
+        add("INODE", "p2 inode 7（resize inode）i_file_acl=%d，期望 0" % acl)
+    ptrs = [u32(x, 0x28 + 4 * i) for i in range(15)]
+    if any(ptrs[i] for i in range(15) if i != 13):
+        add("INODE", "p2 inode 7（resize inode）i_block 中除 i_block[13]（双间接指针）外应为全零")
+    dind = ptrs[13]
+    resize_dind = dind
+    exp_b512 = (1 + len(SPARSE) * RSVD_GDT) * (S // 512)
+    if b512 != exp_b512:
+        add("INODE", "p2 inode 7（resize inode）i_blocks=%d ≠ (1 个双间接块 + %d 份 × %d 保留 GDT) = %d 个 512 B 块" % (
+            b512, len(SPARSE), RSVD_GDT, exp_b512))
+    if dind < 1 or dind >= BLOCKS:
+        add("INODE", "p2 inode 7 双间接块号 %d 越界（合法 1..%d）" % (dind, BLOCKS - 1))
+        return
+    claim(dind, "inode 7 双间接块")
+    db = rd_blk(dind)
+    sv = [u32(db, 4 * i) for i in range(1024)] if len(db) == S else []
+    if not sv or sv[0] != 0 or sv[1:1 + RSVD_GDT] != list(range(2, 2 + RSVD_GDT)) or any(sv[1 + RSVD_GDT:]):
+        add("INODE", "p2 inode 7 双间接块 %d 内容异常（期望 287 个指针依次指向块 2..288，其余为 0）" % dind)
+    exp_backup = set()
+    for g in BACKUPS:
+        exp_backup.update(range(g * BPG + 2, g * BPG + 2 + RSVD_GDT))
+    got = set()
+    bad_blk = 0
+    for b in range(2, 2 + RSVD_GDT):
+        blk = rd_blk(b)
+        if len(blk) != S:
+            bad_blk += 1
+            continue
+        nz = [u32(blk, 4 * i) for i in range(1024) if u32(blk, 4 * i)]
+        if len(nz) != len(BACKUPS):
+            bad_blk += 1
+        got.update(nz)
+    if bad_blk or got != exp_backup:
+        add("INODE", "p2 inode 7 保留 GDT 索引残缺：%d/%d 个间接块指针数不是 %d；并集 %d 块 vs 备份组 %s 保留 GDT %d 块" % (
+            bad_blk, RSVD_GDT, len(BACKUPS), len(got), "/".join(str(g) for g in BACKUPS), len(exp_backup)))
+
+
+for ino in alloc:
+    x = inode_bytes(ino)
+    mode = u16(x, 0)
+    links = u16(x, 0x1A)
+    size = u32(x, 4) | (u32(x, 0x6C) << 32)
+    b512 = u32(x, 0x1C) | (u16(x, 0x74) << 32)
+    flags = u32(x, 0x20)
+    dtime = u32(x, 0x14)
+    gen = u32(x, 0x64)
+    acl = u32(x, 0x68) | (u16(x, 0x76) << 32)
+    ftype = mode & 0xF000
+    modes[ino] = mode
+    links_map[ino] = links
+    xz = bytearray(x)
+    xz[0x7C:0x7E] = b"\0\0"
+    xz[0x82:0x84] = b"\0\0"
+    ck = crc(bytes(xz), crc(struct.pack("<I", gen), crc(struct.pack("<I", ino), SEED)))
+    stored_lo, stored_hi = u16(x, 0x7C), u16(x, 0x82)
+    stored_ck = stored_lo | (stored_hi << 16)
+    # 保留 inode（mode=0，inode 1/3-6/9/10）e2fsprogs 只写低 16 位：高 16 位为 0、低 16 位必须吻合
+    if stored_lo != (ck & 0xFFFF) or (stored_hi != (ck >> 16) and not (stored_hi == 0 and mode == 0)):
+        add("INODE", "p2 inode %d 校验和 0x%08X ≠ crc32c(uuid+ino+gen+inode) 实算 0x%08X" % (ino, stored_ck, ck))
+    if mode == 0:
+        if ino >= FIRST_INO:
+            add("INODE", "p2 inode %d 在 inode 位图里已分配，但 i_mode=0（已删 inode 未回收 / 位图与 inode 表不一致）" % ino)
+        elif links or b512 or dtime:
+            add("INODE", "p2 保留 inode %d（< s_first_ino=%d）应为全零，但 links=%d blocks512=%d dtime=%d" % (ino, FIRST_INO, links, b512, dtime))
+        continue
+    if links == 0:
+        add("INODE", "p2 inode %d 已分配（mode=0%o）但 i_links_count=0 —— 孤立 inode" % (ino, mode))
+    if dtime != 0:
+        add("INODE", "p2 inode %d 已分配（mode=0%o）但 i_dtime=%d —— 已删除 inode 仍占着位图" % (ino, mode, dtime))
+    if ftype not in (0x8000, 0x4000, 0xA000):
+        add("INODE", "p2 inode %d 的 i_mode=0%o 不是常规文件/目录/符号链接" % (ino, mode))
+    if ino == 7:
+        check_resize(x, b512, flags, acl)
+        continue
+    exts = []
+    if flags & 0x80000:
+        extent_ino_n += 1
+        exts, tree, probs = walk_extents(x, ino)
+        for pm in probs[:4]:
+            add("INODE", "p2 inode %d extent 异常：%s" % (ino, pm))
+        prev_end = 0
+        sumlen = 0
+        ceil_blk = (size + S - 1) // S if size else 0
+        for eb, el, st, unw in exts:
+            if el < 1 or el > 32768:
+                add("INODE", "p2 inode %d extent 长度 %d 越界（1..32768）" % (ino, el))
+            if eb < prev_end:
+                add("INODE", "p2 inode %d extent 逻辑块 %d 与前一项重叠/乱序（前项止于 %d）" % (ino, eb, prev_end))
+            prev_end = eb + el
+            if eb + el > ceil_blk:
+                add("INODE", "p2 inode %d extent 逻辑块 %d..%d 超出文件大小 %d B（ceil=%d 块）" % (ino, eb, eb + el - 1, size, ceil_blk))
+            if st + el > BLOCKS:
+                add("INODE", "p2 inode %d extent 物理块 %d..%d 越界（≥ %d）" % (ino, st, st + el - 1, BLOCKS))
+                continue
+            sumlen += el
+        tree_n += len(tree)
+        nb = sumlen + len(tree)
+        if b512 != nb * (S // 512):
+            add("INODE", "p2 inode %d i_blocks=%d（%d 块）≠ extent 数据 %d + 索引 %d = %d 块" % (ino, b512, b512 * 512 // S, sumlen, len(tree), nb))
+        for tb in tree:
+            claim(tb, "inode %d extent 索引块" % ino)
+        for eb, el, st, unw in exts:
+            if st + el <= BLOCKS:
+                for b in range(st, st + el):
+                    claim(b, "inode %d 数据块" % ino)
+    else:
+        if b512 != 0:
+            add("INODE", "p2 inode %d 没有 EXTENTS 标志却占用 %d 个 512 B 块（块映射只允许 inode 7 resize）" % (ino, b512))
+    if acl:
+        if acl < BLOCKS:
+            claim(acl, "inode %d xattr 块" % ino)
+        else:
+            add("INODE", "p2 inode %d i_file_acl=%d 越界" % (ino, acl))
+    if ftype == 0x4000:
+        ents = []
+        for eb, el, st, unw in exts:
+            for k in range(el):
+                blk = rd_blk(st + k)
+                pos = 0
+                while pos + 8 <= len(blk):
+                    e_ino, rl, nl, ft = struct.unpack_from("<IHBB", blk, pos)
+                    if rl < 8 or rl % 4 or pos + rl > len(blk):
+                        break
+                    if e_ino:
+                        ents.append((blk[pos + 8:pos + 8 + nl], e_ino, ft))
+                    pos += rl
+        dir_entries[ino] = ents
+    if ino == 8:
+        journal_blocks = sum(e[1] for e in exts)
+
+# ---- 目录项 / nlink / 孤立 inode ----
+sub_refs = {}
+named = set()
+for ino, ents in dir_entries.items():
+    if not ents:
+        add("INODE", "p2 目录 inode %d 没有可解析的目录项" % ino)
+        continue
+    if ents[0][0] != b"." or ents[0][1] != ino:
+        add("INODE", "p2 目录 inode %d 首目录项不是 \".\"（实际 %r -> %d）" % (ino, ents[0][0][:16], ents[0][1]))
+    if len(ents) < 2 or ents[1][0] != b"..":
+        add("INODE", "p2 目录 inode %d 缺少 \"..\" 目录项" % ino)
+    for nm, tgt, ft in ents:
+        if tgt not in alloc_set:
+            add("INODE", "p2 目录项 %s（父 inode %d）指向未分配的 inode %d —— 悬空目录项" % (nm.decode("latin1"), ino, tgt))
+            continue
+        tmode = modes.get(tgt, 0)
+        if ft == 2 and (tmode & 0xF000) != 0x4000:
+            add("INODE", "p2 目录项 %s（父 inode %d）file_type=2(目录) 但 inode %d mode=0%o" % (nm.decode("latin1"), ino, tgt, tmode))
+        elif ft == 1 and (tmode & 0xF000) != 0x8000:
+            add("INODE", "p2 目录项 %s（父 inode %d）file_type=1(文件) 但 inode %d mode=0%o" % (nm.decode("latin1"), ino, tgt, tmode))
+        elif ft not in (1, 2):
+            add("INODE", "p2 目录项 %s（父 inode %d）file_type=%d 非基线取值（1 文件 / 2 目录）" % (nm.decode("latin1"), ino, ft))
+        if nm == b"..":
+            sub_refs[tgt] = sub_refs.get(tgt, 0) + 1
+        elif nm != b".":
+            named.add(tgt)
+for ino in dir_entries:
+    # 目录 i_links_count == 2 + 子目录数；".." 指向它的目录项数 = 子目录数 +（根目录的 ".." 指向自己）
+    exp = 2 + sub_refs.get(ino, 0) - (1 if ino == 2 else 0)
+    if links_map.get(ino, -1) != exp:
+        add("INODE", "p2 目录 inode %d 的 i_links_count=%d ≠ 2 + 子目录数 %d = %d" % (ino, links_map.get(ino, -1), sub_refs.get(ino, 0), exp))
+for ino in alloc:
+    md = modes.get(ino, 0)
+    if md == 0 or ino in (2, 7, 8):
+        continue
+    if ino not in named:
+        add("INODE", "p2 inode %d（mode=0%o）不在任何目录项里 —— 孤立 inode，e2fsck 会把它挂到 /lost+found" % (ino, md))
+
+# ---- inode 7（resize）/ inode 8（journal） ----
+if 7 not in alloc_set:
+    add("INODE", "p2 inode 7（resize inode）未在 inode 位图中分配")
+if 8 not in alloc_set:
+    add("INODE", "p2 inode 8（journal）未在 inode 位图中分配")
+else:
+    x8 = inode_bytes(8)
+    m8, l8, sz8, fl8, dt8 = u16(x8, 0), u16(x8, 0x1A), u32(x8, 4) | (u32(x8, 0x6C) << 32), u32(x8, 0x20), u32(x8, 0x14)
+    if m8 != 0o100600 or l8 != 1 or dt8 != 0:
+        add("INODE", "p2 inode 8（journal）mode=0%o links=%d dtime=%d，期望 0100600 / 1 / 0" % (m8, l8, dt8))
+    if not (fl8 & 0x80000):
+        add("INODE", "p2 inode 8（journal）未置 EXTENTS 标志（flags=0x%X）" % fl8)
+    exts8, tree8, probs8 = walk_extents(x8, 8)
+    for pm in probs8[:3]:
+        add("INODE", "p2 inode 8（journal）extent 异常：%s" % pm)
+    if sz8 != (64 << 20) or len(exts8) != 1 or tree8 or exts8[0][0] != 0 or exts8[0][1] != 16384 or exts8[0][3]:
+        add("INODE", "p2 inode 8（journal）布局异常：size=%d 块数=%d 摘要=%s（基线：64 MiB 单 extent，逻辑 0..16383 共 16384 块）" % (
+            sz8, sum(e[1] for e in exts8), [(e[0], e[1]) for e in exts8][:4]))
+    else:
+        jstart = exts8[0][2]
+        jsb = rd_blk(jstart)[:1024]
+        if len(jsb) < 1024:
+            add("INODE", "p2 inode 8（journal）的首块 %d 读不出" % jstart)
+        else:
+            jmagic, jtype, jbs, jmax, jfirst, jseq, jstart_s, jerr = (
+                be32(jsb, 0), be32(jsb, 4), be32(jsb, 0xC), be32(jsb, 0x10), be32(jsb, 0x14),
+                be32(jsb, 0x18), be32(jsb, 0x1C), be32(jsb, 0x20))
+            jprobs = []
+            if jmagic != 0xC03B3998:
+                jprobs.append("h_magic=0x%08X（期望 0xC03B3998）" % jmagic)
+            if jtype != 4:
+                jprobs.append("h_blocktype=%d（期望 4 = JBD2 超级块 v2）" % jtype)
+            if jbs != S:
+                jprobs.append("s_blocksize=%d（期望 %d）" % (jbs, S))
+            if jmax != 16384:
+                jprobs.append("s_maxlen=%d（期望 16384）" % jmax)
+            if jfirst != 1:
+                jprobs.append("s_first=%d（期望 1）" % jfirst)
+            if jseq != 1:
+                jprobs.append("s_sequence=%d（期望 1）" % jseq)
+            if jstart_s != 0:
+                jprobs.append("s_start=%d（期望 0：日志已干净卸载）" % jstart_s)
+            if jerr != 0:
+                jprobs.append("s_errno=%d（期望 0）" % jerr)
+            if be32(jsb, 0x40) != 1:
+                jprobs.append("s_nr_users=%d（期望 1）" % be32(jsb, 0x40))
+            if jsb[0x30:0x40] != PIN_UUID:
+                jprobs.append("s_uuid=%s（期望 == 文件系统 UUID）" % jsb[0x30:0x40].hex())
+            if jprobs:
+                add("INODE", "p2 inode 8（journal，起始块 %d）JBD2 超级块异常：%s" % (jstart, "；".join(jprobs)))
+    if sb[0x10C:0x148] != x8[0x28:0x64] or sb[0x148:0x14C] != x8[0x6C:0x70] or sb[0x14C:0x150] != x8[0x4:0x8]:
+        add("INODE", "p2 超级块 s_jnl_blocks（journal inode 备份）≠ inode 8 的 i_block / i_size_high / i_size_lo")
+
+# ---- 变量收尾：used_dirs / 引用块合计 / overhead ----
+for g in range(NGROUPS):
+    nd = sum(1 for ino in alloc if (ino - 1) // IPG == g and (modes.get(ino, 0) & 0xF000) == 0x4000)
+    if gds[g]["ud"] != nd:
+        add("GD", "p2 组 %d used_dirs=%d ≠ inode 表实扫目录数 %d" % (g, gds[g]["ud"], nd))
+ref = set(owner)
+exp_used = BLOCKS - SB_FREE_B
+if len(ref) != exp_used:
+    add("BITMAP", "p2 实际被引用块 %d（元数据 %d + resize 1 + inode 数据/索引 %d + journal %d）≠ 超级块实占块数 %d（blocks %d − free %d）" % (
+        len(ref), len(META), len(ref) - len(META) - 1 - journal_blocks, journal_blocks, exp_used, BLOCKS, SB_FREE_B))
+if SB_OVERHEAD != len(META) + journal_blocks:
+    add("BITMAP", "p2 超级块 s_overhead_clusters=%d ≠ 元数据 %d + journal %d = %d" % (SB_OVERHEAD, len(META), journal_blocks, len(META) + journal_blocks))
+
+# ---------------- BITMAP：块位图 == 实际引用块集合 ----------------
+orphan_total = missing_total = 0
+for g in range(NGROUPS):
+    G = gds[g]
+    lo = g * BPG
+    hi = min(BLOCKS, lo + BPG)
+    ref_g = set(b for b in ref if lo <= b < hi)
+    if G["fl"] & 0x2:
+        exp = set()
+        if g in BACKUPS:
+            exp = set(range(lo, lo + 2 + RSVD_GDT))
+        if ref_g != exp:
+            extra = sorted(ref_g - exp)
+            add("BITMAP", "p2 组 %d 标了 BLOCK_UNINIT（位图未初始化），却在组内被引用 %d 块（期望仅备份元数据段 %d 块；多出首 %s）—— 有块落进未初始化组" % (
+                g, len(ref_g), len(exp), ", ".join(str(b) for b in extra[:6]) + (" …" if len(extra) > 6 else "")))
+    else:
+        bbm = bbmaps[g]
+        marked = set(lo + i for i in range(hi - lo) if (bbm[i >> 3] >> (i & 7)) & 1)
+        orph = marked - ref_g
+        miss = ref_g - marked
+        orphan_total += len(orph)
+        missing_total += len(miss)
+        if orph:
+            so = sorted(orph)
+            add("BITMAP", "p2 组 %d 块位图有 %d 个孤儿块（已置位但元数据与任何 inode 都不引用，首 %s）—— 已用计数虚高，e2fsck 判位图差异" % (
+                g, len(orph), ", ".join(str(b) for b in so[:6]) + (" …" if len(so) > 6 else "")))
+        if miss:
+            sm = sorted(miss)
+            add("BITMAP", "p2 组 %d 块位图漏标 %d 个被引用块（首 %s）—— 已被元数据/inode 使用却标空闲，分配器会二次分配" % (
+                g, len(miss), ", ".join(str(b) for b in sm[:6]) + (" …" if len(sm) > 6 else "")))
+
+# ---------------- OK 文案 ----------------
+if not F["SB"]:
+    OKM["SB"] = ("p2 超级块 == mke2fs 定型基线：magic 0xEF53 / 4 KiB 块 / %d 块（= %d B）/ %d inode（%d/组）/ %d 块每组 / inode %d B · 组描述符 %d B / "
+                 "features 0x3C·0x2C2·0x46B（metadata_csum + 64bit + extent + flex_bg）/ UUID 与 hash_seed 固定 / "
+                 "s_wtime = s_mkfs_time = s_lastcheck = %d（2026-12-25T00:00:00Z）/ s_state=1 clean · s_mnt_count=0 · s_last_orphan=0 / "
+                 "保留区全零 / s_jnl_blocks == inode 8 / crc32c 0x%08X 自洽"
+                 % (BLOCKS, BLOCKS * S, NGROUPS * IPG, IPG, BPG, ISIZE, DSIZE, PIN_EPOCH, sb_ck_calc))
+if not F["BK"]:
+    OKM["BK"] = ("p2 备份超级块 + 备份组描述符完整：sparse_super 备份组 %s 共 %d 份；每份超级块除 s_state=0 / s_block_group_nr=组号 / s_checksum 外"
+                 "逐字节 == 主超级块（s_magic 0xEF53，crc32c 均自洽）；%d 份备份 GDT（%d B）逐字节 == 主 GDT"
+                 % ("/".join(str(x) for x in BACKUPS), len(BACKUPS), len(BACKUPS), NGROUPS * DSIZE))
+if not F["GD"]:
+    OKM["GD"] = ("p2 组描述符表（%d 组 × %d B）自洽：%d/%d 校验和正确；块位图 crc32c 校验和 %d 个已初始化组全部吻合、popcount == 组内块数 − free_blocks"
+                 "（末组 1,024 个越界填充位为 1）、%d 个 BLOCK_UNINIT 组位图清零且 free_blocks == 组内块数 − 备份元数据段（组 %s 各 %d）；"
+                 "inode 位图：组 0 checksum 吻合且 popcount == %d − %d，%d 个 INODE_UNINIT 组位图清零、free_inodes == %d；"
+                 "free 合计 == 超级块（free_blocks %d / free_inodes %d）；used_dirs 逐组 == inode 表实扫目录数（合计 %d）；itable_unused 逐组 == %d − 已分配数"
+                 % (NGROUPS, DSIZE, NGROUPS, NGROUPS, len(init_groups), len(uninit_groups),
+                    "/".join(str(x) for x in BACKUPS if x in uninit_groups), 2 + RSVD_GDT,
+                    IPG, gds[0]["fi"], len(uninit_groups), IPG, sum_fb, sum_fi, sum(1 for ino in alloc if (modes.get(ino, 0) & 0xF000) == 0x4000), IPG))
+if not F["BITMAP"]:
+    n_data_ref = len(ref) - len(META) - 1 - journal_blocks
+    OKM["BITMAP"] = ("p2 块位图 == 实际引用块集合：已用 %d 块（= 超级块 %d − free %d）= 元数据 %d（主/备 SB+GDT+保留 GDT %d + 位图 %d + inode 表 %d）"
+                     "+ resize inode 7 双间接块 1 + inode 数据/索引块 %d（含 extent 索引块 %d）+ journal %d；%d 个已初始化位图组逐块比对：0 孤儿块、0 漏标块；"
+                     "%d 个 BLOCK_UNINIT 组内被引用块恰为备份元数据段（组 %s 各 %d）；无交叉引用；s_overhead_clusters %d == 元数据 %d + journal %d"
+                     % (len(ref), BLOCKS, SB_FREE_B, len(META), len(SPARSE) * (2 + RSVD_GDT), 2 * NGROUPS, NGROUPS * ITBL,
+                        n_data_ref, tree_n, journal_blocks, len(init_groups), len(uninit_groups),
+                        "/".join(str(x) for x in BACKUPS if x in uninit_groups), 2 + RSVD_GDT, SB_OVERHEAD, len(META), journal_blocks))
+if not F["INODE"]:
+    n_dir = sum(1 for ino in alloc if (modes.get(ino, 0) & 0xF000) == 0x4000)
+    n_file = sum(1 for ino in alloc if (modes.get(ino, 0) & 0xF000) == 0x8000)
+    n_zero = sum(1 for ino in alloc if modes.get(ino, 0) == 0)
+    OKM["INODE"] = ("p2 inode 位图 ↔ inode 表自洽：已分配 %d 个（%s）—— %d/%d 校验和吻合（%d 个保留 inode 高 16 位为 0、低 16 位吻合）、mode/links/dtime 正常；"
+                    "%d 个目录 nlink == 2 + 子目录数（根 5 / 其余 2）、dirent 目标全部是已分配 inode、无悬空目录项、无孤立 inode；"
+                    "%d 个 extent inode 有序无重叠且在 EOF 内、i_blocks == (数据 + 索引) × 8；inode 7 resize：双间接块 %d → 块 2..288 → %d 个备份组各 %d 保留 GDT（%d 块全命中）、i_blocks %d 块；"
+                    "inode 8 journal：64 MiB / 16,384 块连续，JBD2 magic 0xC03B3998 · blocktype 4 · blocksize 4096 · maxlen 16384 · s_start=0（干净）、s_errno=0 · s_nr_users=1 · s_uuid == fs UUID；s_jnl_blocks 备份一致"
+                    % (len(alloc), ("%d..%d" % (min(alloc), max(alloc))) if alloc else "无", len(alloc), len(alloc), n_zero,
+                       n_dir, extent_ino_n, resize_dind if resize_dind is not None else -1, len(BACKUPS), RSVD_GDT, len(BACKUPS) * RSVD_GDT,
+                       (1 + len(SPARSE) * RSVD_GDT) * (S // 512)))
+
+finish()
+PY
+while IFS=$'\t' read -r kind msg; do
+    case "$kind" in
+        FAIL) bad "$msg" ;;
+        OK) ok "$msg" ;;
+    esac
+done < "$EXT4BASE_REPORT"
 
 if [ "$FSCK" = 1 ]; then
     if FSCK_OUT=$(e2fsck -fn "$TMP/p2.ext4" 2>&1); then
