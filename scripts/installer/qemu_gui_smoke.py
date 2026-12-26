@@ -98,6 +98,26 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   无看门狗重启；宿主工作目录不产生也不触碰 target.img；USB 报告 meta=result=fail、reason 匹配。
   该模式不安装、不跑 stage2。
 
+可选 --install-fail-check（图形安装幕失败页分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
+--stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --ui-kill-* 互斥）：
+  单盘空白目标盘（强制重建 target.img；--target-gib 须 >= 8.0625 才过 8256 MiB 容量预检），以
+  -drive if=none,id=nvme0,format=raw,file=<target>,readonly=on 只读挂载 → 单盘默认选中（target=1，disks=2 =
+  1 条内置硬盘 + 1 条锁定「安装 U 盘」行）→ Tab 到【一键立国】+ Enter → 容量预检过 → 确认幕（鼠标点【准 / 继续】）→
+  铸基 install 幕 progress=5 → 8 → sy-gpt 打不开/写不进只读目标盘 → fail "sy-gpt failed rc=1"（子 shell
+  IN_INSTALL=1：写 FAIL_FILE + 失败报告后退出）→ 父流程 install attempt failed → AUTO_RETRY_DONE=0 自动重试一次
+  （auto retry once (graphical progress remains monotonic)）→ 第二次仍失败 → ui_install_fail_code "sy-gpt failed rc=1"
+  = E-PART-PREP（「准备硬盘分区时出错，可能是硬盘写保护或连接不稳定。请再试一次。」）→ ui_show_fail "E-PART-PREP" …
+  "retry,replace_usb,exit" → SY_UI_STATE scene=fail target=1 progress=8 disks=2（install 幕失败页：默认焦点
+  index 0【再试一次】/ Tab index 1【换个 U 盘重做安装盘】/ 再 Tab index 2【安全退出】）。
+  Enter（默认焦点【再试一次】）→ option=retry → user chose retry from failure page → 回 install 幕 progress=8 →
+  第三次失败（AUTO_RETRY_DONE=1 不再自动重试）→ 第二次失败页 → Tab（【换个 U 盘重做安装盘】）+ Enter →
+  option=replace_usb → user chose replace_usb; sync + safe shutdown → 安全关机（QEMU 掉电退出）。
+  断言：三次 FAIL: sy-gpt failed rc=1 / 三次 partitioning / 三次失败报告 / 一次 auto retry / 两次 E-PART-PREP
+  失败页状态行（scene=fail target=1 progress=8 disks=2）/ 两次 scene=install progress=8（重试回幕）/
+  单次 boot / disks / confirm 幕 / 从未有 sy-gpt: verify=ok / SY_INSTALL_OK / done / stay / SY_REBOOT_REQUESTED /
+  其它失败码 / 看门狗重启 / option=exit；只读目标盘运行前后 (size, mtime_ns) 不变；USB 报告 meta=result=fail、
+  reason 匹配。只读挂载让 sy-gpt rc=1 是 QEMU 侧设计触发（未实跑验证；实跑以串口 FAIL 文案为准）；该模式不落盘、不跑 stage2。
+
 可选 --too-many-check（图形过多目标盘负向分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
 --stay-check / --fail-kill-check / --no-disk-check / --ui-kill-* 互斥）：
   QEMU 挂安装 U 盘 + 5 块等大空白 NVMe（nvme0..nvme4，serial syos0000..syos0004，宿主新建 work/disk0.img..disk4.img，
@@ -479,7 +499,7 @@ def file_all_zero(path, chunk=16 * 1024 * 1024):
                 return False
 
 
-def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=False, many=None):
+def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=False, many=None, readonly=False):
     args = [
         "-M", "virt", "-smp", "2", "-m", "1024", "-cpu", "la464-loongarch-cpu",
         "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
@@ -514,7 +534,8 @@ def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=
             # QEMU nvme 支持 logical_block_size=4096：让内核看到 4Kn 命名空间（同 qemu_install_smoke.py --4kn-check）。
             nvme += ",logical_block_size=4096,physical_block_size=4096"
         args += [
-            "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+            # readonly=True（--install-fail-check）：目标盘只读挂载 → 铸基 sy-gpt 打不开/写不进（rc=1）→ E-PART-PREP。
+            "-drive", "if=none,id=nvme0,format=raw,file=" + target + (",readonly=on" if readonly else ""),
             "-device", nvme,
         ]
     args += [
@@ -1019,6 +1040,202 @@ def run_gui_too_many(args, usb, work, shots, many, target_bytes):
     return 0
 
 
+INSTALL_FAIL_REASON = "sy-gpt failed rc=1"
+INSTALL_FAIL_CODE = "E-PART-PREP"
+INSTALL_FAIL_BOOT_STATE_LINE = "SY_UI_STATE scene=boot target=0 progress=0 disks=0"
+INSTALL_FAIL_DISKS_STATE_LINE = "SY_UI_STATE scene=disks target=1 progress=0 disks=2"
+INSTALL_FAIL_CONFIRM_STATE_LINE = "SY_UI_STATE scene=confirm target=1 progress=0 disks=2"
+INSTALL_FAIL_START_STATE_LINE = "SY_UI_STATE scene=install target=1 progress=5 disks=2"
+INSTALL_FAIL_PROGRESS_STATE_LINE = "SY_UI_STATE scene=install target=1 progress=8 disks=2"
+INSTALL_FAIL_STATE_LINE = "SY_UI_STATE scene=fail target=1 progress=8 disks=2"
+INSTALL_FAIL_OK = (
+    "QEMU_GUI_INSTALL_FAIL_CHECK_OK (graphical install-phase failure E-PART-PREP on a read-only NVMe target: "
+    "disks -> confirm pointer click -> install progress 5 -> progress 8 -> sy-gpt fails rc=1 -> auto retry once -> "
+    "second failure -> fail page retry/replace_usb/exit -> 再试一次 re-enters install and fails again -> "
+    "换个 U 盘重做安装盘 powers off; QEMU closed loop only; 3A6000 real-board unverified)")
+
+
+def run_gui_install_fail(args, usb, work, shots, target, target_bytes):
+    """图形安装幕失败页分支（--install-fail-check）：QEMU 挂安装 U 盘 + 1 块只读空白 NVMe（nvme0）。
+
+    目标盘以 -drive if=none,id=nvme0,format=raw,file=<target>,readonly=on 挂载：单盘、过 8256 MiB 容量预检、
+    512 字节逻辑扇区 → probe_target_disks COUNT=1 → 单盘默认选中（target=1，disks=2）→ disks 幕 Tab+Enter
+    【一键立国】→ 容量预检过 → 确认幕（鼠标点【准 / 继续】）→ 铸基 install 幕 progress=5 → 8 →
+    sy-gpt 打不开/写不进只读目标盘（rc=1）→ fail "sy-gpt failed rc=1"（子 shell IN_INSTALL=1：写 FAIL_FILE +
+    save_report 失败报告后 exit 1）。
+    父流程：install attempt failed: sy-gpt failed rc=1 → AUTO_RETRY_DONE=0 → auto retry once（progress 单调不重印
+    scene=install progress=8）→ 第二次仍失败 → ui_install_fail_code "sy-gpt failed rc=1" = E-PART-PREP
+    （「准备硬盘分区时出错，可能是硬盘写保护或连接不稳定。请再试一次。」）→ ui_show_fail "E-PART-PREP" …
+    "retry,replace_usb,exit" → SY_UI_STATE scene=fail target=1 progress=8 disks=2。
+    Enter（默认焦点 index 0【再试一次】）→ option=retry → user chose retry from failure page → 回 install 幕
+    progress=8 → 第三次失败（AUTO_RETRY_DONE=1 不再自动重试）→ 第二次失败页 → Tab（index 1【换个 U 盘重做安装盘】）
+    + Enter → option=replace_usb → user chose replace_usb; sync + safe shutdown → 安全关机（QEMU 掉电退出）。
+    只读目标盘宿主侧运行前后 (size, mtime_ns) 不变；不落盘、不跑 stage2。"""
+    expect_reason = INSTALL_FAIL_REASON
+    sectors = target_bytes // 512
+    mib = sectors // 2048
+    cand = "candidate target: /dev/nvme0n1 sectors=%d (%dMiB)" % (sectors, mib)
+    print("GUI install-fail smoke: usb=%s (%d bytes) target=%s (%d bytes, readonly=on) sectors=%d (%d MiB)" % (
+        args.usb, usb, target, target_bytes, sectors, mib), flush=True)
+    st0 = os.stat(target)
+    tgt_before = (st0.st_size, st0.st_mtime_ns)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path, readonly=True),
+                       log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 → 幕二 疆界勘定（单盘只读目标盘自动选中 target=1；disks=2 = 1 内置硬盘 + 1 锁定「安装 U 盘」行）
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached (single read-only NVMe target)", flush=True)
+        txt = sess.text()
+        checks["if_boot_state_line"] = INSTALL_FAIL_BOOT_STATE_LINE in txt
+        checks["if_disks_state_line"] = INSTALL_FAIL_DISKS_STATE_LINE in txt
+        checks["if_single_candidate"] = (txt.count("candidate target: /dev/nvme") == 1) and (cand in txt)
+        checks["if_single_disk_default"] = "single NVMe disk default-selected in UI: /dev/nvme0n1" in txt
+        checks["if_no_install_before_confirm"] = ("confirm page shown" not in txt) and (
+            "SY_UI_EVENT install" not in txt)
+
+        # disks 幕：Tab 移到【一键立国】→ Enter → 容量预检 → 确认幕（还没动盘）
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("confirm", 30, mark):
+            fail("Tab+Enter on disks did not reach confirm scene; serial tail:\n" + sess.serial_tail(40))
+        print("scene confirm reached via keyboard Tab+Enter", flush=True)
+        time.sleep(0.6)
+        since = sess.text_since(mark)
+        checks["if_install_event_logged"] = "SY_UI_EVENT install" in since
+        checks["if_confirm_state_line"] = INSTALL_FAIL_CONFIRM_STATE_LINE in since
+        checks["if_confirm_capacity_ok"] = ("target capacity ok: %d MiB >= required 8256 MiB" % mib) in since
+        checks["if_no_install_before_click"] = "SY_UI_STATE scene=install" not in since
+
+        # 确认幕只能鼠标物理点击【准 / 继续】（键盘 Enter 默认焦点【止】只取消）：点击后进入铸基 install 幕
+        cx, cy, rect = confirm_button_center()
+        print("clicking confirm button center=(%d,%d) rect=%s" % (cx, cy, rect), flush=True)
+        mark = sess.mark()
+        sess.qmp.click(cx, cy)
+        if not sess.wait_scene("install", 25, mark):
+            fail("pointer click on 准 / 继续 did not enter install scene; serial tail:\n" + sess.serial_tail(30))
+        print("scene install reached via physical pointer click", flush=True)
+
+        # 铸基阶段：sy-gpt 失败 → 自动重试一次 → 第二次仍失败 → install 幕失败页（retry,replace_usb,exit）
+        if not sess.wait_scene("fail", args.install_timeout, mark):
+            fail("install did not reach the E-PART-PREP fail page in %ss; serial tail:\n%s" % (
+                args.install_timeout, sess.serial_tail(50)))
+        print("scene fail reached after two sy-gpt failures (first install-fail page)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-fail-install-part-prep", "IF1")
+        since = sess.text_since(mark)
+        txt = sess.text()
+        checks["if_confirm_pointer_click"] = ("confirm: received physical click event" in since) and (
+            "confirm: physical click verified; starting graphical install" in since)
+        checks["if_install_start_state_line"] = INSTALL_FAIL_START_STATE_LINE in since
+        checks["if_install_progress_state_line"] = INSTALL_FAIL_PROGRESS_STATE_LINE in since
+        checks["if_partitioning_logged"] = since.count("partitioning /dev/nvme0n1 from /etc/sy-layout") == 2
+        checks["if_fail_scene_reached"] = "SY_UI_STATE scene=fail " in since
+        checks["if_fail_state_line"] = INSTALL_FAIL_STATE_LINE in since
+        checks["if_auto_retry_logged"] = "auto retry once (graphical progress remains monotonic)" in since
+        checks["if_attempt_failed_logged"] = since.count("install attempt failed: sy-gpt failed rc=1") == 2
+        checks["if_fail_lines_two"] = since.count("FAIL: sy-gpt failed rc=1") == 2
+        checks["if_reason_lines_two"] = since.count("SY_INSTALL_FAIL reason=sy-gpt failed rc=1") == 2
+        checks["if_fail_ui_code_logged"] = since.count("SY_INSTALL_FAIL_UI code=E-PART-PREP") == 1
+        checks["if_log_saved_esp"] = (since.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2) and (
+            "where=esp:/dev/sda1" in since)
+        checks["if_no_sy_gpt_verify_ok"] = "sy-gpt: verify=ok" not in txt
+        checks["if_no_other_board_codes"] = all(("code=" + c) not in txt for c in (
+            "E-DISK-SMALL", "E-DISK-4KN", "E-NO-DISK", "E-TOO-MANY", "E-MEDIA", "E-IMG", "E-BOOT",
+            "E-PART-WAIT", "E-WRITE", "E-DATA", "E-INSTALL"))
+        checks["if_no_done_scene"] = "SY_UI_STATE scene=done" not in txt
+        checks["if_no_stay_scene"] = "SY_UI_STATE scene=stay" not in txt
+        checks["if_no_reboot_requested"] = "SY_REBOOT_REQUESTED" not in txt
+        checks["if_no_install_ok"] = "SY_INSTALL_OK" not in txt
+        checks["if_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in txt
+        checks["if_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in txt
+        checks["if_no_confirm_stop"] = "confirm: user chose 止/返回" not in txt
+        print("fail page #1: code=E-PART-PREP state_line=%s" % checks["if_fail_state_line"], flush=True)
+
+        # 失败页默认焦点 = index 0【再试一次】：Enter → option=retry → 回 install 幕（progress=8）→ 第三次失败（不再自动重试）
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("user chose retry from failure page", 20, mark):
+            fail("Enter on install-fail page (default focus 再试一次) did not log the retry choice; serial tail:\n"
+                 + sess.serial_tail(30))
+        if not sess.wait_scene("fail", args.install_timeout, mark):
+            fail("retry from the install-fail page did not fail again in %ss; serial tail:\n%s" % (
+                args.install_timeout, sess.serial_tail(50)))
+        print("retry re-entered install and failed again (second install-fail page)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "02-fail-install-second", "IF2")
+        since = sess.text_since(mark)
+        checks["if_retry_event"] = "SY_UI_EVENT option=retry" in since
+        checks["if_retry_logged"] = "user chose retry from failure page" in since
+        checks["if_retry_install_state"] = INSTALL_FAIL_PROGRESS_STATE_LINE in since
+        checks["if_retry_partitioning"] = since.count("partitioning /dev/nvme0n1 from /etc/sy-layout") == 1
+        checks["if_retry_no_auto_retry"] = "auto retry once" not in since
+        checks["if_retry_attempt_failed"] = since.count("install attempt failed: sy-gpt failed rc=1") == 1
+        checks["if_retry_ui_code"] = since.count("SY_INSTALL_FAIL_UI code=E-PART-PREP") == 1
+        checks["if_retry_fail_state"] = INSTALL_FAIL_STATE_LINE in since
+
+        # 第二次失败页：Tab（index 0【再试一次】→ index 1【换个 U 盘重做安装盘】）+ Enter → option=replace_usb → 安全关机
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        repl_ev = sess.wait_for("user chose replace_usb; sync + safe shutdown", 20, mark)
+        checks["if_replace_usb_event"] = "SY_UI_EVENT option=replace_usb" in sess.text_since(mark)
+        checks["if_replace_usb_logged"] = repl_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["if_qemu_powered_off"] = sess.p.poll() is not None
+        print("replace_usb: logged=%s qemu_exited=%s (rc=%s)" % (
+            repl_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["if_two_fail_states"] = full.count("SY_UI_STATE scene=fail ") == 2
+        checks["if_two_fail_state_lines_exact"] = full.count(INSTALL_FAIL_STATE_LINE + "\n") == 2
+        checks["if_two_ui_codes"] = full.count("SY_INSTALL_FAIL_UI code=E-PART-PREP") == 2
+        checks["if_two_ui_code_lines"] = full.count("SY_INSTALL_FAIL_UI code=") == 2
+        checks["if_three_fail_lines"] = full.count("FAIL: sy-gpt failed rc=1") == 3
+        checks["if_three_attempts"] = full.count("partitioning /dev/nvme0n1 from /etc/sy-layout") == 3
+        checks["if_three_attempt_failed_logs"] = full.count("install attempt failed: sy-gpt failed rc=1") == 3
+        checks["if_three_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 3
+        checks["if_one_auto_retry"] = full.count("auto retry once") == 1
+        checks["if_two_progress_state_lines"] = full.count(INSTALL_FAIL_PROGRESS_STATE_LINE + "\n") == 2
+        checks["if_single_boot_state"] = full.count(INSTALL_FAIL_BOOT_STATE_LINE + "\n") == 1
+        checks["if_single_disks_scene"] = full.count(INSTALL_FAIL_DISKS_STATE_LINE + "\n") == 1
+        checks["if_single_confirm_scene"] = full.count(INSTALL_FAIL_CONFIRM_STATE_LINE + "\n") == 1
+        checks["if_no_exit_event"] = "SY_UI_EVENT option=exit" not in full
+        checks["if_no_safe_exit_logged"] = "user chose safe exit" not in full
+        checks["if_no_redetect_event"] = "SY_UI_EVENT option=redetect" not in full
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    st1 = os.stat(target)
+    tgt_after = (st1.st_size, st1.st_mtime_ns)
+    checks["if_target_untouched"] = (tgt_before == tgt_after)
+    print("== post-fail host checks: USB failure report (read-only target untouched) ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, expect_reason))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print(INSTALL_FAIL_OK, flush=True)
+    return 0
+
+
 def run_gui_fail_kill(args, usb, work, shots, target, target_bytes):
     """图形失败幕看门狗重启恢复冒烟（--fail-kill-check）：fail 幕被 kill 一次 → 看门狗重启重绘 → 仍可重新检测/安全退出。
 
@@ -1478,6 +1695,11 @@ def execute(args):
                                 args.ui_kill_test or args.ui_kill_done_fatal):
         fail("--too-many-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
              "--stay-check / --fail-kill-check / --no-disk-check / --ui-kill-test / --ui-kill-done-fatal")
+    if args.install_fail_check and (neg_kind or args.multi_disk_check or args.stay_check or
+                                    args.fail_kill_check or args.no_disk_check or args.too_many_check or
+                                    args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--install-fail-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
@@ -1487,6 +1709,9 @@ def execute(args):
     if args.multi_disk_check and int(args.target_gib * 1024) < 8256:
         # 多盘分支要走到确认幕/安装：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
         fail("--multi-disk-check needs --target-gib >= 8.0625 (target must pass the 8256 MiB capacity preflight)")
+    if args.install_fail_check and int(args.target_gib * 1024) < 8256:
+        # 安装幕失败页分支要走到确认幕/铸基：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
+        fail("--install-fail-check needs --target-gib >= 8.0625 (target must pass the 8256 MiB capacity preflight)")
     usb = smoke.validate_regular_file(args.usb, "--usb")
     work = smoke.validate_work_dir(args.work_dir)
     os.makedirs(work, exist_ok=True)
@@ -1523,6 +1748,9 @@ def execute(args):
     if args.stay_check:
         # stay 分支要真的装到 done 幕才能验证「暂不重启」；与 --multi-disk-check 一样强制重建空白 target.img。
         args.recreate_target = True
+    if args.install_fail_check:
+        # install 幕失败页分支要进铸基阶段：同 --stay-check 强制重建空白 target.img（须过 8256 MiB 容量预检）。
+        args.recreate_target = True
     if (args.recreate_target or neg_kind or args.fail_kill_check) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
@@ -1533,6 +1761,8 @@ def execute(args):
         return run_gui_negative(args, usb, work, shots, target, target_bytes, neg_kind)
     if args.fail_kill_check:
         return run_gui_fail_kill(args, usb, work, shots, target, target_bytes)
+    if args.install_fail_check:
+        return run_gui_install_fail(args, usb, work, shots, target, target_bytes)
     log_path = os.path.join(work, "stage1.log")
     sock_path = os.path.join(work, "qmp.sock")
     args_dict = {"usb_bytes": usb, "target_bytes": target_bytes}
@@ -1901,6 +2131,17 @@ def main(argv=None):
                          "target=0 progress=0 disks=5, disks scene never shown, 5 candidate target: lines); Enter "
                          "(重新检测) -> option=redetect -> exec /init -> second fail; Tab+Enter (安全退出) -> "
                          "option=exit -> safe poweroff; 5 disks untouched + USB failure report meta=result=fail")
+    ap.add_argument("--install-fail-check", action="store_true",
+                    help="graphical install-phase failure-page branch (mutually exclusive with --small-disk-check / "
+                         "--4kn-check / --multi-disk-check / --stay-check / --fail-kill-check / --no-disk-check / "
+                         "--too-many-check / --ui-kill-*): one blank target disk attached READ-ONLY "
+                         "(-drive if=none,id=nvme0,format=raw,file=target.img,readonly=on; needs --target-gib >= "
+                         "8.0625); disks -> Tab+Enter -> confirm (pointer click on 准) -> install progress 5 -> 8 -> "
+                         "sy-gpt fails rc=1 -> auto retry once -> second failure -> fail page E-PART-PREP "
+                         "(SY_UI_STATE scene=fail target=1 progress=8 disks=2, options retry,replace_usb,exit); "
+                         "Enter (再试一次) -> option=retry -> install again -> third failure; Tab+Enter "
+                         "(换个 U 盘重做安装盘) -> option=replace_usb -> safe poweroff; readonly target untouched "
+                         "+ USB failure report meta=result=fail")
     args = ap.parse_args(argv)
     try:
         return execute(args)
