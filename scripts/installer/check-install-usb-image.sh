@@ -43,6 +43,13 @@
 # 本版直读 p2.ext4 按 mke2fs 定型几何核对：超级块字段与 crc32c、5 份备份超级块/GDT、18 组组描述符
 # 校验和与位图计数、块位图 == 元数据 + resize + inode extent + journal 实际引用块集合（0 孤儿 0 漏标，
 # 无交叉引用）、inode 表校验和 + 目录项/nlink + extent 有序性 + inode 7 resize 技巧 + journal 超级块。
+# D1116 起再核对「确定性时间戳基线」：正式镜像按 SOURCE_DATE_EPOCH 可复现构建（D1078/D1079），
+# build-install-usb-image.sh 的 [2/5] 步 normalize-fat-times.py 把 ESP 每个在用 8.3 目录项（含卷标、"."/".."）
+# 的创建/访问/写时间写死为 epoch 的 FAT 编码（2026-12-25T00:00:00Z → date 0x5D99 / time 0x0000 / tenth 0），
+# [3/5] 步 E2FSPROGS_FAKE_TIME + normalize-ext4-times.py 把 p2 每个在用 inode（含 7 个保留 inode）的
+# i_atime/i_ctime/i_mtime/i_crtime 写死为 epoch 且 *_extra 归零。上面所有检查都不看任何目录项/inode 时间戳——
+# 重建时漏设 SOURCE_DATE_EPOCH、构建后被 touch 再重打包（内容与结构全同、仅时间戳漂移）的镜像旧版全绿放行；
+# 本版直读 ESP 的 FAT32 区与 p2.ext4 核对：344 个在用 8.3 槽时间戳逐字段 == 定型值；21 个在用 inode 四时间 == epoch 且 extra == 0。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -2054,6 +2061,201 @@ while IFS=$'\t' read -r kind msg; do
         OK) ok "$msg" ;;
     esac
 done < "$EXT4BASE_REPORT"
+
+# ---- 确定性时间戳基线（D1116）----
+# 正式镜像按 SOURCE_DATE_EPOCH=1798156800（2026-12-25T00:00:00Z）可复现构建：ESP 的 FAT 目录项时间由
+# normalize-fat-times.py 定型，p2 的在用 inode 时间由 normalize-ext4-times.py 定型；上面所有检查都不看
+# 任何时间戳——重建漏设 SOURCE_DATE_EPOCH、或构建后被 touch 再重打包（内容与结构全同、仅时间戳漂移）的
+# 镜像旧版全绿放行。本段直读 ESP 的 FAT32 区（按 efi.img 模板几何）与 $TMP/p2.ext4（按 mke2fs 定型几何），
+# 两类：ESP FAT 在用 8.3 目录项时间戳 / p2 在用 inode 四时间与 *_extra（只读）。
+TSBASE_REPORT="$TMP/timestamp-baseline.report"
+python3 - "$IMAGE" "$P1_OFF" "$RELEASE_DIR/efi.img" "$TMP/p2.ext4" "$TSBASE_REPORT" <<'PY' || die "确定性时间戳基线核对脚本失败"
+#!/usr/bin/env python3
+# D1116 确定性时间戳基线：内嵌 python 只读核对（argv: image p1_off efi.img p2.ext4 report）
+# 输出 FAIL/OK/SUMMARY 行，由外层 bash 逐行 bad/ok
+import os
+import struct
+import sys
+import time
+
+img_path, p1_off_s, efimg_path, p2_path, out_path = sys.argv[1:6]
+P1_OFF = int(p1_off_s)
+PIN_EPOCH = 1798156800      # 2026-12-25T00:00:00Z（构建时 SOURCE_DATE_EPOCH）
+PIN_STAMP = "2026-12-25T00:00:00Z"
+
+_t = time.gmtime(PIN_EPOCH)
+FDATE = ((_t.tm_year - 1980) << 9) | (_t.tm_mon << 5) | _t.tm_mday
+FTIME = (_t.tm_hour << 11) | (_t.tm_min << 5) | ((_t.tm_sec - _t.tm_sec % 2) >> 1)
+
+u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
+u32 = lambda b, o: struct.unpack_from("<I", b, o)[0]
+
+fat_bad, ext_bad = [], []
+fat_stats = {"slots": 0, "files": 0, "dirs": 0, "dot": 0, "vol": 0}
+ext_stats = {"n": 0, "reserved": 0, "groups": 0}
+
+# ---------------- ESP FAT32：在用 8.3 目录项时间戳 == normalize-fat-times.py 定型值 ----------------
+slots = []
+try:
+    with open(efimg_path, "rb") as f:
+        tpl = f.read(512)
+    bps, spc = u16(tpl, 11), tpl[13]
+    rsvd, nfats = u16(tpl, 14), tpl[16]
+    fatsz, tot = u32(tpl, 36), u32(tpl, 32)
+    rootclus = u32(tpl, 44)
+    with open(img_path, "rb") as f:
+        f.seek(P1_OFF)
+        fs = f.read(tot * bps)
+    fat_off = rsvd * bps
+    data_off = (rsvd + nfats * fatsz) * bps
+    csize = spc * bps
+    ncl = (tot - data_off // bps) // spc
+
+    def fat_next(c):
+        v = u32(fs, fat_off + c * 4) & 0x0FFFFFFF
+        return None if v >= 0x0FFFFFF8 else v
+
+    def fat_chain(start):
+        out, c, seen = [], start, set()
+        while c is not None and c not in seen and 2 <= c < ncl + 2:
+            seen.add(c)
+            out.append(c)
+            c = fat_next(c)
+        return out
+
+    queue, seen_dirs = [rootclus], set()
+    while queue:
+        st = queue.pop(0)
+        if st in seen_dirs:
+            continue
+        seen_dirs.add(st)
+        for c in fat_chain(st):
+            o = data_off + (c - 2) * csize
+            blk = fs[o:o + csize]
+            pos = 0
+            while pos + 32 <= len(blk):
+                e = blk[pos:pos + 32]
+                if e[0] == 0x00:
+                    break
+                if e[0] == 0xE5:
+                    pos += 32
+                    continue
+                if e[11] == 0x0F:
+                    pos += 32
+                    continue
+                slots.append(e)
+                if (e[11] & 0x10) and e[0:11] not in (b".          ", b"..         "):
+                    cl = u16(e, 26) | ((u16(e, 20) & 0x0FFF) << 16)
+                    if cl >= 2:
+                        queue.append(cl)
+                pos += 32
+except Exception as exc:
+    fat_bad.append("ESP FAT 区读不出/解析失败（BPB 或 p1 区异常）：%s" % exc)
+
+
+def short_name(e):
+    nm = e[0:11]
+    if nm in (b".          ", b"..         "):
+        return nm.decode("latin1").rstrip()
+    if e[11] & 0x08:
+        return nm.decode("latin1").rstrip()
+    b = e[0:8].decode("latin1").rstrip()
+    x = e[8:11].decode("latin1").rstrip()
+    return b + ("." + x if x else "")
+
+
+for idx, e in enumerate(slots):
+    nm, attr = e[0:11], e[11]
+    if nm in (b".          ", b"..         "):
+        fat_stats["dot"] += 1
+    elif attr & 0x08:
+        fat_stats["vol"] += 1
+    elif attr & 0x10:
+        fat_stats["dirs"] += 1
+    else:
+        fat_stats["files"] += 1
+    fat_stats["slots"] += 1
+    tenth = e[13]
+    ct, cd, ad, wt, wd = u16(e, 14), u16(e, 16), u16(e, 18), u16(e, 22), u16(e, 24)
+    if tenth != 0 or ct != FTIME or cd != FDATE or ad != FDATE or wt != FTIME or wd != FDATE:
+        if len(fat_bad) < 12:
+            fat_bad.append(
+                "ESP FAT 目录项 %s（第 %d 个在用 8.3 槽）时间戳偏离定型值：创建 0x%04X 0x%04X / 访问 0x%04X / 写 0x%04X 0x%04X / tenth=%d，"
+                "期望 创建 0x%04X 0x%04X / 访问 0x%04X / 写 0x%04X 0x%04X / tenth=0（SOURCE_DATE_EPOCH=%d → %s，normalize-fat-times.py 定型值）"
+                % (short_name(e), idx + 1, ct, cd, ad, wt, wd, tenth, FTIME, FDATE, FDATE, FTIME, FDATE, PIN_EPOCH, PIN_STAMP))
+
+# ---------------- p2 ext4：在用 inode 的 atime/ctime/mtime/crtime == PIN_EPOCH 且 *_extra == 0 ----------------
+S, BPG, IPG, ISIZE = 4096, 32768, 8192, 256
+try:
+    BLOCKS = os.path.getsize(p2_path) // S
+    NG = (BLOCKS + BPG - 1) // BPG
+    with open(p2_path, "rb") as f:
+        f.seek(4096)
+        gdt = f.read(NG * 64)
+        for g in range(NG):
+            d = gdt[g * 64:(g + 1) * 64]
+            if len(d) < 64:
+                break
+            ib = u32(d, 4) | (u32(d, 0x24) << 32)
+            it = u32(d, 8) | (u32(d, 0x28) << 32)
+            fl = u16(d, 0x12)
+            if fl & 0x1:
+                continue        # INODE_UNINIT 组：inode 表未初始化，位图视为全 0
+            ext_stats["groups"] += 1
+            f.seek(ib * S)
+            bm = f.read(IPG // 8)
+            for i in range(IPG):
+                if not ((bm[i >> 3] >> (i & 7)) & 1):
+                    continue
+                ino = g * IPG + i + 1
+                f.seek(it * S + i * ISIZE)
+                x = f.read(ISIZE)
+                if len(x) < 0x98:
+                    if len(ext_bad) < 12:
+                        ext_bad.append("p2 inode %d 读不出（inode 表被截断，只读到 %d B）" % (ino, len(x)))
+                    continue
+                mode = u16(x, 0)
+                at, ct, mt, crt = u32(x, 0x08), u32(x, 0x0C), u32(x, 0x10), u32(x, 0x90)
+                ax, cx, mx, rx = u32(x, 0x8C), u32(x, 0x84), u32(x, 0x88), u32(x, 0x94)
+                ext_stats["n"] += 1
+                if mode == 0:
+                    ext_stats["reserved"] += 1
+                if not (at == PIN_EPOCH and ct == PIN_EPOCH and mt == PIN_EPOCH and crt == PIN_EPOCH
+                        and ax == 0 and cx == 0 and mx == 0 and rx == 0):
+                    if len(ext_bad) < 12:
+                        ext_bad.append(
+                            "p2 inode %d（mode=0%o）时间戳偏离定型值：atime=%d(extra=%d) ctime=%d(extra=%d) mtime=%d(extra=%d) crtime=%d(extra=%d) —— "
+                            "期望四者 == %d（%s）且 *_extra == 0（normalize-ext4-times.py 定型值）"
+                            % (ino, mode, at, ax, ct, cx, mt, mx, crt, rx, PIN_EPOCH, PIN_STAMP))
+except Exception as exc:
+    ext_bad.append("p2.ext4 读不出/解析失败：%s" % exc)
+
+lines, nfail, nok = [], 0, 0
+for m in fat_bad[:12]:
+    lines.append("FAIL\t" + m)
+    nfail += 1
+for m in ext_bad[:12]:
+    lines.append("FAIL\t" + m)
+    nfail += 1
+if not fat_bad and fat_stats["slots"] > 0:
+    lines.append("OK\tESP FAT 目录项时间戳 == 定型值：%d 个在用 8.3 槽（文件 %d / 目录 %d / \".\" 与 \"..\" %d / 卷标 %d）创建 0x%04X 0x%04X、访问 0x%04X、写 0x%04X 0x%04X、tenth=0 —— SOURCE_DATE_EPOCH=%d → %s，与 normalize-fat-times.py 定型值逐字段一致"
+                 % (fat_stats["slots"], fat_stats["files"], fat_stats["dirs"], fat_stats["dot"], fat_stats["vol"],
+                    FTIME, FDATE, FDATE, FTIME, FDATE, PIN_EPOCH, PIN_STAMP))
+    nok += 1
+if not ext_bad and ext_stats["n"] > 0:
+    lines.append("OK\tp2 inode 时间戳 == 定型值：全部 %d 个在用 inode（%d 个已初始化组分扫，含 %d 个保留 inode）i_atime / i_ctime / i_mtime / i_crtime == %d（%s）且 4 个 *_extra == 0 —— normalize-ext4-times.py 已定型"
+                 % (ext_stats["n"], ext_stats["groups"], ext_stats["reserved"], PIN_EPOCH, PIN_STAMP))
+    nok += 1
+lines.append("SUMMARY\t%d\t%d" % (nfail, nok))
+with open(out_path, "w", encoding="utf-8") as fo:
+    fo.write("\n".join(lines) + "\n")
+PY
+while IFS=$'\t' read -r kind msg; do
+    case "$kind" in
+        FAIL) bad "$msg" ;;
+        OK) ok "$msg" ;;
+    esac
+done < "$TSBASE_REPORT"
 
 if [ "$FSCK" = 1 ]; then
     if FSCK_OUT=$(e2fsck -fn "$TMP/p2.ext4" 2>&1); then
