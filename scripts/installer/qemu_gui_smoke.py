@@ -70,6 +70,19 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   SY_UI_EVENT stay、user chose stay、QEMU 退出、无 SY_REBOOT_REQUESTED / SY_UI_EVENT reboot /
   user chose reboot / SY_UI_RESTART scene= / SY_UI_DEAD_FATAL / SY_INSTALL_FAIL / SY_LOG_SAVED；
   目标盘照常通过 inspect_target_image，随后 stage2 只从目标盘启动到二阶段 init。
+
+可选 --fail-kill-check（图形失败幕看门狗分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
+--stay-check / --ui-kill-* 互斥）：
+  4 GiB 小盘（同 --small-disk-check 的 E-DISK-SMALL 预检拒绝）+ 测试副本 U 盘（grub.cfg linux 行带
+  sy.ui-kill-test=fail:1，仅测试钩子；正常安装盘不带）。Tab+Enter 落 fail 幕 → init.sh 的 fail 等待循环
+  在 fail 幕 kill -9 图形前端一次 → 看门狗 SY_UI_RESTART scene=fail attempt=1 → SY_UI_RESTARTED
+  scene=fail attempt=1 pid=… → 新前端读 /run/sy-ui.state 重绘失败页（第二条 SY_UI_STATE scene=fail
+  target=1 progress=0 disks=2）。Enter（默认焦点【重新检测】）→ option=redetect → exec /init 重新检测
+  （cmdline 重新解析，fail:1 再次布防）→ disks → Tab+Enter → 第二次 fail → 再杀一次 + 重启 attempt=1 +
+  重绘 → Tab（【安全退出】）+ Enter → option=exit → 安全关机（QEMU 掉电退出）。断言：
+  SY_UI_SELFTEST_KILL scene=fail ×2、SY_UI_RESTART / SY_UI_RESTARTED scene=fail attempt=1 ×2、
+  SY_UI_STATE scene=fail … ×4、armed ×2、无 SY_UI_DEAD_FATAL / giving up、无 confirm 页 / install 幕 /
+  SY_INSTALL_OK / partitioning / sy-gpt: / Type INSTALL、目标盘零写入、USB 失败报告（result=fail）。
 """
 import argparse
 import json
@@ -662,6 +675,173 @@ def run_gui_negative(args, usb, work, shots, target, target_bytes, kind):
     return 0
 
 
+def run_gui_fail_kill(args, usb, work, shots, target, target_bytes):
+    """图形失败幕看门狗重启恢复冒烟（--fail-kill-check）：fail 幕被 kill 一次 → 看门狗重启重绘 → 仍可重新检测/安全退出。
+
+    需要 --usb 是测试副本：grub.cfg 的 linux 行带 sy.ui-kill-test=fail:1（仅测试钩子，正常启动不出现）。
+    流程：4 GiB 小盘 → disks → Tab+Enter → 容量预检拒绝 → fail 幕（E-DISK-SMALL）
+      → init.sh fail 等待循环的自测钩子在 fail 幕 kill -9 图形前端 → ui_revive_ui
+        → SY_UI_RESTART scene=fail attempt=1 → SY_UI_RESTARTED scene=fail attempt=1 pid=…
+        → 新前端读 /run/sy-ui.state 重绘失败页（再打印一条 SY_UI_STATE scene=fail target=1 progress=0 disks=2）
+      → Enter（默认焦点【重新检测】）→ SY_UI_EVENT option=redetect → exec /init（cmdline 重新解析，fail:1 再次布防）
+      → disks → Tab+Enter → 第二次 fail（E-DISK-SMALL）→ 再次 kill + 重启 attempt=1 + 重绘
+      → Tab（【重新检测】→【安全退出】）+ Enter → SY_UI_EVENT option=exit → 安全关机（QEMU 掉电退出）。
+    目标盘零写入（头 16 MiB + 尾 4 KiB），失败报告写进 U 盘 ESP（meta=result=fail, reason 匹配）。"""
+    spec = NEGATIVE_MODES["small-disk"]
+    armed_needle = "gui: SELFTEST ONLY sy.ui-kill-test armed for scene(s): fail:1"
+    kill_needle = "SY_UI_SELFTEST_KILL scene=fail pid="
+    restart_needle = "SY_UI_RESTART scene=fail attempt=1"
+    restarted_needle = "SY_UI_RESTARTED scene=fail attempt=1 pid="
+    warn_needle = "WARN graphical UI exited unexpectedly (pid="
+    fail_state = "SY_UI_STATE scene=fail target=1 progress=0 disks=2"
+    print("GUI fail-kill smoke: usb=%s (%d bytes) target=%s (%.1f GiB) kill=fail:1" % (
+        args.usb, usb, target, target_bytes / float(1024 ** 3)), flush=True)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path), log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        if armed_needle not in sess.text():
+            fail("--fail-kill-check needs a test USB copy whose grub.cfg linux line carries "
+                 "sy.ui-kill-test=fail:1 (no 'armed for scene(s): fail:1' on the serial); serial tail:\n"
+                 + sess.serial_tail(30))
+        checks["fk_selftest_armed"] = True
+        sess.connect_qmp(15)
+        # 幕一 → 幕二：单 4 GiB 小盘默认选中 → disks
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-disks", "FK1")
+
+        # Tab: 刷新 -> 一键立国 ; Enter 请求安装 → 容量预检在清盘确认前拒绝 → 图形失败幕
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        snapshot(sess, shots, "02-disks-focus-install", "FK2")
+        sess.qmp.key("ret")
+        if not sess.wait_scene("fail", 120, mark):
+            fail("Tab+Enter on disks did not reach fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("scene fail reached via Tab+Enter (preflight refused before confirm)", flush=True)
+        # fail 幕等待点：init.sh 的自测钩子 kill -9 图形前端 → 看门狗重启 attempt=1 → 新前端重绘失败页。
+        if not wait_restarts(sess, "fail", 1, 30):
+            fail("watchdog did not restart the graphical UI in fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("watchdog restarted UI in fail scene (1)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "03-fail-after-restart", "FK3")
+        txt = sess.text()
+        checks["fk_kill_logged_first"] = kill_needle in txt
+        checks["fk_restart_logged_first"] = restart_needle in txt
+        checks["fk_restarted_logged_first"] = restarted_needle in txt
+        checks["fk_warn_exit_logged_first"] = (warn_needle in txt) and ("scene=fail); restarting attempt=1/2" in txt)
+        checks["fk_fail_state_redrawn_after_restart1"] = txt.count(fail_state) == 2
+        print("fail scene after restart 1: kill=%s restarted=%s state_lines=%d" % (
+            checks["fk_kill_logged_first"], checks["fk_restarted_logged_first"],
+            txt.count(fail_state)), flush=True)
+
+        # 失败幕（重启后的新前端）默认焦点仍是【重新检测】：Enter → option=redetect → exec /init 重检。
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("redetect: restarting installer detection (exec /init)", 20, mark):
+            fail("Enter on the restarted fail scene did not trigger 重新检测; serial tail:\n" + sess.serial_tail(30))
+        checks["fk_redetect_event"] = "SY_UI_EVENT option=redetect" in sess.text_since(mark)
+        if not sess.wait_scene("disks", args.select_timeout, mark):
+            fail("redetect did not return to disks scene in %ss; serial tail:\n%s" % (
+                args.select_timeout, sess.serial_tail(40)))
+        print("redetect returned to disks scene", flush=True)
+        checks["fk_rearmed_after_redetect"] = sess.text().count(armed_needle) == 2
+        time.sleep(0.8)
+        snapshot(sess, shots, "04-disks-after-redetect", "FK4")
+
+        # 重检后再次 Tab+Enter：同一预检再次拒绝 → 第二次 fail → cmdline 再次布防 → 再杀一次 + 重启 attempt=1。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("fail", 120, mark):
+            fail("second Tab+Enter after redetect did not reach fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("second fail reached via Tab+Enter", flush=True)
+        if not wait_restarts(sess, "fail", 2, 30):
+            fail("watchdog did not restart the graphical UI in fail scene the second time; serial tail:\n"
+                 + sess.serial_tail(40))
+        print("watchdog restarted UI in fail scene (2)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "05-fail-second-after-restart", "FK5")
+        txt = sess.text()
+        checks["fk_kill_logged_second"] = txt.count(kill_needle) == 2
+        checks["fk_restarted_logged_second"] = txt.count(restarted_needle) == 2
+        checks["fk_fail_state_redrawn_after_restart2"] = txt.count(fail_state) == 4
+
+        # 第二次 fail（重启后的新前端）：Tab 从【重新检测】移到【安全退出】，Enter → option=exit → 安全关机。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        exited_ev = sess.wait_for("user chose safe exit", 20, mark)
+        checks["fk_exit_event"] = "SY_UI_EVENT option=exit" in sess.text_since(mark)
+        checks["fk_safe_exit_logged"] = exited_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["fk_qemu_powered_off"] = sess.p.poll() is not None
+        print("safe exit: user chose safe exit=%s qemu_exited=%s (rc=%s)" % (
+            exited_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["fk_fail_state_line"] = fail_state in full
+        checks["fk_candidate_logged"] = spec["candidate"] in full
+        checks["fk_default_selected"] = "single NVMe disk default-selected in UI: /dev/nvme0n1" in full
+        checks["fk_fail_reason_logged"] = ("SY_INSTALL_FAIL reason=" + spec["reason"]) in full
+        checks["fk_fail_ui_code_logged"] = ("SY_INSTALL_FAIL_UI code=" + spec["code"]) in full
+        checks["fk_log_saved_esp"] = ("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/" in full) and (
+            "where=esp:/dev/sda1" in full)
+        checks["fk_no_confirm_page"] = "confirm page shown" not in full
+        checks["fk_no_install_scene"] = "SY_UI_STATE scene=install" not in full
+        checks["fk_no_install_ok"] = "SY_INSTALL_OK" not in full
+        checks["fk_no_install_prompt"] = "Type INSTALL to erase" not in full
+        checks["fk_no_partitioning"] = "partitioning /dev/" not in full
+        checks["fk_no_sy_gpt"] = "sy-gpt:" not in full
+        checks["fk_two_ui_codes"] = full.count("SY_INSTALL_FAIL_UI code=" + spec["code"]) == 2
+        checks["fk_two_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2
+        checks["fk_two_gui_boots"] = full.count("GUI mode enabled: efi-framebuffer + evdev") == 2
+        checks["fk_two_kills"] = full.count(kill_needle) == 2
+        checks["fk_two_restarts"] = full.count(restart_needle) == 2
+        checks["fk_two_restarted"] = full.count(restarted_needle) == 2
+        checks["fk_four_fail_state_lines"] = full.count(fail_state) == 4
+        checks["fk_two_armed"] = full.count(armed_needle) == 2
+        checks["fk_never_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+        checks["fk_never_giving_up"] = "giving up" not in full
+        checks["fk_only_fail_scene_restarts"] = (full.count("SY_UI_RESTART scene=") == 2) and (
+            full.count("SY_UI_RESTARTED scene=") == 2)
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    with open(target, "rb") as f:
+        head = f.read(16 * 1024 * 1024)
+        f.seek(-4096, os.SEEK_END)
+        tail4k = f.read(4096)
+    checks["fk_target_untouched_zero"] = (not any(head)) and (not any(tail4k))
+    print("== post-fail host checks: USB failure report + untouched target ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, spec["expect_reason"]))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print("QEMU_GUI_FAIL_KILL_CHECK_OK (graphical fail scene watchdog: kill -9 UI once at fail -> "
+          "SY_UI_RESTART scene=fail attempt=1 -> SY_UI_RESTARTED -> fail page redrawn from /run/sy-ui.state -> "
+          "重新检测 exec /init -> second fail killed+restarted again -> 安全退出 poweroff; target untouched, "
+          "USB failure report written; QEMU closed loop only; 3A6000 real-board unverified)", flush=True)
+    return 0
+
+
 def run_gui_multi_disk(args, usb, work, shots, target, decoy, target_bytes):
     """图形多盘冒烟：两枚 NVMe（诱饵 nvme0 + 目标 nvme1）走完整四幕营室安装。
 
@@ -941,9 +1121,16 @@ def execute(args):
     if args.stay_check and (neg_kind or args.multi_disk_check or args.ui_kill_test or args.ui_kill_done_fatal):
         fail("--stay-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
              "--ui-kill-test / --ui-kill-done-fatal")
+    if args.fail_kill_check and (neg_kind or args.multi_disk_check or args.stay_check or
+                                 args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--fail-kill-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--stay-check / --ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
+    if args.fail_kill_check:
+        # fail 幕看门狗分支用 4 GiB 小盘触发 E-DISK-SMALL（同 --small-disk-check），忽略 --target-gib。
+        args.target_gib = NEGATIVE_MODES["small-disk"]["target_gib"]
     if args.multi_disk_check and int(args.target_gib * 1024) < 8256:
         # 多盘分支要走到确认幕/安装：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
         fail("--multi-disk-check needs --target-gib >= 8.0625 (target must pass the 8256 MiB capacity preflight)")
@@ -969,7 +1156,7 @@ def execute(args):
     if args.stay_check:
         # stay 分支要真的装到 done 幕才能验证「暂不重启」；与 --multi-disk-check 一样强制重建空白 target.img。
         args.recreate_target = True
-    if (args.recreate_target or neg_kind) and os.path.exists(target):
+    if (args.recreate_target or neg_kind or args.fail_kill_check) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
         # New sparse file: never reuse a stale installed image for the GUI flow.
@@ -977,6 +1164,8 @@ def execute(args):
             f.truncate(target_bytes)
     if neg_kind:
         return run_gui_negative(args, usb, work, shots, target, target_bytes, neg_kind)
+    if args.fail_kill_check:
+        return run_gui_fail_kill(args, usb, work, shots, target, target_bytes)
     log_path = os.path.join(work, "stage1.log")
     sock_path = os.path.join(work, "qmp.sock")
     args_dict = {"usb_bytes": usb, "target_bytes": target_bytes}
@@ -1317,6 +1506,15 @@ def main(argv=None):
                          "暂不重启) -> SY_UI_EVENT stay -> user chose stay / safe power off -> SY_UI_STATE "
                          "scene=stay target=1 progress=100 disks=2 -> safe poweroff (QEMU exits by itself); "
                          "never SY_REBOOT_REQUESTED; target verified on the host, then target-only stage2")
+    ap.add_argument("--fail-kill-check", action="store_true",
+                    help="graphical fail-scene watchdog branch (mutually exclusive with --small-disk-check / "
+                         "--4kn-check / --multi-disk-check / --stay-check / --ui-kill-*): attach a 4 GiB target "
+                         "(same E-DISK-SMALL preflight refusal as --small-disk-check) and use a test USB copy "
+                         "whose grub.cfg linux line carries sy.ui-kill-test=fail:1; init.sh kills the graphical "
+                         "UI once at the fail scene -> SY_UI_RESTART/SY_UI_RESTARTED scene=fail attempt=1 -> the "
+                         "restarted UI redraws the fail page; Enter (重新检测) -> exec /init -> disks -> Tab+Enter "
+                         "-> second fail killed+restarted again; Tab+Enter (安全退出) -> safe poweroff; target "
+                         "untouched + USB failure report")
     args = ap.parse_args(argv)
     try:
         return execute(args)
