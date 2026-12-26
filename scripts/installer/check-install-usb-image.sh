@@ -10,6 +10,9 @@
 # .sha256 自洽，查不出「镜像内容比本机输入旧」（D1077 就出过正式镜像内嵌旧 initramfs、sidecar 还是
 # 更早版本的事故）。本脚本把「镜像里的内容 == 本机当前输入」逐项钉死：过期即 [FAIL]、rc=1，并打印
 # 镜像内与本机两边的大小/SHA-256，提示用 build-install-usb-image.sh 重建。只读镜像，不写任何输入。
+# D1110 起 p2 /images/* 不只核对 /SHA256SUMS 的清单行（那只是「声明」），还会用 debugfs 把 ext4 里
+# 的实际文件字节抽出来复算 SHA-256（那才是「事实」，大小另经 debugfs stat 报出供定位）：清单行
+# 全新而实际内容过期/损坏的镜像旧版会放行，本版必 [FAIL]。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -397,12 +400,39 @@ if [ "$SUMS_LINES" = 6 ]; then
 else
     bad "p2 /SHA256SUMS 行数为 $SUMS_LINES，期望 6"
 fi
+declare -A EXP_SHA_BY_IMAGE=()
+declare -A EXP_SZ_BY_IMAGE=()
 for n in $RELEASE_IMAGES; do
-    EXP_SHA=$(sha_of "$RELEASE_DIR/$n")
+    EXP_SHA_BY_IMAGE[$n]=$(sha_of "$RELEASE_DIR/$n")
+    EXP_SZ_BY_IMAGE[$n]=$(stat -c '%s' -- "$RELEASE_DIR/$n")
+done
+
+# 6a) 清单「声明」：/SHA256SUMS 必须逐行记录 release 源哈希
+for n in $RELEASE_IMAGES; do
+    EXP_SHA=${EXP_SHA_BY_IMAGE[$n]}
     if grep -qxF "$EXP_SHA  images/$n" "$TMP/p2-SHA256SUMS"; then
-        ok "p2 /images/$n == release 源（$(short_sha "$EXP_SHA")）"
+        ok "p2 /SHA256SUMS 记录 images/$n == release 源（$(short_sha "$EXP_SHA")）"
     else
-        bad "p2 /images/$n 与 release 源不一致（期望 $EXP_SHA  images/$n）—— 载荷已过期"
+        bad "p2 /SHA256SUMS 与 release 源不一致（期望 $EXP_SHA  images/$n）—— 载荷清单已过期"
+    fi
+done
+
+# 6b) 清单「事实」（D1110）：从 p2 ext4 里把 /images/* 的实际字节抽出来复算 SHA-256；
+#     大小另经 debugfs stat 报出（仅在 FAIL 行里用来定位；SHA-256 一致即字节一致）。
+#     旧版只查 6a 的清单行：清单写着 release 源新哈希、而 /images/* 还是旧文件（或损坏）时会误放行。
+EMPTY_SHA="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+for n in $RELEASE_IMAGES; do
+    EXP_SHA=${EXP_SHA_BY_IMAGE[$n]}
+    EXP_SZ=${EXP_SZ_BY_IMAGE[$n]}
+    ACT_SHA=$(debugfs -R "cat /images/$n" "$TMP/p2.ext4" 2>/dev/null | sha256sum | awk '{print $1}' || true)
+    ACT_SZ=$(debugfs -R "stat /images/$n" "$TMP/p2.ext4" 2>/dev/null | sed -n 's/.*Size: *\([0-9][0-9]*\).*/\1/p' | head -1 || true)
+    case "$ACT_SZ" in ''|*[!0-9]*) ACT_SZ=-1 ;; esac
+    if [ -z "$ACT_SHA" ] || [ "$ACT_SHA" = "$EMPTY_SHA" ]; then
+        bad "p2 /images/$n 实际字节为空/读不出（期望 $EXP_SZ B $(short_sha "$EXP_SHA")）"
+    elif [ "$ACT_SHA" = "$EXP_SHA" ]; then
+        ok "p2 /images/$n 实际字节 == release 源（$EXP_SZ B，sha256 $(short_sha "$ACT_SHA")）"
+    else
+        bad "p2 /images/$n 实际字节与 release 源不一致：镜像内 $ACT_SZ B $(short_sha "$ACT_SHA") vs 本机 $EXP_SZ B $(short_sha "$EXP_SHA") —— 载荷文件过期/损坏，需重建正式镜像"
     fi
 done
 
