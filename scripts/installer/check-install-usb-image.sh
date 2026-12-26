@@ -29,6 +29,12 @@
 # 唯一 0xEE 表项（起始 LBA 1、扇区数 总扇区−1、其余 3 项零、0..445 零、55AA），以及两段间隙
 # 零填充（LBA 34..2048 与 p1 FAT 文件系统尾到 p2 首）——旧构建器/别的工具产出的「结构合法但
 # 元数据不同」的镜像旧版全绿放行，本版按 mkusb_gpt.py 的构造公式逐字段 + 整段逐字节核对。
+# D1114 起再核对 ESP 的「FAT32 结构基线」：上面 1)–7) 都经 mtools 读 ESP，而 mtools 只看主引导扇区的
+# BPB 与 FAT1——双 FAT 不同步（只写 FAT1）、备份引导扇区（LBA 6）被破坏、FSInfo 的 freeCount/nextFree
+# 与实际不符、FAT 里多出无目录项引用的孤儿簇、交叉链/成环、簇链长度与文件大小不符、BPB 字段被改
+# （如 BPB_HiddSec）都不影响 mtools 读出同样的文件，旧版全绿放行——本版按 efi.img 模板的 FAT32 几何
+# 直读 p1 的 64 MiB 文件系统区：BPB == 模板（仅卷标域）+ 备份引导扇区 == 引导扇区 + FSInfo 与 FAT 实算
+# 一致 + FAT1 == FAT2 逐字节 + 全树簇链自洽（已分配簇 == 被引用簇，无孤儿/交叉/环，链长 == ceil(size/簇)）。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -757,6 +763,298 @@ PY
         ok "ESP 模板文件逐字节 == release 源 efi.img（$TPL_COMPARED_N 个文件，豁免被覆盖的 boot/grub/grub.cfg 与已删的 ramdisk.img）"
     fi
 fi
+
+# ---- ESP FAT32 结构基线（D1114）----
+# 上面 1)–7) 都经 mtools 读 ESP，而 mtools 只看主引导扇区的 BPB 与 FAT1：双 FAT 不同步（只写 FAT1）、
+# 备份引导扇区（LBA 6）被破坏、FSInfo 的 freeCount/nextFree 撒谎、FAT 里多出无目录项引用的孤儿簇、
+# 交叉链/成环、簇链长度与文件大小不符、BPB 字段被改（如 BPB_HiddSec）—— 这些都不影响 mtools 读出
+# 同样的文件，旧版全绿。这里按 efi.img 模板的 FAT32 几何直读 p1 的 64 MiB 文件系统区（只读），逐项核对。
+FATBASE_REPORT="$TMP/esp-fat-baseline.report"
+python3 - "$IMAGE" "$P1_OFF" "$RELEASE_DIR/efi.img" "$VOLUME_LABEL" "$FATBASE_REPORT" <<'PY' || die "ESP FAT32 结构基线核对脚本失败"
+import struct
+import sys
+
+img, p1_off, tpl, label, out = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+S = 512
+u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
+u32 = lambda b, o: struct.unpack_from("<I", b, o)[0]
+
+tbs = open(tpl, "rb").read(S)
+if len(tbs) != S:
+    sys.exit("cannot read template efi.img boot sector")
+bps = u16(tbs, 11); spc = tbs[13]; rsvd = u16(tbs, 14); nfats = tbs[16]
+tot = u32(tbs, 32); fatsz = u32(tbs, 36); rootclus = u32(tbs, 44)
+fsinfo = u16(tbs, 48); bkboot = u16(tbs, 50)
+fs_bytes = tot * bps
+with open(img, "rb") as f:
+    f.seek(p1_off)
+    fs = f.read(fs_bytes)
+if len(fs) != fs_bytes:
+    sys.exit("short read of ESP FAT region")
+bs = fs[0:S]
+cluster_bytes = bps * spc
+
+F = {"BPB": [], "BK": [], "FAT": [], "CHAIN": [], "FSI": []}
+OKM = {}
+
+FIELDS = [(0, 3, "BS_jmpBoot"), (3, 11, "BS_OEMName"), (11, 13, "BPB_BytsPerSec"), (13, 14, "BPB_SecPerClus"),
+          (14, 16, "BPB_RsvdSecCnt"), (16, 17, "BPB_NumFATs"), (17, 19, "BPB_RootEntCnt"), (19, 21, "BPB_TotSec16"),
+          (21, 22, "BPB_Media"), (22, 24, "BPB_FATSz16"), (24, 26, "BPB_SecPerTrk"), (26, 28, "BPB_NumHeads"),
+          (28, 32, "BPB_HiddSec"), (32, 36, "BPB_TotSec32"), (36, 40, "BPB_FATSz32"), (40, 42, "BPB_ExtFlags"),
+          (42, 44, "BPB_FSVer"), (44, 48, "BPB_RootClus"), (48, 50, "BPB_FSInfo"), (50, 52, "BPB_BkBootSec"),
+          (52, 64, "BPB_Reserved"), (64, 65, "BS_DrvNum"), (65, 66, "BS_Reserved1"), (66, 67, "BS_BootSig"),
+          (67, 71, "BS_VolID"), (71, 82, "BS_VolLab"), (82, 90, "BS_FilSysType"), (90, 510, "BS_BootCode"),
+          (510, 512, "BS_Sign")]
+
+
+def runs(idxs):
+    outr = []
+    for i in idxs:
+        if outr and i == outr[-1][1] + 1:
+            outr[-1][1] = i
+        else:
+            outr.append([i, i])
+    return outr
+
+
+# ---- BPB == efi.img 模板（仅卷标域 71..81 == VOLUME_LABEL 空格补齐 11 B）----
+lab = label.encode("ascii").ljust(11, b" ")
+if len(lab) != 11:
+    sys.exit("volume label too long")
+if bs[71:82] != lab:
+    F["BPB"].append("ESP 引导扇区卷标域（BS_VolLab，偏移 71..81）是 %r，期望 %r" % (bytes(bs[71:82]), bytes(lab)))
+exp = bytearray(tbs)
+exp[71:82] = lab
+diffs = [i for i in range(S) if bs[i] != exp[i]]
+rr = runs(diffs)
+for a, b in rr[:6]:
+    fl = [f for f in FIELDS if f[0] <= b and f[1] > a]
+    a2 = min(f[0] for f in fl)
+    b2 = max(f[1] for f in fl)
+    names = "/".join(f[2] for f in fl)
+    F["BPB"].append("ESP 引导扇区与 efi.img 模板不一致（卷标域 71..81 之外）：%s（偏移 %d..%d）实际 %s 期望 %s"
+                    % (names, a2, b2 - 1, bytes(bs[a2:b2]).hex(), bytes(exp[a2:b2]).hex()))
+if len(rr) > 6:
+    F["BPB"].append("ESP 引导扇区与 efi.img 模板还有 %d 处字段不一致（未逐条列出）" % (len(rr) - 6))
+if not F["BPB"]:
+    OKM["BPB"] = ("ESP FAT32 引导扇区（BPB）== efi.img 模板（仅卷标域 71..81 置为 %r）：OEM %r、bps %d、spc %d、rsvd %d、"
+                  "nfats %d、fatsz32 %d、tot32 %d（%d MiB）、rootClus %d、FSInfo %d、BkBootSec %d、volID 0x%08X、55AA"
+                  % (lab.decode("ascii"), bytes(bs[3:11]).decode("latin-1"), u16(bs, 11), bs[13], u16(bs, 14), bs[16],
+                     u32(bs, 36), u32(bs, 32), u32(bs, 32) * u16(bs, 11) // 1048576, u32(bs, 44), u16(bs, 48),
+                     u16(bs, 50), u32(bs, 67)))
+
+# ---- 备份引导扇区（LBA bkboot）== 引导扇区 ----
+if not (1 <= bkboot < rsvd):
+    F["BK"].append("ESP 备份引导扇区号 BkBootSec=%d 不合法（应位于 1..%d）" % (bkboot, rsvd - 1))
+else:
+    bk = fs[bkboot * S:(bkboot + 1) * S]
+    if bk != bs:
+        db = [i for i in range(S) if bk[i] != bs[i]]
+        i0 = db[0]
+        F["BK"].append("ESP 备份引导扇区（LBA %d）与引导扇区不一致：512 B 中 %d 字节不同，首个差异在偏移 %d（0x%03X）实际 0x%02X 期望 0x%02X"
+                       % (bkboot, len(db), i0, i0, bk[i0], bs[i0]))
+    else:
+        OKM["BK"] = "ESP 备份引导扇区（LBA %d）== 引导扇区（512 B 逐字节一致）" % bkboot
+
+# ---- FAT1 == FAT2、表尾零、表头项 ----
+fat1_off = rsvd * bps
+fat2_off = (rsvd + fatsz) * bps
+fat_len = fatsz * bps
+fat1 = fs[fat1_off:fat1_off + fat_len]
+data_off = (rsvd + nfats * fatsz) * bps
+ncl = (tot - rsvd - nfats * fatsz) // spc
+tail0 = (ncl + 2) * 4
+if nfats != 2:
+    F["FAT"].append("ESP BPB_NumFATs=%d，期望 2（无法做 FAT1 == FAT2 镜像比对）" % nfats)
+else:
+    fat2 = fs[fat2_off:fat2_off + fat_len]
+    if fat1 != fat2:
+        db = [i for i in range(fat_len) if fat1[i] != fat2[i]]
+        i0 = db[0]
+        e0 = i0 // 4
+        F["FAT"].append("ESP FAT2 与 FAT1 不一致：%d 字节不同，首个在 FAT 偏移 %d（簇 %d 表项：FAT1 0x%08X vs FAT2 0x%08X）—— 双 FAT 应镜像同步（掉电/工具只写 FAT1 会留此损坏）"
+                        % (len(db), i0, e0, u32(fat1, e0 * 4), u32(fat2, e0 * 4)))
+    tailnz = [i for i in range(tail0, fat_len) if fat1[i]]
+    if tailnz:
+        F["FAT"].append("ESP FAT 表尾（簇号 ≥ %d，FAT 偏移 %d..%d 共 %d B）有 %d 字节非零（首个偏移 %d）"
+                        % (ncl + 2, tail0, fat_len - 1, fat_len - tail0, len(tailnz), tailnz[0]))
+    if u32(fat1, 0) != 0xFFFFFFF8 or u32(fat1, 4) != 0x0FFFFFFF:
+        F["FAT"].append("ESP FAT 前两项异常：FAT[0]=0x%08X（期望 0xFFFFFFF8）、FAT[1]=0x%08X（期望 0x0FFFFFFF）"
+                        % (u32(fat1, 0), u32(fat1, 4)))
+    if not F["FAT"]:
+        OKM["FAT"] = ("ESP FAT1 == FAT2（各 %d 扇区 / %d B 逐字节一致）、FAT 表尾（簇号 ≥%d 的 %d B）全零、FAT[0]=0xFFFFFFF8、FAT[1]=0x0FFFFFFF"
+                      % (fatsz, fat_len, ncl + 2, fat_len - tail0))
+
+
+# ---- 全树簇链：环/越界/空闲簇/坏簇/链长/交叉链/孤儿簇 ----
+def fe(c):
+    return u32(fat1, c * 4)
+
+
+def chain(start):
+    seq = []
+    seen = set()
+    c = start
+    while True:
+        if c in seen:
+            return seq, "loop", c
+        if c < 2 or c > ncl + 1:
+            return seq, "range", c
+        v = fe(c) & 0x0FFFFFFF
+        if v == 0:
+            return seq, "free", c
+        seq.append(c)
+        seen.add(c)
+        if v == 0x0FFFFFF7:
+            return seq, "bad", c
+        if v >= 0x0FFFFFF8:
+            return seq, "eoc", c
+        c = v
+
+
+def cmsg(what, st, at):
+    if st == "loop":
+        return "ESP FAT 簇链异常：%s 的簇链在簇 %d 处成环（簇 %d 重复出现）" % (what, at, at)
+    if st == "range":
+        return "ESP FAT 簇链异常：%s 的簇链指向越界簇 %d（合法簇号 2..%d）" % (what, at, ncl + 1)
+    if st == "free":
+        return "ESP FAT 簇链异常：%s 的簇链在簇 %d 处指向空闲簇（FAT 表项为 0）" % (what, at)
+    return "ESP FAT 簇链异常：%s 的簇链在簇 %d 处遇到坏簇标记 0x0FFFFFF7" % (what, at)
+
+
+def sname(e):
+    n = e[0:8].decode("latin-1").rstrip()
+    x = e[8:11].decode("latin-1").rstrip()
+    return n + ("." + x if x else "")
+
+
+issues = []
+owner = {}
+dir_seen = {}
+cnt = {"f": 0, "d": 0}
+
+
+def add(m):
+    if len(issues) < 12:
+        issues.append(m)
+
+
+def walk(start, path):
+    if start in dir_seen:
+        add("ESP FAT 目录簇 %d 被两个路径引用（%s 与 %s）—— 交叉链" % (start, dir_seen[start], path))
+        return
+    dir_seen[start] = path
+    seq, st, at = chain(start)
+    if st != "eoc":
+        add(cmsg("目录 " + path, st, at))
+    data = bytearray()
+    for x in seq:
+        o = data_off + (x - 2) * cluster_bytes
+        data += fs[o:o + cluster_bytes]
+        if x in owner:
+            add("ESP FAT 簇 %d 同时被 %s 与目录 %s 引用 —— 交叉链" % (x, owner[x], path))
+        else:
+            owner[x] = "目录 " + path
+    for i in range(0, len(data) - 31, 32):
+        e = data[i:i + 32]
+        if e[0] == 0x00:
+            break
+        if e[0] == 0xE5:
+            continue
+        attr = e[11]
+        if attr == 0x0F:
+            continue
+        if (attr & 0x08) and not (attr & 0x10):
+            continue
+        nm = sname(e)
+        if nm in (".", ".."):
+            continue
+        cl = ((u32(e, 20) & 0xFFFF) << 16) | u16(e, 26)
+        sz = u32(e, 28)
+        full = path.rstrip("/") + "/" + nm
+        if attr & 0x10:
+            cnt["d"] += 1
+            if cl == 0:
+                continue
+            if cl < 2 or cl > ncl + 1:
+                add("ESP FAT 目录 %s 的起始簇 %d 越界（合法 2..%d）" % (full, cl, ncl + 1))
+                continue
+            walk(cl, full)
+        else:
+            cnt["f"] += 1
+            if cl == 0 and sz == 0:
+                continue
+            if cl < 2 or cl > ncl + 1:
+                add("ESP FAT 文件 %s 的起始簇 %d 越界（合法 2..%d）" % (full, cl, ncl + 1))
+                continue
+            cseq, cst, cat = chain(cl)
+            if cst != "eoc":
+                add(cmsg("文件 " + full, cst, cat))
+            need = (sz + cluster_bytes - 1) // cluster_bytes if sz else 0
+            if cst == "eoc" and len(cseq) != need:
+                add("ESP FAT 簇链长度与目录项大小不符：文件 %s 大小 %d B（需 %d 簇），实际链长 %d 簇"
+                    % (full, sz, need, len(cseq)))
+            for x in cseq:
+                if x in owner:
+                    add("ESP FAT 簇 %d 同时被 %s 与文件 %s 引用 —— 交叉链" % (x, owner[x], full))
+                else:
+                    owner[x] = "文件 " + full
+
+
+if not (2 <= rootclus <= ncl + 1):
+    add("ESP FAT 根目录簇号 %d 越界（合法 2..%d）" % (rootclus, ncl + 1))
+else:
+    walk(rootclus, "/")
+alloc = [c for c in range(2, ncl + 2) if fe(c) != 0]
+orph = [c for c in alloc if c not in owner]
+if orph:
+    show = ", ".join(str(x) for x in orph[:8]) + (" …" if len(orph) > 8 else "")
+    add("ESP FAT 有 %d 个已分配但无任何目录项引用的孤儿簇（簇号 %s）—— 已分配簇 %d ≠ 被引用簇 %d"
+        % (len(orph), show, len(alloc), len(owner)))
+F["CHAIN"] = issues
+if not issues:
+    OKM["CHAIN"] = ("ESP FAT 簇链自洽：全树 %d 个文件 / %d 个目录（根簇 %d，目录链与文件链全部以 EOC 收尾）、"
+                    "已分配簇 %d == 被引用簇 %d（无孤儿簇）、无交叉链、无环、全部文件簇链长度 == ceil(size/%d B 簇)"
+                    % (cnt["f"], cnt["d"], rootclus, len(alloc), len(owner), cluster_bytes))
+
+# ---- FSInfo：签名、保留字节、freeCount == FAT 实算空闲簇、nextFree 范围 ----
+fsi = fs[fsinfo * S:(fsinfo + 1) * S]
+lead, struc, trail = u32(fsi, 0), u32(fsi, 484), u32(fsi, 508)
+if (lead, struc, trail) != (0x41615252, 0x61417272, 0xAA550000):
+    F["FSI"].append("ESP FSInfo（扇区 %d）签名不符：lead 0x%08X / struc 0x%08X / trail 0x%08X（期望 0x41615252 / 0x61417272 / 0xAA550000）"
+                    % (fsinfo, lead, struc, trail))
+rsv_nz = sum(1 for i in range(4, 484) if fsi[i]) + sum(1 for i in range(496, 508) if fsi[i])
+if rsv_nz:
+    F["FSI"].append("ESP FSInfo 保留字节非零（%d 字节，应为 0）" % rsv_nz)
+free_c, next_c = u32(fsi, 488), u32(fsi, 492)
+comp_free = ncl - len(alloc)
+if free_c != comp_free:
+    F["FSI"].append("ESP FSInfo freeCount %d ≠ FAT 实算空闲簇 %d（已分配 %d / 共 %d 簇）—— 剩余空间计数与 FAT 不一致，Windows chkdsk 会判卷脏"
+                    % (free_c, comp_free, len(alloc), ncl))
+if not (next_c == 0xFFFFFFFF or 2 <= next_c <= ncl + 1):
+    F["FSI"].append("ESP FSInfo nextFree %d 越界（合法 2..%d 或 0xFFFFFFFF）" % (next_c, ncl + 1))
+if not F["FSI"]:
+    OKM["FSI"] = ("ESP FSInfo（扇区 %d）自洽：签名 41615252 / 61417272 / AA550000、保留字节全零、freeCount %d == FAT 实算空闲簇（共 %d 簇，已分配 %d）、nextFree %d 在 2..%d"
+                  % (fsinfo, free_c, ncl, len(alloc), next_c, ncl + 1))
+
+lines = []
+nfail = 0
+for k in ("BPB", "BK", "FAT", "CHAIN", "FSI"):
+    for m in F[k]:
+        lines.append("FAIL\t" + m)
+        nfail += 1
+    if k in OKM:
+        lines.append("OK\t" + OKM[k])
+lines.append("SUMMARY\t%d\t%d" % (nfail, len(OKM)))
+with open(out, "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+PY
+while IFS=$'\t' read -r kind msg; do
+    case "$kind" in
+        FAIL) bad "$msg" ;;
+        OK) ok "$msg" ;;
+    esac
+done < "$FATBASE_REPORT"
 
 # ---- p2（ext4 载荷）内容新鲜度 ----
 python3 - "$IMAGE" "$TMP/p2.ext4" "$P2_OFF" "$P2_BYTES" <<'PY' || die "无法抽出 p2 载荷分区到临时文件"
