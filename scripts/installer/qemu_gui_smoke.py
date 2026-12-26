@@ -206,6 +206,33 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   option=redetect、无 sy-gpt: verify=ok / SY_INSTALL_OK / done / stay / SY_REBOOT_REQUESTED / 其它失败码 / 看门狗重启；
   只读目标盘运行前后 (size, mtime_ns) 不变；USB 报告 meta=result=fail、reason 匹配。该模式不落盘、不跑 stage2。
 
+可选 --confirm-cancel-click-check（图形清盘确认幕鼠标点【止 / 返回】取消分支，与 --small-disk-check / --4kn-check /
+--multi-disk-check / --stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --install-fail-check /
+--install-fail-exit-check / --confirm-esc-check / --fail-esc-check / --refresh-check / --ui-kill-* 互斥）：
+  单盘只读 12 GiB 目标盘（--target-gib 须 >= 8.0625，-drive if=none,id=nvme0,format=raw,file=<target>,readonly=on）
+  → disks 幕（单盘默认选中 target=1，disks=2，默认焦点 index 0【刷新】，不是【一键立国】）。
+  ① Tab 移焦【一键立国】→ Enter → 容量预检过 → 确认幕 #1（SY_UI_STATE scene=confirm target=1 progress=0 disks=2；
+  左键【止 / 返回】index 0 = 默认焦点，右键【准 / 继续】index 1 = mouse_only）。
+  ② 鼠标点击确认幕左侧【止 / 返回】按钮中心（本脚本 confirm_cancel_center() = (421,581)，rect (224,550,618,612)）→
+  sy-yingshi-ui.c pointer_press 记 g_press_id=B_STOP → pointer_release 同点命中 → trigger_button(B_STOP) →
+  send_event("stop") → SY_UI_EVENT stop → init.sh confirm 阶段 stop) 臂 → log "confirm: user chose 止/返回,
+  returning to disk selection" → _gsc_stage=disks / _gsc_need_probe=1 → 重新 probe_target_disks →
+  single NVMe disk default-selected in UI: /dev/nvme0n1 → SY_UI_STATE scene=disks target=1 progress=0 disks=2（第二条）。
+  此段绝不能出现 SY_UI_EVENT confirm / confirm: received physical click event / selected target (ui click) /
+  SY_UI_STATE scene=install / partitioning。
+  ③ 再 Tab 移焦【一键立国】→ Enter → 确认幕 #2（第二条 scene=confirm 状态行）→ 鼠标物理点击【准 / 继续】(859,581) →
+  SY_UI_EVENT confirm → 铸基 install progress=5 → progress=8 → sy-gpt 打不开/写不进只读盘（rc=1）→ 自动重试一次 →
+  第二次仍失败 → E-PART-PREP 失败页（retry,replace_usb,exit）→ 0 次 Tab 直接 Esc【安全退出】→ option=exit →
+  user chose safe exit → 安全关机（QEMU 掉电退出）。
+  断言：SY_UI_STATE scene=boot ×1 / scene=disks ×2（初始 + 取消后重探测）/ scene=confirm ×2 / scene=fail ×1；
+  SY_UI_EVENT stop / ui confirm event: [stop] / confirm: user chose 止/返回, returning to disk selection 各恰 1 次；
+  probing ×2、candidate target ×2、single NVMe disk default-selected ×2；SY_UI_EVENT install ×2；
+  SY_UI_EVENT confirm / received physical click event / click verified 各恰 1 次；两次 FAIL: sy-gpt failed rc=1 /
+  两次 partitioning / 两次失败报告 / 一次 auto retry / 单次 E-PART-PREP；无 option=retry / option=replace_usb /
+  option=redetect、无 sy-gpt: verify=ok / SY_INSTALL_OK / done / stay / SY_REBOOT_REQUESTED / 其它失败码 /
+  看门狗重启；只读目标盘运行前后 (size, mtime_ns) 不变；USB 报告 meta=result=fail、reason 匹配。
+  该模式不落盘、不跑 stage2。
+
 可选 --too-many-check（图形过多目标盘负向分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
 --stay-check / --fail-kill-check / --no-disk-check / --ui-kill-* 互斥）：
   QEMU 挂安装 U 盘 + 5 块等大空白 NVMe（nvme0..nvme4，serial syos0000..syos0004，宿主新建 work/disk0.img..disk4.img，
@@ -496,6 +523,19 @@ def confirm_button_center(w=SCREEN_W, h=SCREEN_H):
     bh = max(18, min(28, h // 30)) + h // 22
     by = my1 - bh - h // 18
     x0 = mx0 + mw - gap - bw
+    return x0 + bw // 2, by + bh // 2, (x0, by, x0 + bw, by + bh)
+
+
+def confirm_cancel_center(w=SCREEN_W, h=SCREEN_H):
+    """Mirror sy-yingshi-ui.c layout_build() confirm-scene left button 「止 / 返回」 geometry."""
+    mw = min(w * 7 // 10, 980)
+    mx0 = (w - mw) // 2
+    my1 = h * 82 // 100
+    gap = w // 40
+    bw = (mw - gap * 3 - 12) // 2
+    bh = max(18, min(28, h // 30)) + h // 22
+    by = my1 - bh - h // 18
+    x0 = mx0 + gap
     return x0 + bw // 2, by + bh // 2, (x0, by, x0 + bw, by + bh)
 
 
@@ -1166,6 +1206,13 @@ REFRESH_OK = (
     "progress 8 -> sy-gpt fails rc=1 -> auto retry once -> second failure -> fail page E-PART-PREP "
     "retry/replace_usb/exit -> Esc with zero Tab presses -> option=exit -> user chose safe exit -> poweroff; "
     "QEMU closed loop only; 3A6000 real-board unverified)")
+CONFIRM_CANCEL_CLICK_OK = (
+    "QEMU_GUI_CONFIRM_CANCEL_CLICK_CHECK_OK (graphical wipe-confirm page pointer click on 止 / 返回 (left button) "
+    "cancels on a read-only NVMe target: disks -> Tab+Enter -> confirm #1 -> pointer click on 止 / 返回 -> stop -> "
+    "re-probe keeps single disk default-selected -> disks -> Tab+Enter -> confirm #2 -> pointer click on 准 / 继续 -> "
+    "install progress 5 -> progress 8 -> sy-gpt fails rc=1 -> auto retry once -> second failure -> fail page "
+    "E-PART-PREP retry/replace_usb/exit -> Esc with zero Tab presses -> option=exit -> user chose safe exit -> "
+    "poweroff; QEMU closed loop only; 3A6000 real-board unverified)")
 
 
 def run_gui_install_fail(args, usb, work, shots, target, target_bytes):
@@ -2357,6 +2404,233 @@ def run_gui_multi_disk(args, usb, work, shots, target, decoy, target_bytes):
     return 0
 
 
+def run_gui_confirm_cancel_click(args, usb, work, shots, target, target_bytes):
+    """图形清盘确认幕鼠标点【止 / 返回】取消分支（--confirm-cancel-click-check）：QEMU 挂安装 U 盘 + 1 块只读空白 NVMe（nvme0）。
+
+    目标盘以 -drive if=none,id=nvme0,format=raw,file=<target>,readonly=on 只读挂载 → 单盘默认选中（target=1，disks=2）
+    → disks 幕 Tab 移焦【一键立国】→ Enter → 容量预检过 → 确认幕 #1（左键【止 / 返回】index 0 = 默认焦点，
+    右键【准 / 继续】index 1 = mouse_only）。
+    ① 鼠标点击确认幕左侧【止 / 返回】按钮中心（confirm_cancel_center()=(421,581)，rect (224,550,618,612)）→
+       pointer_press 记 g_press_id=B_STOP → pointer_release 同点命中 → trigger_button(B_STOP) → send_event("stop") →
+       SY_UI_EVENT stop → init.sh confirm 阶段 stop) 臂 → log "confirm: user chose 止/返回, returning to disk selection" →
+       _gsc_stage=disks / _gsc_need_probe=1 → 重新 probe_target_disks → single NVMe disk default-selected in UI: /dev/nvme0n1
+       → SY_UI_STATE scene=disks target=1 progress=0 disks=2（第二条）。
+       此段绝不能出现 SY_UI_EVENT confirm / confirm: received physical click event / selected target (ui click) /
+       SY_UI_STATE scene=install / partitioning。
+    ② 再 Tab 移焦【一键立国】→ Enter → 确认幕 #2 → 鼠标物理点击【准 / 继续】(859,581) → 铸基 install progress=5 → 8 →
+       sy-gpt rc=1 → 自动重试一次 → 第二次仍失败 → E-PART-PREP 失败页（retry,replace_usb,exit）→ 0 次 Tab 直接 Esc
+       【安全退出】→ option=exit → user chose safe exit → 安全关机（QEMU 掉电退出）。"""
+    expect_reason = INSTALL_FAIL_REASON
+    sectors = target_bytes // 512
+    mib = sectors // 2048
+    cand = "candidate target: /dev/nvme0n1 sectors=%d (%dMiB)" % (sectors, mib)
+    default_line = "single NVMe disk default-selected in UI: /dev/nvme0n1"
+    probe_line = "probing target NVMe disks (excluding installation media)"
+    confirm_page_line = "confirm page shown for /dev/nvme0n1 (waiting for physical click on 准)"
+    print("GUI confirm-cancel-click smoke: usb=%s (%d bytes) target=%s (%d bytes, readonly=on) sectors=%d (%d MiB)" % (
+        args.usb, usb, target, target_bytes, sectors, mib), flush=True)
+    st0 = os.stat(target)
+    tgt_before = (st0.st_size, st0.st_mtime_ns)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path, readonly=True),
+                       log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached (single read-only NVMe target)", flush=True)
+        time.sleep(0.8)
+        txt = sess.text()
+        checks["cx_boot_state_line"] = INSTALL_FAIL_BOOT_STATE_LINE in txt
+        checks["cx_disks_state_line"] = INSTALL_FAIL_DISKS_STATE_LINE in txt
+        checks["cx_single_candidate"] = (txt.count("candidate target: /dev/nvme") == 1) and (cand in txt)
+        checks["cx_single_disk_default"] = default_line in txt
+        checks["cx_no_confirm_before_key"] = ("confirm page shown" not in txt) and (
+            "SY_UI_EVENT install" not in txt) and ("SY_UI_EVENT stop" not in txt)
+
+        # ① disks 幕：Tab 移焦【一键立国】→ Enter → 容量预检 → 确认幕 #1
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("confirm", 30, mark):
+            fail("Tab+Enter on disks did not reach confirm scene #1; serial tail:\n" + sess.serial_tail(40))
+        print("scene confirm #1 reached via keyboard Tab+Enter", flush=True)
+        time.sleep(0.6)
+        snapshot(sess, shots, "01-confirm-before-cancel-click", "CX1")
+        since = sess.text_since(mark)
+        checks["cx_confirm1_event_logged"] = "SY_UI_EVENT install" in since
+        checks["cx_confirm1_state_line"] = INSTALL_FAIL_CONFIRM_STATE_LINE in since
+        checks["cx_confirm1_capacity_ok"] = ("target capacity ok: %d MiB >= required 8256 MiB" % mib) in since
+        checks["cx_confirm1_page_shown"] = confirm_page_line in since
+        checks["cx_no_install_before_cancel_click"] = ("SY_UI_STATE scene=install" not in since) and (
+            "SY_UI_EVENT stop" not in since) and ("SY_UI_EVENT confirm" not in since)
+
+        # ② 确认幕左侧【止 / 返回】按钮中心：鼠标按下 + 抬起同一坐标 → trigger_button(B_STOP) → stop → 回 disks 重探测
+        sx, sy, srect = confirm_cancel_center()
+        print("clicking cancel (止 / 返回) button center=(%d,%d) rect=%s" % (sx, sy, srect), flush=True)
+        mark = sess.mark()
+        sess.qmp.click(sx, sy)
+        if not sess.wait_for("confirm: user chose 止/返回, returning to disk selection", 20, mark):
+            fail("pointer click on 止 / 返回 did not trigger stop; serial tail:\n" + sess.serial_tail(40))
+        if not sess.wait_for(INSTALL_FAIL_DISKS_STATE_LINE, 60, mark):
+            fail("cancel click did not re-probe and repaint disks scene; serial tail:\n" + sess.serial_tail(40))
+        time.sleep(0.5)
+        snapshot(sess, shots, "02-disks-after-cancel-click", "CX2")
+        since = sess.text_since(mark)
+        checks["cx_cancel_event_stop"] = "SY_UI_EVENT stop" in since
+        checks["cx_cancel_stop_debug_line"] = "[sy-install] ui_wait_event debug: got [stop]" in since
+        checks["cx_cancel_confirm_event_stop"] = "ui confirm event: [stop]" in since
+        checks["cx_cancel_logged"] = "confirm: user chose 止/返回, returning to disk selection" in since
+        checks["cx_cancel_reprobing"] = since.count(probe_line) == 1
+        checks["cx_cancel_reprobe_candidate"] = cand in since
+        checks["cx_cancel_reprobes_single"] = since.count(default_line) == 1
+        checks["cx_cancel_disks_state"] = INSTALL_FAIL_DISKS_STATE_LINE in since
+        checks["cx_cancel_single_event"] = since.count("SY_UI_EVENT stop") == 1
+        checks["cx_cancel_no_confirm_event"] = "SY_UI_EVENT confirm" not in since
+        checks["cx_cancel_no_click"] = "confirm: received physical click event" not in since
+        checks["cx_cancel_no_install_scene"] = "SY_UI_STATE scene=install" not in since
+        checks["cx_cancel_no_partitioning"] = "partitioning /dev/" not in since
+        checks["cx_cancel_no_select_click"] = ("selected target (ui click)" not in since) and (
+            "SY_UI_EVENT select" not in since)
+        print("cancel click -> stop -> re-probe -> disks scene repainted", flush=True)
+
+        # ③ 回到 disks 幕后再次 Tab+Enter → 确认幕 #2 → 鼠标物理点击【准 / 继续】→ 铸基 install 幕 → sy-gpt 失败 → 自动重试 → 失败页
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("confirm", 30, mark):
+            fail("second Tab+Enter on disks did not reach confirm scene #2; serial tail:\n" + sess.serial_tail(40))
+        print("scene confirm #2 reached via keyboard Tab+Enter (after pointer cancel)", flush=True)
+        time.sleep(0.6)
+        since = sess.text_since(mark)
+        checks["cx_confirm2_event_logged"] = "SY_UI_EVENT install" in since
+        checks["cx_confirm2_state_line"] = INSTALL_FAIL_CONFIRM_STATE_LINE in since
+        checks["cx_confirm2_capacity_ok"] = ("target capacity ok: %d MiB >= required 8256 MiB" % mib) in since
+        checks["cx_confirm2_page_shown"] = confirm_page_line in since
+        checks["cx_no_install_before_confirm_click"] = "SY_UI_STATE scene=install" not in since
+
+        cx, cy, rect = confirm_button_center()
+        print("clicking confirm button center=(%d,%d) rect=%s" % (cx, cy, rect), flush=True)
+        mark = sess.mark()
+        sess.qmp.click(cx, cy)
+        if not sess.wait_scene("install", 25, mark):
+            fail("pointer click on 准 / 继续 did not enter install scene; serial tail:\n" + sess.serial_tail(30))
+        print("scene install reached via physical pointer click", flush=True)
+        if not sess.wait_scene("fail", args.install_timeout, mark):
+            fail("install did not reach the E-PART-PREP fail page in %ss; serial tail:\n%s" % (
+                args.install_timeout, sess.serial_tail(50)))
+        print("scene fail reached after two sy-gpt failures (install-fail page)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "03-fail-after-cancel-retry", "CX3")
+        since = sess.text_since(mark)
+        txt = sess.text()
+        checks["cx_confirm_pointer_click"] = ("confirm: received physical click event" in since) and (
+            "confirm: physical click verified; starting graphical install" in since)
+        checks["cx_install_start_state_line"] = INSTALL_FAIL_START_STATE_LINE in since
+        checks["cx_install_progress_state_line"] = INSTALL_FAIL_PROGRESS_STATE_LINE in since
+        checks["cx_partitioning_logged"] = since.count("partitioning /dev/nvme0n1 from /etc/sy-layout") == 2
+        checks["cx_fail_scene_reached"] = "SY_UI_STATE scene=fail " in since
+        checks["cx_fail_state_line"] = INSTALL_FAIL_STATE_LINE in since
+        checks["cx_auto_retry_logged"] = "auto retry once (graphical progress remains monotonic)" in since
+        checks["cx_attempt_failed_logged"] = since.count("install attempt failed: sy-gpt failed rc=1") == 2
+        checks["cx_fail_lines_two"] = since.count("FAIL: sy-gpt failed rc=1") == 2
+        checks["cx_reason_lines_two"] = since.count("SY_INSTALL_FAIL reason=sy-gpt failed rc=1") == 2
+        checks["cx_fail_ui_code_logged"] = since.count("SY_INSTALL_FAIL_UI code=E-PART-PREP") == 1
+        checks["cx_log_saved_esp"] = (since.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2) and (
+            "where=esp:/dev/sda1" in since)
+        checks["cx_no_sy_gpt_verify_ok"] = "sy-gpt: verify=ok" not in txt
+        checks["cx_no_other_board_codes"] = all(("code=" + c) not in txt for c in (
+            "E-DISK-SMALL", "E-DISK-4KN", "E-NO-DISK", "E-TOO-MANY", "E-MEDIA", "E-IMG", "E-BOOT",
+            "E-PART-WAIT", "E-WRITE", "E-DATA", "E-INSTALL"))
+        checks["cx_no_done_scene"] = "SY_UI_STATE scene=done" not in txt
+        checks["cx_no_stay_scene"] = "SY_UI_STATE scene=stay" not in txt
+        checks["cx_no_reboot_requested"] = "SY_REBOOT_REQUESTED" not in txt
+        checks["cx_no_install_ok"] = "SY_INSTALL_OK" not in txt
+        checks["cx_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in txt
+        checks["cx_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in txt
+        checks["cx_no_exit_before_esc"] = "SY_UI_EVENT option=exit" not in txt
+        print("fail page: code=E-PART-PREP focus=再试一次(index 0); next: Esc without any Tab -> 安全退出", flush=True)
+
+        # ④ 失败页：0 次 Tab、0 次 Enter，直接 Esc → option=exit → user chose safe exit → QEMU 掉电
+        mark = sess.mark()
+        sess.qmp.key("esc")
+        exit_ev = sess.wait_for("user chose safe exit", 20, mark)
+        checks["cx_exit_event"] = "SY_UI_EVENT option=exit" in sess.text_since(mark)
+        checks["cx_exit_debug_logged"] = (
+            "[sy-install] ui_wait_event debug: got [option=exit]" in sess.text_since(mark))
+        checks["cx_safe_exit_logged"] = exit_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["cx_qemu_powered_off"] = sess.p.poll() is not None
+        print("exit: logged=%s qemu_exited=%s (rc=%s)" % (
+            exit_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["cx_single_boot_state"] = full.count(INSTALL_FAIL_BOOT_STATE_LINE + "\n") == 1
+        checks["cx_two_disks_scenes"] = full.count(INSTALL_FAIL_DISKS_STATE_LINE + "\n") == 2
+        checks["cx_two_confirm_scenes"] = full.count(INSTALL_FAIL_CONFIRM_STATE_LINE + "\n") == 2
+        checks["cx_single_fail_state"] = full.count("SY_UI_STATE scene=fail ") == 1
+        checks["cx_single_fail_state_line_exact"] = full.count(INSTALL_FAIL_STATE_LINE + "\n") == 1
+        checks["cx_confirm_page_two"] = full.count(confirm_page_line) == 2
+        checks["cx_stop_events_one"] = full.count("SY_UI_EVENT stop") == 1
+        checks["cx_stop_debug_lines_one"] = full.count("ui_wait_event debug: got [stop]") == 1
+        checks["cx_stop_confirm_events_one"] = full.count("ui confirm event: [stop]") == 1
+        checks["cx_stop_logged_one"] = full.count("confirm: user chose 止/返回, returning to disk selection") == 1
+        checks["cx_install_events_two"] = full.count("SY_UI_EVENT install") == 2
+        checks["cx_confirm_events_one"] = full.count("SY_UI_EVENT confirm") == 1
+        checks["cx_click_logged_one"] = full.count("confirm: received physical click event") == 1
+        checks["cx_click_verified_one"] = full.count(
+            "confirm: physical click verified; starting graphical install") == 1
+        checks["cx_two_probes"] = full.count(probe_line) == 2
+        checks["cx_two_candidates"] = full.count("candidate target: /dev/nvme") == 2
+        checks["cx_two_default_selected"] = full.count(default_line) == 2
+        checks["cx_one_ui_code"] = full.count("SY_INSTALL_FAIL_UI code=E-PART-PREP") == 1
+        checks["cx_one_ui_code_line"] = full.count("SY_INSTALL_FAIL_UI code=") == 1
+        checks["cx_two_fail_lines"] = full.count("FAIL: sy-gpt failed rc=1") == 2
+        checks["cx_two_attempts"] = full.count("partitioning /dev/nvme0n1 from /etc/sy-layout") == 2
+        checks["cx_two_attempt_failed_logs"] = full.count("install attempt failed: sy-gpt failed rc=1") == 2
+        checks["cx_two_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2
+        checks["cx_one_auto_retry"] = full.count("auto retry once") == 1
+        checks["cx_one_progress_state_line"] = full.count(INSTALL_FAIL_PROGRESS_STATE_LINE + "\n") == 1
+        checks["cx_one_install_start_line"] = full.count(INSTALL_FAIL_START_STATE_LINE + "\n") == 1
+        checks["cx_exit_event_once"] = full.count("SY_UI_EVENT option=exit") == 1
+        checks["cx_safe_exit_once"] = full.count("user chose safe exit") == 1
+        checks["cx_no_retry_event"] = "SY_UI_EVENT option=retry" not in full
+        checks["cx_no_retry_logged"] = "user chose retry from failure page" not in full
+        checks["cx_no_replace_usb_event"] = "SY_UI_EVENT option=replace_usb" not in full
+        checks["cx_no_replace_usb_logged"] = "user chose replace_usb" not in full
+        checks["cx_no_redetect_event"] = "SY_UI_EVENT option=redetect" not in full
+        checks["cx_no_selection_click"] = ("selected target (ui click)" not in full) and (
+            "SY_UI_EVENT select" not in full)
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    st1 = os.stat(target)
+    tgt_after = (st1.st_size, st1.st_mtime_ns)
+    checks["cx_target_untouched"] = (tgt_before == tgt_after)
+    print("== post-fail host checks: USB failure report (read-only target untouched) ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, expect_reason))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print(CONFIRM_CANCEL_CLICK_OK, flush=True)
+    return 0
+
+
 def run_gui_refresh(args, usb, work, shots, target, target_bytes):
     """图形 disks 幕【刷新】双路径分支（--refresh-check）：QEMU 挂安装 U 盘 + 1 块只读空白 NVMe（nvme0）。
 
@@ -2658,6 +2932,14 @@ def execute(args):
         fail("--refresh-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
              "--stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --install-fail-check / "
              "--install-fail-exit-check / --confirm-esc-check / --fail-esc-check / --ui-kill-test / --ui-kill-done-fatal")
+    if args.confirm_cancel_click_check and (neg_kind or args.multi_disk_check or args.stay_check or
+                                            args.fail_kill_check or args.no_disk_check or args.too_many_check or
+                                            args.install_fail_check or args.install_fail_exit_check or
+                                            args.confirm_esc_check or args.fail_esc_check or args.refresh_check or
+                                            args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--confirm-cancel-click-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --install-fail-check / "
+             "--install-fail-exit-check / --confirm-esc-check / --fail-esc-check / --refresh-check / --ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
@@ -2682,6 +2964,9 @@ def execute(args):
     if args.refresh_check and int(args.target_gib * 1024) < 8256:
         # disks 幕刷新双路径分支要走到确认幕/铸基：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
         fail("--refresh-check needs --target-gib >= 8.0625 (target must pass the 8256 MiB capacity preflight)")
+    if args.confirm_cancel_click_check and int(args.target_gib * 1024) < 8256:
+        # 确认幕鼠标点【止 / 返回】分支要走到确认幕/铸基：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
+        fail("--confirm-cancel-click-check needs --target-gib >= 8.0625 (target must pass the 8256 MiB capacity preflight)")
     usb = smoke.validate_regular_file(args.usb, "--usb")
     work = smoke.validate_work_dir(args.work_dir)
     os.makedirs(work, exist_ok=True)
@@ -2733,6 +3018,9 @@ def execute(args):
     if args.refresh_check:
         # disks 幕刷新双路径分支要走到清盘确认幕/铸基：同 --fail-esc-check 强制重建空白 target.img。
         args.recreate_target = True
+    if args.confirm_cancel_click_check:
+        # 确认幕鼠标点【止 / 返回】分支要走到清盘确认幕/铸基：同 --refresh-check 强制重建空白 target.img。
+        args.recreate_target = True
     if (args.recreate_target or neg_kind or args.fail_kill_check) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
@@ -2741,6 +3029,8 @@ def execute(args):
             f.truncate(target_bytes)
     if neg_kind:
         return run_gui_negative(args, usb, work, shots, target, target_bytes, neg_kind)
+    if args.confirm_cancel_click_check:
+        return run_gui_confirm_cancel_click(args, usb, work, shots, target, target_bytes)
     if args.fail_kill_check:
         return run_gui_fail_kill(args, usb, work, shots, target, target_bytes)
     if args.refresh_check:
@@ -3173,6 +3463,17 @@ def main(argv=None):
                          "sy-gpt fails rc=1 -> auto retry once -> fail page E-PART-PREP retry/replace_usb/exit -> Esc "
                          "with zero Tab presses -> option=exit -> safe poweroff; never option=retry / option=replace_usb; "
                          "readonly target untouched + USB failure report meta=result=fail")
+    ap.add_argument("--confirm-cancel-click-check", action="store_true",
+                    help="graphical wipe-confirm page pointer-click cancel branch (mutually exclusive with "
+                         "--small-disk-check / --4kn-check / --multi-disk-check / --stay-check / --fail-kill-check / "
+                         "--no-disk-check / --too-many-check / --install-fail-check / --install-fail-exit-check / "
+                         "--confirm-esc-check / --fail-esc-check / --refresh-check / --ui-kill-*): read-only NVMe "
+                         "target (needs --target-gib >= 8.0625); disks -> Tab+Enter -> confirm #1 -> pointer click on "
+                         "止 / 返回 (left button) -> stop -> re-probe -> disks -> Tab+Enter -> confirm #2 -> pointer "
+                         "click on 准 / 继续 -> install progress 5 -> 8 -> sy-gpt fails rc=1 -> auto retry once -> "
+                         "fail page E-PART-PREP retry/replace_usb/exit -> Esc with zero Tab presses -> option=exit -> "
+                         "safe poweroff; never option=retry / option=replace_usb; readonly target untouched + USB "
+                         "failure report meta=result=fail")
     args = ap.parse_args(argv)
     try:
         return execute(args)
