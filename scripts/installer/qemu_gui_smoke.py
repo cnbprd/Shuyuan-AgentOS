@@ -97,6 +97,22 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   从未有 disks/confirm/install/done/stay 幕、无 partitioning / sy-gpt: / SY_INSTALL_OK / 其它失败码、
   无看门狗重启；宿主工作目录不产生也不触碰 target.img；USB 报告 meta=result=fail、reason 匹配。
   该模式不安装、不跑 stage2。
+
+可选 --too-many-check（图形过多目标盘负向分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
+--stay-check / --fail-kill-check / --no-disk-check / --ui-kill-* 互斥）：
+  QEMU 挂安装 U 盘 + 5 块等大空白 NVMe（nvme0..nvme4，serial syos0000..syos0004，宿主新建 work/disk0.img..disk4.img，
+  不创建、不触碰 target.img）。gui_select_and_confirm 的第一次 probe_target_disks 数到 COUNT=5，PAYLOAD_WHOLE=/dev/sda
+  （安装 U 盘）存在 → _gsc_locked=1 → 上限 $((5 - 1)) = 4 → COUNT=5 > 4 → init.sh fail "too many target NVMe
+  disks for installer UI: 5" → 图形失败幕 E-TOO-MANY（「检测到过多硬盘，请先移除不必要的硬盘后重新检测。」），
+  disks 幕从未出现：SY_UI_STATE scene=fail target=0 progress=0 disks=5（target=-1 → 打印 0；状态文件里 disks 行有
+  6 段 = 5 条内置硬盘 + 1 条锁定「安装 U 盘」，sy-yingshi-ui.c parse_disks 按 UI_MAX_DISKS=5 截断 → ndisks=5；
+  失败幕不画盘卡，用户看不到截断）、5 条 candidate target: /dev/nvme0n1..nvme4n1（sectors/MiB 随 --target-gib）、
+  SY_INSTALL_FAIL / SY_INSTALL_FAIL_UI code=E-TOO-MANY、SY_LOG_SAVED（失败报告写进 U 盘 ESP）。
+  Enter（默认焦点【重新检测】）→ option=redetect → exec /init 再探测一次（仍 5 块盘）→ 第二次 fail →
+  Tab（【安全退出】）+ Enter → option=exit → 安全关机（QEMU 掉电退出）。断言两次 fail 状态行/两次 GUI 启卷/两次探测/
+  两次各 5 条 candidate/两份报告、从未有 disks/confirm/install/done/stay 幕、无 partitioning / sy-gpt: /
+  SY_INSTALL_OK / 其它失败码、无看门狗重启；宿主不产生也不触碰 target.img、5 块空白盘运行前后 stat 不变；
+  USB 报告 meta=result=fail、reason 匹配。该模式不安装、不跑 stage2。
 """
 import argparse
 import json
@@ -463,7 +479,7 @@ def file_all_zero(path, chunk=16 * 1024 * 1024):
                 return False
 
 
-def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=False):
+def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=False, many=None):
     args = [
         "-M", "virt", "-smp", "2", "-m", "1024", "-cpu", "la464-loongarch-cpu",
         "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
@@ -472,7 +488,15 @@ def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=
         "-drive", "if=none,id=usbstick,format=raw,file=" + usb,
         "-device", "usb-storage,drive=usbstick,bus=xhci.0",
     ]
-    if decoy:
+    if many:
+        # 过多目标盘（--too-many-check）：nvme0..nvme4 依次挂 5 块空白 NVMe（serial syos0000..syos0004）
+        # → 内核 /dev/nvme0n1..nvme4n1，probe_target_disks COUNT=5 > 5-1 → E-TOO-MANY 图形失败幕。
+        for i, img in enumerate(many):
+            args += [
+                "-drive", "if=none,id=nvme%d,format=raw,file=%s" % (i, img),
+                "-device", "nvme,drive=nvme%d,serial=syos%04d" % (i, i),
+            ]
+    elif decoy:
         # 多盘：nvme0=诱饵（不会选中）→ nvme0n1，nvme1=目标 → nvme1n1（同 qemu_install_smoke.py --multi-disk 盘序）
         args += [
             "-drive", "if=none,id=nvme0,format=raw,file=" + decoy,
@@ -831,6 +855,167 @@ def run_gui_no_disk(args, usb, work, shots):
     if not all(checks.values()):
         return 1
     print(NO_DISK_OK, flush=True)
+    return 0
+
+
+TOO_MANY_DISKS = 5
+TOO_MANY_REASON = "too many target NVMe disks for installer UI: 5"
+TOO_MANY_STATE_LINE = "SY_UI_STATE scene=fail target=0 progress=0 disks=5"
+TOO_MANY_BOOT_STATE_LINE = "SY_UI_STATE scene=boot target=0 progress=0 disks=0"
+TOO_MANY_OK = (
+    "QEMU_GUI_TOO_MANY_CHECK_OK (graphical preflight refusal E-TOO-MANY with 5 NVMe devices attached: "
+    "fail page straight from boot while the disks scene is never shown + 重新检测 re-probes and fails again + "
+    "安全退出 poweroff; QEMU closed loop only; 3A6000 real-board unverified)")
+
+
+def run_gui_too_many(args, usb, work, shots, many, target_bytes):
+    """图形过多目标盘负向冒烟（--too-many-check）：QEMU 挂安装 U 盘 + 5 块空白 NVMe（nvme0..nvme4）。
+
+    失败点在 gui_select_and_confirm 第一次 probe_target_disks 之后、ui_show_disks_state 之前：
+    COUNT=5；PAYLOAD_WHOLE=/dev/sda（安装 U 盘）存在 → _gsc_locked=1 → 上限 $((5 - 1)) = 4 →
+    COUNT=5 > 4 → init.sh fail "too many target NVMe disks for installer UI: 5" → 图形失败幕 E-TOO-MANY
+    （「检测到过多硬盘，请先移除不必要的硬盘后重新检测。」），disks 幕从未出现。
+    状态行 disks=5 是 6 段 disks 行（5 条内置硬盘 + 1 条锁定「安装 U 盘」行）经 sy-yingshi-ui.c
+    parse_disks 按 UI_MAX_DISKS=5 截断后的 ndisks（失败幕不画盘卡，用户看不到截断）。
+    流程：GUI 启卷（SY_UI_STATE scene=boot target=0 progress=0 disks=0）→ payload 校验 →
+      probing target NVMe disks → 5 条 candidate target: /dev/nvme0n1..nvme4n1 → fail →
+      SY_UI_STATE scene=fail target=0 progress=0 disks=5（target=-1 → 打印 0）→ Enter（默认焦点【重新检测】）
+      → SY_UI_EVENT option=redetect → exec /init 重新探测（仍 5 块）→ 第二次 fail
+      → Tab（【重新检测】→【安全退出】）+ Enter → SY_UI_EVENT option=exit → 安全关机（QEMU 掉电退出）。
+    宿主不创建、不触碰 target.img；5 块空白盘只被枚举/读取，运行前后 stat 不变；失败报告由安装器写进 U 盘 ESP。"""
+    expect_reason = TOO_MANY_REASON
+    assert len(many) == TOO_MANY_DISKS, many
+    target_img = os.path.join(work, "target.img")
+    tgt_before = None
+    if os.path.exists(target_img):
+        st = os.stat(target_img)
+        tgt_before = (st.st_size, st.st_mtime_ns)
+    disks_before = []
+    for img in many:
+        st = os.stat(img)
+        disks_before.append((st.st_size, st.st_mtime_ns))
+    sectors = target_bytes // 512
+    mib = target_bytes // (1024 * 1024)
+    cand_lines = ["candidate target: /dev/nvme%dn1 sectors=%d (%dMiB)" % (i, sectors, mib)
+                  for i in range(TOO_MANY_DISKS)]
+    print("GUI too-many smoke: usb=%s (%d bytes) targets=%d blank NVMe disks (nvme0..nvme%d, %d MiB each)" % (
+        args.usb, usb, TOO_MANY_DISKS, TOO_MANY_DISKS - 1, mib), flush=True)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, None, sock_path, many=many),
+                       log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 → 5 块 NVMe 超过图形选盘上限（5 - 1 锁定 U 盘 = 4）：首次探测后直接失败，disks 幕不该出现。
+        if not sess.wait_scene("fail", args.select_timeout):
+            fail("did not reach fail scene with 5 target disks in %ss; serial tail:\n%s" % (
+                args.select_timeout, sess.serial_tail(40)))
+        print("scene fail reached with 5 target disks (disks scene never shown)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-fail-too-many", "TM1")
+        txt = sess.text()
+        checks["tm_boot_state_line"] = TOO_MANY_BOOT_STATE_LINE in txt
+        checks["tm_fail_scene_reached"] = "SY_UI_STATE scene=fail " in txt
+        checks["tm_fail_state_line"] = TOO_MANY_STATE_LINE in txt
+        checks["tm_probe_logged"] = "probing target NVMe disks (excluding installation media)" in txt
+        checks["tm_candidate_count_first"] = txt.count("candidate target: /dev/nvme") == TOO_MANY_DISKS
+        checks["tm_candidate_lines_exact"] = all(c in txt for c in cand_lines)
+        checks["tm_fail_reason_logged"] = ("SY_INSTALL_FAIL reason=" + expect_reason) in txt
+        checks["tm_fail_ui_code_logged"] = "SY_INSTALL_FAIL_UI code=E-TOO-MANY" in txt
+        checks["tm_log_saved_esp"] = ("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/" in txt) and (
+            "where=esp:/dev/sda1" in txt)
+        checks["tm_no_disks_scene"] = "SY_UI_STATE scene=disks" not in txt
+        checks["tm_no_single_disk_default"] = "default-selected in UI" not in txt
+        checks["tm_no_confirm_page"] = "confirm page shown" not in txt
+        checks["tm_no_install_scene"] = "SY_UI_STATE scene=install" not in txt
+        checks["tm_no_partitioning"] = "partitioning /dev/" not in txt
+        checks["tm_no_sy_gpt"] = "sy-gpt:" not in txt
+        checks["tm_no_install_ok"] = "SY_INSTALL_OK" not in txt
+        checks["tm_no_install_prompt"] = "Type INSTALL to erase" not in txt
+        print("fail scene: code=E-TOO-MANY state_line=%s" % checks["tm_fail_state_line"], flush=True)
+
+        # 失败幕默认焦点 = 第一个选项【重新检测】：Enter → option=redetect → init.sh exec /init 重检（仍 5 块盘）。
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("redetect: restarting installer detection (exec /init)", 20, mark):
+            fail("Enter on fail scene did not trigger 重新检测; serial tail:\n" + sess.serial_tail(30))
+        checks["tm_redetect_event"] = "SY_UI_EVENT option=redetect" in sess.text_since(mark)
+        if not sess.wait_scene("fail", args.select_timeout, mark):
+            fail("redetect with 5 target disks did not fail again in %ss; serial tail:\n%s" % (
+                args.select_timeout, sess.serial_tail(40)))
+        print("redetect re-probed and failed again (still no disks scene)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "02-fail-too-many-second", "TM2")
+        second = sess.text_since(mark)
+        checks["tm_second_gui_boot"] = "GUI mode enabled: efi-framebuffer + evdev" in second
+        checks["tm_second_boot_state"] = TOO_MANY_BOOT_STATE_LINE in second
+        checks["tm_second_no_disks_scene"] = "SY_UI_STATE scene=disks" not in second
+        checks["tm_second_candidate_count"] = second.count("candidate target: /dev/nvme") == TOO_MANY_DISKS
+
+        # 失败幕第二次：Tab 从【重新检测】移到【安全退出】，Enter → option=exit → 安全关机（QEMU 掉电退出）。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        exited_ev = sess.wait_for("user chose safe exit", 20, mark)
+        checks["tm_exit_event"] = "SY_UI_EVENT option=exit" in sess.text_since(mark)
+        checks["tm_safe_exit_logged"] = exited_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["tm_qemu_powered_off"] = sess.p.poll() is not None
+        print("safe exit: user chose safe exit=%s qemu_exited=%s (rc=%s)" % (
+            exited_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["tm_two_fail_states"] = full.count("SY_UI_STATE scene=fail ") == 2
+        checks["tm_two_fail_state_lines_exact"] = full.count(TOO_MANY_STATE_LINE + "\n") == 2
+        checks["tm_two_ui_codes"] = full.count("SY_INSTALL_FAIL_UI code=E-TOO-MANY") == 2
+        checks["tm_two_ui_code_lines"] = full.count("SY_INSTALL_FAIL_UI code=") == 2
+        checks["tm_two_fail_lines"] = full.count("FAIL: " + expect_reason) == 2
+        checks["tm_two_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2
+        checks["tm_two_gui_boots"] = full.count("GUI mode enabled: efi-framebuffer + evdev") == 2
+        checks["tm_two_boot_states"] = full.count(TOO_MANY_BOOT_STATE_LINE + "\n") == 2
+        checks["tm_two_probes"] = full.count("probing target NVMe disks (excluding installation media)") == 2
+        checks["tm_ten_candidates"] = full.count("candidate target: /dev/nvme") == 2 * TOO_MANY_DISKS
+        checks["tm_never_disks_scene"] = "SY_UI_STATE scene=disks" not in full
+        checks["tm_no_later_scenes"] = all(s not in full for s in (
+            "SY_UI_STATE scene=confirm", "SY_UI_STATE scene=install",
+            "SY_UI_STATE scene=done", "SY_UI_STATE scene=stay"))
+        checks["tm_no_other_board_codes"] = all(("code=" + c) not in full for c in (
+            "E-DISK-SMALL", "E-DISK-4KN", "E-NO-DISK", "E-MEDIA", "E-IMG", "E-BOOT",
+            "E-INSTALL", "E-PART-PREP", "E-PART-WAIT", "E-WRITE", "E-DATA"))
+        checks["tm_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in full
+        checks["tm_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    tgt_after = None
+    if os.path.exists(target_img):
+        st = os.stat(target_img)
+        tgt_after = (st.st_size, st.st_mtime_ns)
+    checks["tm_no_target_image_created_or_touched"] = (tgt_before == tgt_after)
+    disks_after = []
+    for img in many:
+        st = os.stat(img)
+        disks_after.append((st.st_size, st.st_mtime_ns))
+    checks["tm_disks_untouched"] = (disks_before == disks_after)
+    print("== post-fail host checks: USB failure report (5 blank NVMe disks untouched) ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, expect_reason))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print(TOO_MANY_OK, flush=True)
     return 0
 
 
@@ -1288,6 +1473,11 @@ def execute(args):
                                args.fail_kill_check or args.ui_kill_test or args.ui_kill_done_fatal):
         fail("--no-disk-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
              "--stay-check / --fail-kill-check / --ui-kill-test / --ui-kill-done-fatal")
+    if args.too_many_check and (neg_kind or args.multi_disk_check or args.stay_check or
+                                args.fail_kill_check or args.no_disk_check or
+                                args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--too-many-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--stay-check / --fail-kill-check / --no-disk-check / --ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
@@ -1311,6 +1501,16 @@ def execute(args):
     target_bytes = int(args.target_gib * 1024 * 1024 * 1024)
     if target_bytes < 512 or target_bytes % 512:
         fail("target disk size must be at least 512 bytes and 512-byte aligned")
+    if args.too_many_check:
+        # 过多目标盘分支：强制重建 5 块等大的空白盘 disk0.img..disk4.img → nvme0..nvme4（nvme0n1..nvme4n1）；
+        # 宿主不创建也不触碰 target.img；--recreate-target 在该分支不生效。
+        many = [os.path.join(work, "disk%d.img" % i) for i in range(TOO_MANY_DISKS)]
+        for img in many:
+            if os.path.exists(img):
+                os.unlink(img)
+            with open(img, "wb") as f:
+                f.truncate(target_bytes)
+        return run_gui_too_many(args, usb, work, shots, many, target_bytes)
     if args.multi_disk_check:
         # 多盘分支强制重建两块等大的空白盘：target.img → nvme1（目标）、decoy.img → nvme0（诱饵）。
         decoy = os.path.join(work, "decoy.img")
@@ -1691,6 +1891,16 @@ def main(argv=None):
                          "(SY_UI_STATE scene=fail target=0 progress=0 disks=1, disks scene never shown); Enter "
                          "(重新检测) -> option=redetect -> exec /init -> second fail; Tab+Enter (安全退出) -> "
                          "option=exit -> safe poweroff; USB failure report meta=result=fail")
+    ap.add_argument("--too-many-check", action="store_true",
+                    help="graphical too-many-targets negative branch (mutually exclusive with --small-disk-check / "
+                         "--4kn-check / --multi-disk-check / --stay-check / --fail-kill-check / --no-disk-check / "
+                         "--ui-kill-*): attach the installer USB plus 5 blank NVMe disks (nvme0..nvme4, work/"
+                         "disk0.img..disk4.img, no target.img is created); the first probe_target_disks in "
+                         "gui_select_and_confirm finds COUNT=5 > 5-1 (USB locked) -> init.sh fail 'too many target "
+                         "NVMe disks for installer UI: 5' -> graphical fail page E-TOO-MANY (SY_UI_STATE scene=fail "
+                         "target=0 progress=0 disks=5, disks scene never shown, 5 candidate target: lines); Enter "
+                         "(重新检测) -> option=redetect -> exec /init -> second fail; Tab+Enter (安全退出) -> "
+                         "option=exit -> safe poweroff; 5 disks untouched + USB failure report meta=result=fail")
     args = ap.parse_args(argv)
     try:
         return execute(args)
