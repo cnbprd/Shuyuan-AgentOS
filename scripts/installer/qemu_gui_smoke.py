@@ -59,6 +59,17 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   → 装到 /dev/nvme1n1（sy-efi-grub 把 grub.cfg 的 nvme0n1 等长改写成 nvme1n1）→ done → Tab+Enter
   立即重启 → SY_REBOOT_REQUESTED device=/dev/nvme1n1。宿主侧验 target 盘（inspect_target_image
   nvme1n1）、诱饵盘整盘全零未写，stage2 以同样双盘盘序启动并到达二阶段 init（nvme1n1p2/p3/p7）。
+
+可选 --stay-check（图形「暂不重启」分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
+--ui-kill-* 互斥）：
+  单盘四幕流程与默认正向分支完全相同（target.img 强制重建为空白盘），唯一区别在「大政归位」幕：
+  不按 Tab，直接 Enter —— done 幕默认焦点是【暂不重启】(index 0) → SY_UI_EVENT stay →
+  init.sh 记 user chose stay / safe power off → scene=stay → UI 重绘「正在安全关机，请拔出 U 盘后再断电。」
+  → sleep 2 → 停前端 → 卸载 → sync → poweroff -f，QEMU 自行掉电退出（不得走 sy-reboot）。
+  断言：SY_UI_STATE scene=stay target=1 progress=100 disks=2（只出现一次、在 done 状态行之后）、
+  SY_UI_EVENT stay、user chose stay、QEMU 退出、无 SY_REBOOT_REQUESTED / SY_UI_EVENT reboot /
+  user chose reboot / SY_UI_RESTART scene= / SY_UI_DEAD_FATAL / SY_INSTALL_FAIL / SY_LOG_SAVED；
+  目标盘照常通过 inspect_target_image，随后 stage2 只从目标盘启动到二阶段 init。
 """
 import argparse
 import json
@@ -89,6 +100,10 @@ class GuiSmokeError(Exception):
 
 class _DoneFatalHandled(Exception):
     """Internal: the --ui-kill-done-fatal branch already collected its checks."""
+
+
+class _StayHandled(Exception):
+    """Internal: the --stay-check branch already collected its checks (skips the reboot-tail block)."""
 
 
 def fail(msg):
@@ -295,14 +310,15 @@ def frame_bright_score(ppm_path):
     return px[0::3].translate(table).count(1)
 
 
-def snapshot(sess, out_dir, name, prefix):
+def snapshot(sess, out_dir, name, prefix, frames=5):
     ppm = os.path.join(out_dir, name + ".ppm")
     png = os.path.join(out_dir, name + ".png")
     # 连抓 5 帧，取亮像素最多（最完整）的一帧：对静态场景是幂等的，
     # 对动画场景可以避免直接落到半帧/撕裂帧上。
+    # frames=1：只抓一帧（--stay-check 的 stay 幕只停留约 2 s 就安全关机，5 帧快照可能错过窗口）。
     best = None
     best_score = -1
-    for _ in range(5):
+    for _ in range(frames):
         sess.screendump(ppm)
         time.sleep(0.18)
         score = frame_bright_score(ppm)
@@ -922,6 +938,9 @@ def execute(args):
     if args.multi_disk_check and (neg_kind or args.ui_kill_test or args.ui_kill_done_fatal):
         fail("--multi-disk-check cannot be combined with --small-disk-check / --4kn-check / "
              "--ui-kill-test / --ui-kill-done-fatal")
+    if args.stay_check and (neg_kind or args.multi_disk_check or args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--stay-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
@@ -947,6 +966,9 @@ def execute(args):
             with open(img, "wb") as f:
                 f.truncate(target_bytes)
         return run_gui_multi_disk(args, usb, work, shots, target, decoy, target_bytes)
+    if args.stay_check:
+        # stay 分支要真的装到 done 幕才能验证「暂不重启」；与 --multi-disk-check 一样强制重建空白 target.img。
+        args.recreate_target = True
     if (args.recreate_target or neg_kind) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
@@ -976,9 +998,10 @@ def execute(args):
         else:
             fail("--ui-kill-test count must be 1..9 in %r" % (tok,))
         kill_counts[sc] = kill_counts.get(sc, 0) + cnt
-    print("GUI smoke: usb=%s (%d bytes) target=%s (%s GiB)%s" % (
+    print("GUI smoke: usb=%s (%d bytes) target=%s (%s GiB)%s%s" % (
         args.usb, usb, target, args.target_gib,
-        (" ui_kill_test=%s" % ",".join("%s:%d" % (k, v) for k, v in kill_counts.items())) if kill_counts else ""),
+        (" ui_kill_test=%s" % ",".join("%s:%d" % (k, v) for k, v in kill_counts.items())) if kill_counts else "",
+        " stay_check" if args.stay_check else ""),
         flush=True)
 
     sess = QemuSession(build_stage1_args(args.usb, target, sock_path), log_path, sock_path)
@@ -1123,6 +1146,52 @@ def execute(args):
         done_state = sess.text()
         checks["done_state_progress_100"] = "SY_UI_STATE scene=done target=1 progress=100" in done_state
 
+        if args.stay_check:
+            # 大政归位默认焦点 = 【暂不重启】(index 0)：不按 Tab，直接 Enter → stay 事件 →
+            # init.sh: user chose stay / safe power off → scene=stay → sleep 2 → 停前端 → 卸载 → sync →
+            # poweroff -f（QEMU 自行掉电退出）；绝不能走 SY_REBOOT_REQUESTED / sy-reboot。
+            mark = sess.mark()
+            sess.qmp.key("ret")
+            stayed = sess.wait_for("user chose stay / safe power off", 20, mark)
+            if not stayed:
+                fail("Enter on done scene (default focus 暂不重启) did not log the stay choice; serial tail:\n"
+                     + sess.serial_tail(40))
+            stay_state = sess.wait_for("SY_UI_STATE scene=stay ", 10, mark)
+            snap_stay = ""
+            if stay_state:
+                # stay 幕只停留约 2 s 就安全关机：只抓 1 帧（常规 5 帧快照耗时可能错过窗口）。
+                try:
+                    snap_stay = snapshot(sess, shots, "10-stay-scene", "STAY", frames=1)
+                except GuiSmokeError as exc:
+                    print("WARN stay scene screenshot missed: %s" % exc, flush=True)
+            stay_end = time.time() + 30
+            while time.time() < stay_end and sess.p.poll() is None:
+                time.sleep(0.25)
+            full = sess.text()
+            since = sess.text_since(mark)
+            done_idx = full.find("SY_UI_STATE scene=done target=1 progress=100")
+            stay_idx = full.find("SY_UI_STATE scene=stay ")
+            checks["stay_enter_logged"] = stayed
+            checks["stay_ui_event"] = "SY_UI_EVENT stay" in since
+            checks["stay_scene_state_line"] = "SY_UI_STATE scene=stay target=1 progress=100 disks=2" in since
+            checks["stay_scene_seen_once"] = full.count("SY_UI_STATE scene=stay ") == 1
+            checks["stay_scene_after_done"] = (stay_idx != -1) and (done_idx != -1) and (stay_idx > done_idx)
+            checks["stay_scene_screenshot"] = bool(snap_stay) and os.path.exists(snap_stay)
+            checks["stay_qemu_powered_off"] = sess.p.poll() is not None
+            checks["stay_never_requests_reboot"] = "SY_REBOOT_REQUESTED" not in full
+            checks["stay_no_reboot_event"] = "SY_UI_EVENT reboot" not in full
+            checks["stay_no_reboot_choice"] = "user chose reboot" not in full
+            checks["stay_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in full
+            checks["stay_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+            checks["stay_no_fail_scene"] = "SY_UI_STATE scene=fail" not in full
+            checks["stay_no_failure_report"] = "SY_LOG_SAVED" not in full
+            checks["stay_install_ok_logged"] = (
+                "SY_INSTALL_OK device=/dev/nvme0n1 verified=sha256 partitions=7" in full)
+            checks["serial_no_install_fail"] = "SY_INSTALL_FAIL" not in full
+            print("stay: logged=%s state=%s qemu_exited=%s (rc=%s) screenshot=%s" % (
+                stayed, stay_state, sess.p.poll() is not None, sess.p.poll(), snap_stay), flush=True)
+            raise _StayHandled()
+
         # Tab: 暂不重启 -> 立即重启 ; Enter requests reboot -> sy-reboot -> QEMU exits (-no-reboot)
         mark = sess.mark()
         sess.qmp.key("tab")
@@ -1161,7 +1230,7 @@ def execute(args):
             if sum(kill_counts.values()) > 2:
                 # 跨幕累计重启超过旧的“整轮全局 2 次”上限仍全部恢复：按幕独立预算生效的直接证据。
                 checks["ui_watchdog_beyond_old_global_budget2"] = total_restart_lines > 2
-    except _DoneFatalHandled:
+    except (_DoneFatalHandled, _StayHandled):
         pass
     except GuiSmokeError as exc:
         fatal = str(exc)
@@ -1186,12 +1255,21 @@ def execute(args):
         return 0
 
     if args.skip_stage2:
-        print("GUI_SMOKE_STAGE1_OK (stage2 skipped; QEMU flow only, 3A6000 real-board boot unverified)", flush=True)
+        if args.stay_check:
+            print("QEMU_GUI_STAY_CHECK_OK (four-act GUI flow + done 暂不重启 -> stay scene -> safe poweroff; "
+                  "stage2 skipped; QEMU closed loop only; 3A6000 real-board unverified)", flush=True)
+        else:
+            print("GUI_SMOKE_STAGE1_OK (stage2 skipped; QEMU flow only, 3A6000 real-board boot unverified)", flush=True)
         return 0
 
     print("== stage 2: target-only NVMe boot ==", flush=True)
     if not run_stage2(target, work, args.boot_timeout):
         return 1
+    if args.stay_check:
+        print("QEMU_GUI_STAY_CHECK_OK (four-act GUI flow + done 暂不重启 -> stay scene -> safe poweroff, "
+              "target verified, target-only stage2 reached; QEMU closed loop only; "
+              "3A6000 real-board USB boot/install remains unverified)", flush=True)
+        return 0
     print("QEMU_GUI_SMOKE_OK (four-act GUI flow + target-only stage2; QEMU closed loop only; "
           "3A6000 real-board USB boot/install remains unverified)", flush=True)
     return 0
@@ -1232,6 +1310,13 @@ def main(argv=None):
                          "keyboard Enter on confirm (止/返回) must re-probe and clear the selection; re-select, "
                          "confirm, click 准 -> install to /dev/nvme1n1 with grub.cfg retargeted and the decoy disk "
                          "untouched; stage2 boots both disks in the same order and reaches second-stage init")
+    ap.add_argument("--stay-check", action="store_true",
+                    help="「暂不重启」branch (mutually exclusive with --small-disk-check / --4kn-check / "
+                         "--multi-disk-check / --ui-kill-*): same single-disk four-act install on a freshly "
+                         "recreated blank target; at the done scene press Enter WITHOUT Tab (default focus = "
+                         "暂不重启) -> SY_UI_EVENT stay -> user chose stay / safe power off -> SY_UI_STATE "
+                         "scene=stay target=1 progress=100 disks=2 -> safe poweroff (QEMU exits by itself); "
+                         "never SY_REBOOT_REQUESTED; target verified on the host, then target-only stage2")
     args = ap.parse_args(argv)
     try:
         return execute(args)
