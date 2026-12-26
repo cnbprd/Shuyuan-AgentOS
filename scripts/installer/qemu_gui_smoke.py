@@ -83,6 +83,20 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   SY_UI_SELFTEST_KILL scene=fail ×2、SY_UI_RESTART / SY_UI_RESTARTED scene=fail attempt=1 ×2、
   SY_UI_STATE scene=fail … ×4、armed ×2、无 SY_UI_DEAD_FATAL / giving up、无 confirm 页 / install 幕 /
   SY_INSTALL_OK / partitioning / sy-gpt: / Type INSTALL、目标盘零写入、USB 失败报告（result=fail）。
+
+可选 --no-disk-check（图形无目标盘负向分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
+--stay-check / --fail-kill-check / --ui-kill-* 互斥）：
+  QEMU 只挂安装 U 盘，不接任何 NVMe 设备（宿主不创建、不触碰 target.img）。与 --small-disk-check /
+  --4kn-check 的失败点不同：那两者先到 disks 幕、点【一键立国】后在清盘确认前被容量/LBA 预检拒绝；
+  这里 gui_select_and_confirm 的第一次 probe_target_disks 就 COUNT=0 → init.sh fail "no target NVMe whole
+  disk found" → 图形失败幕 E-NO-DISK（「未发现可安装的内置硬盘，请确认硬盘已连接后重新检测。」），
+  disks 幕从未出现：SY_UI_STATE scene=fail target=0 progress=0 disks=1（disks=1 只有锁定的「安装 U 盘」行）、
+  无 candidate target:、SY_INSTALL_FAIL / SY_INSTALL_FAIL_UI code=E-NO-DISK、SY_LOG_SAVED（失败报告写进 U 盘 ESP）。
+  Enter（默认焦点【重新检测】）→ option=redetect → exec /init 再探测一次 → 第二次 fail → Tab（【安全退出】）+ Enter
+  → option=exit → 安全关机（QEMU 掉电退出）。断言两次 fail 状态行/两次 GUI 启卷/两次探测/两份报告、
+  从未有 disks/confirm/install/done/stay 幕、无 partitioning / sy-gpt: / SY_INSTALL_OK / 其它失败码、
+  无看门狗重启；宿主工作目录不产生也不触碰 target.img；USB 报告 meta=result=fail、reason 匹配。
+  该模式不安装、不跑 stage2。
 """
 import argparse
 import json
@@ -449,7 +463,7 @@ def file_all_zero(path, chunk=16 * 1024 * 1024):
                 return False
 
 
-def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None):
+def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None, no_disk=False):
     args = [
         "-M", "virt", "-smp", "2", "-m", "1024", "-cpu", "la464-loongarch-cpu",
         "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
@@ -466,6 +480,10 @@ def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None):
             "-drive", "if=none,id=nvme1,format=raw,file=" + target,
             "-device", "nvme,drive=nvme1,serial=syos0001",
         ]
+    elif no_disk:
+        # 无目标盘（--no-disk-check）：一块 NVMe 都不挂——/sys/class/block/nvme*n* 为空，
+        # probe_target_disks 第一次探测 COUNT=0 → E-NO-DISK 图形失败幕。target 参数不使用。
+        pass
     else:
         nvme = "nvme,drive=nvme0,serial=syos0001"
         if fourkn:
@@ -672,6 +690,147 @@ def run_gui_negative(args, usb, work, shots, target, target_bytes, kind):
     if not all(checks.values()):
         return 1
     print(spec["ok"], flush=True)
+    return 0
+
+
+NO_DISK_REASON = "no target NVMe whole disk found"
+NO_DISK_STATE_LINE = "SY_UI_STATE scene=fail target=0 progress=0 disks=1"
+NO_DISK_BOOT_STATE_LINE = "SY_UI_STATE scene=boot target=0 progress=0 disks=0"
+NO_DISK_OK = (
+    "QEMU_GUI_NO_DISK_CHECK_OK (graphical preflight refusal E-NO-DISK with no NVMe device attached: "
+    "fail page straight from boot while the disks scene is never shown + 重新检测 re-probes and fails again + "
+    "安全退出 poweroff; QEMU closed loop only; 3A6000 real-board unverified)")
+
+
+def run_gui_no_disk(args, usb, work, shots):
+    """图形无目标盘负向冒烟（--no-disk-check）：QEMU 只挂安装 U 盘，一块 NVMe 目标盘都不接。
+
+    失败点与 --small-disk-check / --4kn-check 不同：那两者先到 disks 幕、Tab+Enter 点【一键立国】后才在
+    清盘确认前被容量/LBA 预检拒绝；这里 gui_select_and_confirm 的第一次 probe_target_disks 就 COUNT=0
+    → init.sh fail "no target NVMe whole disk found"（第 1165 行）→ 图形失败幕 E-NO-DISK，disks 幕从未出现。
+    流程：GUI 启卷（SY_UI_STATE scene=boot target=0 progress=0 disks=0）→ payload 校验 →
+      probing target NVMe disks → fail → SY_UI_STATE scene=fail target=0 progress=0 disks=1
+      （disks=1 只有锁定的「安装 U 盘」行；target=-1 → 打印 0）→ Enter（默认焦点【重新检测】）
+      → SY_UI_EVENT option=redetect → exec /init 重新探测（仍无盘）→ 第二次 fail
+      → Tab（【重新检测】→【安全退出】）+ Enter → SY_UI_EVENT option=exit → 安全关机（QEMU 掉电退出）。
+    宿主不创建、不触碰 target.img；失败报告由安装器自己写进 U 盘 ESP。"""
+    expect_reason = NO_DISK_REASON
+    target_img = os.path.join(work, "target.img")
+    tgt_before = None
+    if os.path.exists(target_img):
+        st = os.stat(target_img)
+        tgt_before = (st.st_size, st.st_mtime_ns)
+    print("GUI no-disk smoke: usb=%s (%d bytes) target=none (no NVMe device attached)" % (
+        args.usb, usb), flush=True)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, None, sock_path, no_disk=True),
+                       log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 → 没有可装的盘：payload 校验后第一次探测就失败，disks 幕不该出现。
+        if not sess.wait_scene("fail", args.select_timeout):
+            fail("did not reach fail scene without a target disk in %ss; serial tail:\n%s" % (
+                args.select_timeout, sess.serial_tail(40)))
+        print("scene fail reached without any target disk (disks scene never shown)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-fail-no-disk", "ND1")
+        txt = sess.text()
+        checks["nd_boot_state_line"] = NO_DISK_BOOT_STATE_LINE in txt
+        checks["nd_fail_scene_reached"] = "SY_UI_STATE scene=fail " in txt
+        checks["nd_fail_state_line"] = NO_DISK_STATE_LINE in txt
+        checks["nd_probe_logged"] = "probing target NVMe disks (excluding installation media)" in txt
+        checks["nd_fail_reason_logged"] = ("SY_INSTALL_FAIL reason=" + expect_reason) in txt
+        checks["nd_fail_ui_code_logged"] = "SY_INSTALL_FAIL_UI code=E-NO-DISK" in txt
+        checks["nd_log_saved_esp"] = ("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/" in txt) and (
+            "where=esp:/dev/sda1" in txt)
+        checks["nd_no_candidate_target"] = "candidate target:" not in txt
+        checks["nd_no_disks_scene"] = "SY_UI_STATE scene=disks" not in txt
+        checks["nd_no_single_disk_default"] = "default-selected in UI" not in txt
+        checks["nd_no_confirm_page"] = "confirm page shown" not in txt
+        checks["nd_no_install_scene"] = "SY_UI_STATE scene=install" not in txt
+        checks["nd_no_partitioning"] = "partitioning /dev/" not in txt
+        checks["nd_no_sy_gpt"] = "sy-gpt:" not in txt
+        checks["nd_no_install_ok"] = "SY_INSTALL_OK" not in txt
+        checks["nd_no_install_prompt"] = "Type INSTALL to erase" not in txt
+        print("fail scene: code=E-NO-DISK state_line=%s" % checks["nd_fail_state_line"], flush=True)
+
+        # 失败幕默认焦点 = 第一个选项【重新检测】：Enter → option=redetect → init.sh exec /init 重检（仍无盘）。
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("redetect: restarting installer detection (exec /init)", 20, mark):
+            fail("Enter on fail scene did not trigger 重新检测; serial tail:\n" + sess.serial_tail(30))
+        checks["nd_redetect_event"] = "SY_UI_EVENT option=redetect" in sess.text_since(mark)
+        if not sess.wait_scene("fail", args.select_timeout, mark):
+            fail("redetect without a target disk did not fail again in %ss; serial tail:\n%s" % (
+                args.select_timeout, sess.serial_tail(40)))
+        print("redetect re-probed and failed again (still no disks scene)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "02-fail-no-disk-second", "ND2")
+        second = sess.text_since(mark)
+        checks["nd_second_gui_boot"] = "GUI mode enabled: efi-framebuffer + evdev" in second
+        checks["nd_second_boot_state"] = NO_DISK_BOOT_STATE_LINE in second
+        checks["nd_second_no_disks_scene"] = "SY_UI_STATE scene=disks" not in second
+
+        # 失败幕第二次：Tab 从【重新检测】移到【安全退出】，Enter → option=exit → 安全关机（QEMU 掉电退出）。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        exited_ev = sess.wait_for("user chose safe exit", 20, mark)
+        checks["nd_exit_event"] = "SY_UI_EVENT option=exit" in sess.text_since(mark)
+        checks["nd_safe_exit_logged"] = exited_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["nd_qemu_powered_off"] = sess.p.poll() is not None
+        print("safe exit: user chose safe exit=%s qemu_exited=%s (rc=%s)" % (
+            exited_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["nd_two_fail_states"] = full.count("SY_UI_STATE scene=fail ") == 2
+        checks["nd_two_fail_state_lines_exact"] = full.count(NO_DISK_STATE_LINE + "\n") == 2
+        checks["nd_two_ui_codes"] = full.count("SY_INSTALL_FAIL_UI code=E-NO-DISK") == 2
+        checks["nd_two_ui_code_lines"] = full.count("SY_INSTALL_FAIL_UI code=") == 2
+        checks["nd_two_fail_lines"] = full.count("FAIL: " + expect_reason) == 2
+        checks["nd_two_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2
+        checks["nd_two_gui_boots"] = full.count("GUI mode enabled: efi-framebuffer + evdev") == 2
+        checks["nd_two_boot_states"] = full.count(NO_DISK_BOOT_STATE_LINE + "\n") == 2
+        checks["nd_two_probes"] = full.count("probing target NVMe disks (excluding installation media)") == 2
+        checks["nd_never_disks_scene"] = "SY_UI_STATE scene=disks" not in full
+        checks["nd_never_candidate_target"] = "candidate target:" not in full
+        checks["nd_no_later_scenes"] = all(s not in full for s in (
+            "SY_UI_STATE scene=confirm", "SY_UI_STATE scene=install",
+            "SY_UI_STATE scene=done", "SY_UI_STATE scene=stay"))
+        checks["nd_no_other_board_codes"] = all(("code=" + c) not in full for c in (
+            "E-DISK-SMALL", "E-DISK-4KN", "E-TOO-MANY", "E-MEDIA", "E-IMG", "E-BOOT",
+            "E-INSTALL", "E-PART-PREP", "E-PART-WAIT", "E-WRITE", "E-DATA"))
+        checks["nd_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in full
+        checks["nd_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    tgt_after = None
+    if os.path.exists(target_img):
+        st = os.stat(target_img)
+        tgt_after = (st.st_size, st.st_mtime_ns)
+    checks["nd_no_target_image_created_or_touched"] = (tgt_before == tgt_after)
+    print("== post-fail host checks: USB failure report (no target image involved) ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, expect_reason))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print(NO_DISK_OK, flush=True)
     return 0
 
 
@@ -1125,6 +1284,10 @@ def execute(args):
                                  args.ui_kill_test or args.ui_kill_done_fatal):
         fail("--fail-kill-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
              "--stay-check / --ui-kill-test / --ui-kill-done-fatal")
+    if args.no_disk_check and (neg_kind or args.multi_disk_check or args.stay_check or
+                               args.fail_kill_check or args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--no-disk-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--stay-check / --fail-kill-check / --ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
@@ -1140,6 +1303,10 @@ def execute(args):
     if args.screens_dir:
         os.makedirs(args.screens_dir, exist_ok=True)
     shots = os.path.abspath(args.screens_dir) if args.screens_dir else work
+    if args.no_disk_check:
+        # 无目标盘分支：QEMU 只挂安装 U 盘（不挂任何 NVMe 设备），宿主不创建也不触碰 target.img；
+        # --target-gib / --recreate-target 在该分支不生效。
+        return run_gui_no_disk(args, usb, work, shots)
     target = os.path.join(work, "target.img")
     target_bytes = int(args.target_gib * 1024 * 1024 * 1024)
     if target_bytes < 512 or target_bytes % 512:
@@ -1515,6 +1682,15 @@ def main(argv=None):
                          "restarted UI redraws the fail page; Enter (重新检测) -> exec /init -> disks -> Tab+Enter "
                          "-> second fail killed+restarted again; Tab+Enter (安全退出) -> safe poweroff; target "
                          "untouched + USB failure report")
+    ap.add_argument("--no-disk-check", action="store_true",
+                    help="graphical no-target negative branch (mutually exclusive with --small-disk-check / "
+                         "--4kn-check / --multi-disk-check / --stay-check / --fail-kill-check / --ui-kill-*): "
+                         "attach ONLY the installer USB and no NVMe device at all (no target.img is created); "
+                         "the first probe_target_disks in gui_select_and_confirm finds COUNT=0 -> init.sh fail "
+                         "'no target NVMe whole disk found' -> graphical fail page E-NO-DISK "
+                         "(SY_UI_STATE scene=fail target=0 progress=0 disks=1, disks scene never shown); Enter "
+                         "(重新检测) -> option=redetect -> exec /init -> second fail; Tab+Enter (安全退出) -> "
+                         "option=exit -> safe poweroff; USB failure report meta=result=fail")
     args = ap.parse_args(argv)
     try:
         return execute(args)
