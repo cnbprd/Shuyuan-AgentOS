@@ -322,6 +322,38 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   只读目标盘运行前后 (size, mtime_ns) 不变；USB 报告 meta=result=fail、reason 匹配。
   该模式不落盘、不跑 stage2。
 
+可选 --redetect-click-check（图形启动前预检失败页鼠标点击【重新检测】分支，与 --small-disk-check / --4kn-check /
+--multi-disk-check / --stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --install-fail-check /
+--install-fail-exit-check / --confirm-esc-check / --fail-esc-check / --refresh-check / --confirm-cancel-click-check /
+--fail-exit-click-check / --fail-replace-click-check / --fail-retry-click-check / --ui-kill-* 互斥）：
+  目标盘 4 GiB 小盘（同 --small-disk-check：NEGATIVE_MODES["small-disk"]["target_gib"]=4.0，忽略 --target-gib；
+  宿主强制重建空白 target.img，不以 readonly=on 挂载，预检在写盘前拒绝，运行后宿主校验盘头 16 MiB + 盘尾 4K 全零）→
+  单盘默认选中（target=1，disks=2）→ disks 幕 Tab（【刷新】→【一键立国】）+ Enter → init.sh 预检在清盘确认前拒绝
+  "target too small: /dev/nvme0n1 has 4096 MiB, need at least 8256 MiB" → E-DISK-SMALL →
+  失败页只两钮（layout_build() fail 臂按 g_st.options="redetect,exit" 逐 token 填：index 0【重新检测】=
+  默认焦点（styles=0）/ index 1【安全退出】；fail_layout("redetect,exit") 镜像：两钮宽 155 / 155，
+  total=326 <= 1280-160 不触发 shrink → 重新检测 (874,667,1029,726)、安全退出 (1045,667,1200,726)）→
+  SY_UI_STATE scene=fail target=1 progress=0 disks=2。
+  区别只在第一次失败页的选择：0 次 Tab、0 次 Enter、0 次 Esc，用鼠标左键点击第一按钮【重新检测】中心
+  （本脚本 fail_redetect_center() = (951,696)，rect (874,667,1029,726)）→ sy-yingshi-ui.c pointer_press 记
+  g_press_id=B_REDETECT → pointer_release 同点命中 → trigger_button(B_REDETECT) → send_event("option=redetect") →
+  SY_UI_EVENT option=redetect → ui_wait_event debug: got [option=redetect] →
+  init.sh fail() 的 option=redetect) 臂 → log "redetect: restarting installer detection (exec /init)" →
+  第二次营室启卷（SY_UI_STATE scene=boot target=0 progress=0 disks=0、GUI mode enabled 第 2 次、ui pid 重新起）→
+  再次探测到同一 4096 MiB 小盘 → 第二次 disks 幕 → Tab + Enter → 第二次 E-DISK-SMALL 失败页（仍是 redetect,exit 两钮）→
+  Tab（index 0【重新检测】→ index 1【安全退出】）+ Enter → option=exit → user chose safe exit →
+  ui_stop_process → ui_cleanup_mounts → sync → poweroff -f，QEMU 自行掉电退出。
+  断言：SY_UI_STATE scene=boot ×2 / scene=disks ×2 / scene=fail ×2（均 target=1 progress=0 disks=2）、
+  scene=confirm / scene=install / scene=done / scene=stay 从未出现；失败页两按钮 id 序 B_REDETECT / B_EXIT、
+  labels 重新检测 / 安全退出、rects (874,667,1029,726) / (1045,667,1200,726)、中心 (951,696) 在自身矩形内且不在邻钮内；
+  点击之前不得出现 option=redetect / option=exit；SY_UI_EVENT option=redetect → ui_wait_event debug: got
+  [option=redetect] → redetect: restarting installer detection (exec /init) 各恰 1 次；SY_UI_EVENT option=exit →
+  ui_wait_event debug: got [option=exit] → user chose safe exit 各恰 1 次；两次 FAIL: target too small / 两次
+  candidate target / 两次单盘默认选中 / 两次 GUI mode enabled / 两次 SY_INSTALL_FAIL_UI code=E-DISK-SMALL /
+  两次 SY_LOG_SAVED 失败报告；无 partitioning / sy-gpt: / sy-gpt: verify=ok / SY_INSTALL_OK / confirm page shown /
+  其它失败码 / 看门狗重启 / SY_UI_DEAD_FATAL；目标盘宿主校验盘头 16 MiB + 盘尾 4K 全零；USB 报告
+  meta=result=fail、reason 匹配。该模式不落盘、不跑 stage2。
+
 可选 --too-many-check（图形过多目标盘负向分支，与 --small-disk-check / --4kn-check / --multi-disk-check /
 --stay-check / --fail-kill-check / --no-disk-check / --ui-kill-* 互斥）：
   QEMU 挂安装 U 盘 + 5 块等大空白 NVMe（nvme0..nvme4，serial syos0000..syos0004，宿主新建 work/disk0.img..disk4.img，
@@ -794,6 +826,14 @@ def fail_retry_center(options="retry,replace_usb,exit", w=SCREEN_W, h=SCREEN_H):
     if len(retries) != 1:
         fail("fail layout expected exactly one B_RETRY button, got %d for options %r" % (len(retries), options))
     return rect_center(retries[0]) + (retries[0],)
+
+
+def fail_redetect_center(options="redetect,exit", w=SCREEN_W, h=SCREEN_H):
+    """Center + rect of the fail-scene B_REDETECT「重新检测」button (the first button on the preflight fail page)."""
+    redets = [rect for bid, _label, rect in fail_layout(options, w, h) if bid == "B_REDETECT"]
+    if len(redets) != 1:
+        fail("fail layout expected exactly one B_REDETECT button, got %d for options %r" % (len(redets), options))
+    return rect_center(redets[0]) + (redets[0],)
 
 
 def file_all_zero(path, chunk=16 * 1024 * 1024):
@@ -1415,6 +1455,13 @@ FAIL_RETRY_CLICK_OK = (
     "(617,667,772,726) -> option=retry -> user chose retry from failure page -> install progress 8 -> third failure "
     "-> second fail page -> Tab+Enter on 换个 U 盘重做安装盘 -> option=replace_usb -> user chose replace_usb; "
     "sync + safe shutdown -> poweroff; QEMU closed loop only; 3A6000 real-board unverified)")
+REDETECT_CLICK_OK = (
+    "QEMU_GUI_REDETECT_CLICK_CHECK_OK (graphical boot-time preflight fail page E-DISK-SMALL options redetect,exit "
+    "with a 4 GiB NVMe target: disks -> Tab+Enter -> preflight refuses before confirm -> fail page "
+    "(default focus on 重新检测 index 0) -> pointer click on the first button 重新检测 (951,696) rect "
+    "(874,667,1029,726) -> option=redetect -> redetect: restarting installer detection (exec /init) -> second boot -> "
+    "second disks scene -> Tab+Enter -> second fail page -> Tab+Enter on 安全退出 -> option=exit -> user chose safe "
+    "exit -> poweroff; target stays all-zero; QEMU closed loop only; 3A6000 real-board unverified)")
 
 
 def run_gui_install_fail(args, usb, work, shots, target, target_bytes):
@@ -3215,6 +3262,203 @@ def run_gui_fail_retry_click(args, usb, work, shots, target, target_bytes):
     return 0
 
 
+def run_gui_redetect_click(args, usb, work, shots, target, target_bytes):
+    """图形启动前预检失败页鼠标点击【重新检测】分支（--redetect-click-check）：QEMU 挂安装 U 盘 + 1 块 4 GiB 空白 NVMe（nvme0）。
+
+    小盘负向（同 --small-disk-check）：目标盘 4 GiB（NEGATIVE_MODES["small-disk"]["target_gib"] = 4.0）→ 单盘默认选中
+    （target=1，disks=2）→ disks 幕 Tab（【刷新】→【一键立国】）+ Enter → init.sh 预检在清盘确认前拒绝
+    "target too small: /dev/nvme0n1 has 4096 MiB, need at least 8256 MiB" → E-DISK-SMALL → 失败页只两钮
+    （g_st.options="redetect,exit"：index 0【重新检测】= 默认焦点 / index 1【安全退出】）→
+    SY_UI_STATE scene=fail target=1 progress=0 disks=2。
+
+    区别只在第一次失败页的选择：0 次 Tab、0 次 Enter、0 次 Esc，用鼠标左键点击第一按钮【重新检测】中心
+    （fail_redetect_center() = (951,696)，rect (874,667,1029,726)：fail_layout("redetect,exit") 按
+    layout_build() fail 臂 + layout_buttons_row() 镜像——两钮宽 155 / 155，total=326 <= 1280-160 不触发 shrink）→
+    sy-yingshi-ui.c pointer_press 记 g_press_id=B_REDETECT → pointer_release 同点命中 → trigger_button(B_REDETECT) →
+    send_event("option=redetect") → SY_UI_EVENT option=redetect → ui_wait_event debug: got [option=redetect] →
+    init.sh fail() 的 option=redetect) 臂 → log "redetect: restarting installer detection (exec /init)" → 第二次营室启卷 →
+    再次探测到同一 4096 MiB 小盘 → 第二次 disks 幕 → Tab + Enter → 第二次 E-DISK-SMALL 失败页 →
+    Tab（index 0【重新检测】→ index 1【安全退出】）+ Enter → option=exit → user chose safe exit →
+    ui_stop_process → ui_cleanup_mounts → sync → poweroff -f，QEMU 自行掉电退出。
+
+    宿主侧运行前后校验目标盘盘头 16 MiB + 盘尾 4K 全零；不落盘、不跑 stage2。"""
+    spec = NEGATIVE_MODES["small-disk"]
+    expect_reason = spec["expect_reason"]
+    sectors = target_bytes // 512
+    mib = sectors // 2048
+    cand = "candidate target: /dev/nvme0n1 sectors=%d (%dMiB)" % (sectors, mib)
+    print("GUI redetect-click smoke: usb=%s (%d bytes) target=%s (%d bytes, %d MiB)" % (
+        args.usb, usb, target, target_bytes, mib), flush=True)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path), log_path, sock_path)
+    checks = {}
+    fatal = None
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 → 幕二 疆界勘定（4 GiB 单盘默认选中 target=1；disks=2 = 1 内置硬盘 + 1 锁定「安装 U 盘」行）
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached (single 4 GiB NVMe target)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-disks", "RD1")
+        txt = sess.text()
+        checks["rd_boot_state_line"] = INSTALL_FAIL_BOOT_STATE_LINE in txt
+        checks["rd_disks_state_line"] = INSTALL_FAIL_DISKS_STATE_LINE in txt
+        checks["rd_single_candidate"] = (txt.count("candidate target: /dev/nvme") == 1) and (cand in txt)
+        checks["rd_single_disk_default"] = "single NVMe disk default-selected in UI: /dev/nvme0n1" in txt
+        checks["rd_no_install_before_confirm"] = ("confirm page shown" not in txt) and (
+            "SY_UI_EVENT install" not in txt)
+
+        # disks 幕：Tab 移到【一键立国】→ Enter → 预检在清盘确认前拒绝 → 图形失败幕（redetect,exit 两钮）
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        snapshot(sess, shots, "02-disks-focus-install", "RD2")
+        sess.qmp.key("ret")
+        if not sess.wait_scene("fail", 120, mark):
+            fail("Tab+Enter on disks did not reach fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("scene fail reached via Tab+Enter (preflight refused before confirm)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "03-fail-before-redetect-click", "RD3")
+        since = sess.text_since(mark)
+        txt = sess.text()
+        checks["rd_install_event_logged"] = "SY_UI_EVENT install" in since
+        checks["rd_fail_scene_reached"] = "SY_UI_STATE scene=fail " in since
+        checks["rd_fail_state_line"] = "SY_UI_STATE scene=fail target=1 progress=0 disks=2" in since
+        checks["rd_fail_reason_logged"] = ("SY_INSTALL_FAIL reason=" + spec["reason"]) in since
+        checks["rd_fail_lines_one"] = since.count("FAIL: " + spec["reason"]) == 1
+        checks["rd_fail_ui_code_logged"] = ("SY_INSTALL_FAIL_UI code=" + spec["code"]) in since
+        checks["rd_log_saved_esp"] = ("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/" in since) and (
+            "where=esp:/dev/sda1" in since)
+        checks["rd_no_confirm_page"] = "confirm page shown" not in txt
+        checks["rd_no_confirm_event"] = "SY_UI_EVENT confirm" not in txt
+        checks["rd_no_install_scene"] = "SY_UI_STATE scene=install" not in txt
+        checks["rd_no_partitioning"] = "partitioning /dev/" not in txt
+        checks["rd_no_sy_gpt"] = "sy-gpt:" not in txt
+        checks["rd_no_install_ok"] = "SY_INSTALL_OK" not in txt
+        checks["rd_no_confirm_stop"] = "confirm: user chose 止/返回" not in txt
+        checks["rd_no_redetect_before_click"] = "SY_UI_EVENT option=redetect" not in txt
+        checks["rd_no_exit_before_click"] = "SY_UI_EVENT option=exit" not in txt
+        print("fail page: code=%s options=redetect,exit focus=重新检测(index 0); next: pointer click on 重新检测 (first button)" % (
+            spec["code"]), flush=True)
+
+        # 失败页两钮几何（镜像 layout_build() fail 臂 + layout_buttons_row()）：
+        # 重新检测 [874,1029] / 安全退出 [1045,1200]，y 667..726。
+        lay = fail_layout("redetect,exit")
+        dx, dy, drect = fail_redetect_center()
+        print("fail layout: %s" % [(bid, label, rect) for bid, label, rect in lay], flush=True)
+        print("clicking fail-page redetect button (重新检测) center=(%d,%d) rect=%s" % (dx, dy, drect), flush=True)
+        checks["rd_fail_layout_ids"] = [bid for bid, _label, _rect in lay] == ["B_REDETECT", "B_EXIT"]
+        checks["rd_fail_layout_labels"] = [label for _bid, label, _rect in lay] == ["重新检测", "安全退出"]
+        checks["rd_fail_layout_rects"] = [rect for _bid, _label, rect in lay] == [
+            (874, 667, 1029, 726), (1045, 667, 1200, 726)]
+        checks["rd_fail_redetect_center"] = (dx, dy, drect) == (951, 696, (874, 667, 1029, 726))
+        checks["rd_fail_redetect_center_in_own_rect"] = (drect[0] < dx < drect[2]) and (drect[1] < dy < drect[3])
+        checks["rd_fail_redetect_center_off_neighbours"] = all(
+            not (r[0] <= dx < r[2] and r[1] <= dy < r[3]) for bid, _label, r in lay if bid != "B_REDETECT")
+
+        # 失败页：0 次 Tab、0 次 Enter、0 次 Esc，鼠标左键点击【重新检测】中心 → pointer_press 记
+        # g_press_id=B_REDETECT → pointer_release 同点命中 → trigger_button(B_REDETECT) →
+        # send_event("option=redetect") → init.sh option=redetect) 臂 → redetect: restarting installer detection (exec /init)
+        mark = sess.mark()
+        sess.qmp.click(dx, dy)
+        red_ev = sess.wait_for("redetect: restarting installer detection (exec /init)", 20, mark)
+        checks["rd_redetect_event"] = "SY_UI_EVENT option=redetect" in sess.text_since(mark)
+        checks["rd_redetect_debug_logged"] = (
+            "[sy-install] ui_wait_event debug: got [option=redetect]" in sess.text_since(mark))
+        checks["rd_redetect_logged"] = red_ev
+        if not sess.wait_scene("disks", args.select_timeout, mark):
+            fail("redetect did not return to disks scene in %ss; serial tail:\n%s" % (
+                args.select_timeout, sess.serial_tail(40)))
+        print("redetect returned to disks scene", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "04-disks-after-redetect", "RD4")
+
+        # 重检后再次点【一键立国】：同一 4 GiB 小盘必须再次落 E-DISK-SMALL 失败页。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        if not sess.wait_scene("fail", 120, mark):
+            fail("second Tab+Enter after redetect did not reach fail scene; serial tail:\n" + sess.serial_tail(40))
+        print("second fail reached via Tab+Enter", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "05-fail-small-disk-second", "RD5")
+
+        # 失败幕第二次：Tab 从【重新检测】移到【安全退出】，Enter → option=exit → 安全关机（QEMU 掉电退出）。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        exited_ev = sess.wait_for("user chose safe exit", 20, mark)
+        checks["rd_exit_event"] = "SY_UI_EVENT option=exit" in sess.text_since(mark)
+        checks["rd_exit_debug_logged"] = (
+            "[sy-install] ui_wait_event debug: got [option=exit]" in sess.text_since(mark))
+        checks["rd_safe_exit_logged"] = exited_ev
+        end = time.time() + 25
+        while time.time() < end and sess.p.poll() is None:
+            time.sleep(0.25)
+        checks["rd_qemu_powered_off"] = sess.p.poll() is not None
+        print("safe exit: user chose safe exit=%s qemu_exited=%s (rc=%s)" % (
+            exited_ev, sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["rd_two_boot_states"] = full.count(INSTALL_FAIL_BOOT_STATE_LINE + "\n") == 2
+        checks["rd_two_disks_scenes"] = full.count(INSTALL_FAIL_DISKS_STATE_LINE + "\n") == 2
+        checks["rd_two_fail_states"] = full.count("SY_UI_STATE scene=fail ") == 2
+        checks["rd_two_fail_state_lines_exact"] = full.count(
+            "SY_UI_STATE scene=fail target=1 progress=0 disks=2\n") == 2
+        checks["rd_two_ui_codes"] = full.count("SY_INSTALL_FAIL_UI code=" + spec["code"]) == 2
+        checks["rd_two_ui_code_lines"] = full.count("SY_INSTALL_FAIL_UI code=") == 2
+        checks["rd_two_gui_boots"] = full.count("GUI mode enabled: efi-framebuffer + evdev") == 2
+        checks["rd_two_reports_saved"] = full.count("SY_LOG_SAVED dir=/mnt/esp/SY-LOGS/") == 2
+        checks["rd_two_candidates"] = full.count("candidate target: /dev/nvme") == 2
+        checks["rd_two_default_selected"] = full.count("single NVMe disk default-selected in UI: /dev/nvme0n1") == 2
+        checks["rd_two_fail_lines"] = full.count("FAIL: " + spec["reason"]) == 2
+        checks["rd_two_reason_lines"] = full.count("[sy-install] SY_INSTALL_FAIL reason=" + spec["reason"]) == 2
+        checks["rd_redetect_event_once"] = full.count("SY_UI_EVENT option=redetect") == 1
+        checks["rd_redetect_logged_once"] = full.count(
+            "redetect: restarting installer detection (exec /init)") == 1
+        checks["rd_exit_event_once"] = full.count("SY_UI_EVENT option=exit") == 1
+        checks["rd_safe_exit_logged_once"] = full.count("user chose safe exit") == 1
+        checks["rd_no_other_board_codes"] = all(("code=" + c) not in full for c in (
+            "E-DISK-4KN", "E-NO-DISK", "E-TOO-MANY", "E-MEDIA", "E-IMG", "E-BOOT",
+            "E-PART-WAIT", "E-PART-PREP", "E-WRITE", "E-DATA", "E-INSTALL"))
+        checks["rd_no_confirm_scene"] = "SY_UI_STATE scene=confirm" not in full
+        checks["rd_no_install_scene_any"] = "SY_UI_STATE scene=install" not in full
+        checks["rd_no_done_scene"] = "SY_UI_STATE scene=done" not in full
+        checks["rd_no_stay_scene"] = "SY_UI_STATE scene=stay" not in full
+        checks["rd_no_reboot_requested"] = "SY_REBOOT_REQUESTED" not in full
+        checks["rd_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in full
+        checks["rd_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+        checks["rd_no_selection_click"] = ("selected target (ui click)" not in full) and (
+            "SY_UI_EVENT select" not in full)
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+    with open(target, "rb") as f:
+        head = f.read(16 * 1024 * 1024)
+        f.seek(-4096, os.SEEK_END)
+        tail4k = f.read(4096)
+    checks["rd_target_untouched_zero"] = (not any(head)) and (not any(tail4k))
+    print("== post-fail host checks: USB failure report + untouched all-zero 4 GiB target ==", flush=True)
+    checks.update(smoke.inspect_usb_logs(args.usb, expect_reason))
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+    print(REDETECT_CLICK_OK, flush=True)
+    return 0
+
+
 def run_gui_confirm_cancel_click(args, usb, work, shots, target, target_bytes):
     """图形清盘确认幕鼠标点【止 / 返回】取消分支（--confirm-cancel-click-check）：QEMU 挂安装 U 盘 + 1 块只读空白 NVMe（nvme0）。
 
@@ -3769,6 +4013,16 @@ def execute(args):
         fail("--fail-replace-click-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
              "--stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --install-fail-check / "
              "--install-fail-exit-check / --confirm-esc-check / --fail-esc-check / --refresh-check / --confirm-cancel-click-check / --fail-exit-click-check / --ui-kill-test / --ui-kill-done-fatal")
+    if args.redetect_click_check and (neg_kind or args.multi_disk_check or args.stay_check or
+                                      args.fail_kill_check or args.no_disk_check or args.too_many_check or
+                                      args.install_fail_check or args.install_fail_exit_check or
+                                      args.confirm_esc_check or args.fail_esc_check or args.refresh_check or
+                                      args.confirm_cancel_click_check or args.fail_exit_click_check or
+                                      args.fail_replace_click_check or args.fail_retry_click_check or
+                                      args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--redetect-click-check cannot be combined with --small-disk-check / --4kn-check / --multi-disk-check / "
+             "--stay-check / --fail-kill-check / --no-disk-check / --too-many-check / --install-fail-check / "
+             "--install-fail-exit-check / --confirm-esc-check / --fail-esc-check / --refresh-check / --confirm-cancel-click-check / --fail-exit-click-check / --fail-replace-click-check / --fail-retry-click-check / --ui-kill-test / --ui-kill-done-fatal")
     if args.fail_retry_click_check and (neg_kind or args.multi_disk_check or args.stay_check or
                                         args.fail_kill_check or args.no_disk_check or args.too_many_check or
                                         args.install_fail_check or args.install_fail_exit_check or
@@ -3784,6 +4038,9 @@ def execute(args):
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
     if args.fail_kill_check:
         # fail 幕看门狗分支用 4 GiB 小盘触发 E-DISK-SMALL（同 --small-disk-check），忽略 --target-gib。
+        args.target_gib = NEGATIVE_MODES["small-disk"]["target_gib"]
+    if args.redetect_click_check:
+        # 预检失败页鼠标点【重新检测】分支用 4 GiB 小盘触发 E-DISK-SMALL（同 --small-disk-check），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES["small-disk"]["target_gib"]
     if args.multi_disk_check and int(args.target_gib * 1024) < 8256:
         # 多盘分支要走到确认幕/安装：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
@@ -3878,12 +4135,17 @@ def execute(args):
     if args.fail_retry_click_check:
         # 失败页鼠标点【再试一次】分支要进铸基阶段：同 --fail-replace-click-check 强制重建空白 target.img。
         args.recreate_target = True
+    if args.redetect_click_check:
+        # 预检失败页鼠标点【重新检测】分支用 4 GiB 小盘：同 --fail-kill-check 强制重建空白 target.img。
+        args.recreate_target = True
     if (args.recreate_target or neg_kind or args.fail_kill_check) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
         # New sparse file: never reuse a stale installed image for the GUI flow.
         with open(target, "wb") as f:
             f.truncate(target_bytes)
+    if args.redetect_click_check:
+        return run_gui_redetect_click(args, usb, work, shots, target, target_bytes)
     if args.fail_retry_click_check:
         return run_gui_fail_retry_click(args, usb, work, shots, target, target_bytes)
     if args.fail_replace_click_check:
@@ -4374,6 +4636,19 @@ def main(argv=None):
                          "-> Tab+Enter on 换个 U 盘重做安装盘 -> option=replace_usb -> user chose replace_usb; sync + "
                          "safe shutdown -> poweroff; never option=exit; readonly target untouched + USB failure "
                          "report meta=result=fail")
+    ap.add_argument("--redetect-click-check", action="store_true",
+                    help="graphical boot-time preflight failure-page pointer-click 重新检测 branch (mutually exclusive with "
+                         "--small-disk-check / --4kn-check / --multi-disk-check / --stay-check / --fail-kill-check / "
+                         "--no-disk-check / --too-many-check / --install-fail-check / --install-fail-exit-check / "
+                         "--confirm-esc-check / --fail-esc-check / --refresh-check / --confirm-cancel-click-check / "
+                         "--fail-exit-click-check / --fail-replace-click-check / --fail-retry-click-check / --ui-kill-*): "
+                         "4 GiB NVMe target (same fixed target as --small-disk-check, ignores --target-gib); disks -> "
+                         "Tab+Enter -> preflight refuses before confirm -> fail page E-DISK-SMALL options redetect,exit "
+                         "(default focus on 重新检测 index 0); instead of Enter, pointer click on the first button 重新检测 "
+                         "(fail_redetect_center() = (951,696), rect (874,667,1029,726), mirrored from layout_build() + "
+                         "layout_buttons_row()) -> option=redetect -> redetect: restarting installer detection (exec /init) "
+                         "-> second boot -> second disks scene -> Tab+Enter -> second fail page -> Tab+Enter on 安全退出 "
+                         "-> option=exit -> user chose safe exit -> poweroff; never option=retry / option=replace_usb")
     args = ap.parse_args(argv)
     try:
         return execute(args)
