@@ -50,6 +50,13 @@
 # i_atime/i_ctime/i_mtime/i_crtime 写死为 epoch 且 *_extra 归零。上面所有检查都不看任何目录项/inode 时间戳——
 # 重建时漏设 SOURCE_DATE_EPOCH、构建后被 touch 再重打包（内容与结构全同、仅时间戳漂移）的镜像旧版全绿放行；
 # 本版直读 ESP 的 FAT32 区与 p2.ext4 核对：344 个在用 8.3 槽时间戳逐字段 == 定型值；21 个在用 inode 四时间 == epoch 且 extra == 0。
+# D1117 起再核对「p2 零残留基线（未分配空间全零）」：正式镜像在 mke2fs 新建的空文件系统上只写 6 个镜像、
+# /policy/partition.json、/SHA256SUMS 与 /lost+found，其余空间本应是 0；上面所有检查只读「被引用的块 /
+# 在用 inode」，从不看空闲块、journal 正文、inode 表未用槽、文件末块 i_size 之后的尾隙、目录块零 inode 空槽
+# 与名字填充——复用旧盘/旧稀疏文件、mke2fs 未清零块尾、或构建后往未分配区塞数据（结构/内容/时间戳全不变）
+# 的镜像旧版全绿放行；本版直读 p2.ext4 核对 4 类：470,935 个空闲块（已初始化位图组 111,354 + 11 个
+# BLOCK_UNINIT 组 359,581）、journal 块 1..16,383、8171 个未分配 inode 槽 + 17 个 INODE_UNINIT 组 inode 表
+# 8,704 块、4 个非整块文件 10,024 B 尾隙 + 7 个目录块 28,291 B 空槽/名字填充 —— 逐字节全零（只读）。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -2256,6 +2263,368 @@ while IFS=$'\t' read -r kind msg; do
         OK) ok "$msg" ;;
     esac
 done < "$TSBASE_REPORT"
+
+# ---- p2 零残留基线（D1117）----
+# 上面所有检查只读「被引用的块 / 在用 inode」，从不看未分配空间：空闲块、journal 正文块、inode 表未用槽、
+# 文件末块 i_size 之后的尾隙、目录块里的零 inode 空槽与名字填充。复用旧盘/旧稀疏文件、mke2fs 未清零块尾、
+# 或构建后往未分配区写数据（结构/内容/时间戳全不变）的镜像旧版全绿放行。本段直读 $TMP/p2.ext4 按 mke2fs
+# 定型几何核对 4 类：FREE / JOURNAL / ITABLE / SLACK 逐字节全零（只读）。
+ZRESID_REPORT="$TMP/p2-zero-residue.report"
+python3 - "$TMP/p2.ext4" "$P2_BYTES" "$ZRESID_REPORT" <<'PY' || die "p2 零残留基线核对脚本失败"
+#!/usr/bin/env python3
+# D1117 p2 零残留基线：内嵌 python 只读核对（argv: p2.ext4 p2_bytes report）
+# 输出 FAIL/OK/SUMMARY 行，由外层 bash 逐行 bad/ok
+import mmap
+import os
+import struct
+import sys
+
+p2_path, p2_bytes_s, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+p2_bytes = int(p2_bytes_s)
+
+S = 4096            # 块大小
+BPG = 32768         # 每组块数
+IPG = 8192          # 每组 inode 数
+ISIZE = 256         # inode 大小
+DSIZE = 64          # 组描述符大小
+BLOCKS = p2_bytes // S
+NGROUPS = (BLOCKS + BPG - 1) // BPG
+ITBL = IPG * ISIZE // S
+RSVD_GDT = 287      # s_reserved_gdt_blocks
+
+u16 = lambda b, o: struct.unpack_from("<H", b, o)[0]
+u32 = lambda b, o: struct.unpack_from("<I", b, o)[0]
+
+ZERO = b"\0" * S
+F = {"FREE": [], "JOURNAL": [], "ITABLE": [], "SLACK": []}
+OKM = {}
+ST = {"used": 0, "free": 0, "free_init": 0, "free_uninit": 0, "jnl": 0, "jstart": -1,
+      "un_slots": 0, "iun_g": 0, "iun_blk": 0, "ftail_n": 0, "ftail_b": 0, "faligned": 0,
+      "ftail_inos": [], "faligned_inos": [], "dirblk": 0, "dirempty": 0, "dirlive": 0, "dirpad": 0}
+
+
+def add(cat, msg):
+    if len(F[cat]) < 12:
+        F[cat].append(msg)
+
+
+def finish():
+    lines, nfail = [], 0
+    for k in ("FREE", "JOURNAL", "ITABLE", "SLACK"):
+        for m in F[k]:
+            lines.append("FAIL\t" + m)
+            nfail += 1
+        if k in OKM:
+            lines.append("OK\t" + OKM[k])
+    lines.append("SUMMARY\t%d\t%d" % (nfail, len(OKM)))
+    with open(out_path, "w", encoding="utf-8") as fo:
+        fo.write("\n".join(lines) + "\n")
+
+
+def is_sparse(g):
+    # sparse_super：组 0、1 与 3/5/7 的幂次组写超级块备份
+    if g in (0, 1):
+        return True
+    for base in (3, 5, 7):
+        p = base
+        while p < g:
+            p *= base
+        if p == g:
+            return True
+    return False
+
+
+def nz_count(buf):
+    # 返回 (非零字节数, 首个非零偏移)
+    n, first = 0, -1
+    for i, x in enumerate(buf):
+        if x:
+            n += 1
+            if first < 0:
+                first = i
+    return n, first
+
+
+if os.path.getsize(p2_path) != p2_bytes:
+    add("FREE", "p2.ext4 文件大小 %d ≠ P2_BYTES %d —— 无法做零残留核对" % (os.path.getsize(p2_path), p2_bytes))
+    finish()
+    sys.exit(0)
+
+fh = open(p2_path, "rb")
+mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+
+gdt = mm[S:S + NGROUPS * DSIZE]
+gds = []
+for g in range(NGROUPS):
+    d = gdt[g * DSIZE:(g + 1) * DSIZE]
+    gds.append(dict(bb=u32(d, 0) | (u32(d, 0x20) << 32), ib=u32(d, 4) | (u32(d, 0x24) << 32),
+                    it=u32(d, 8) | (u32(d, 0x28) << 32), fl=u16(d, 0x12)))
+
+
+def rd(off, n):
+    b = mm[off:off + n]
+    return b if len(b) == n else b + b"\0" * (n - len(b))
+
+
+def blk(n):
+    if n < 0 or n >= BLOCKS:
+        return ZERO
+    return mm[n * S:(n + 1) * S]
+
+
+def inode_bytes(ino):
+    g, idx = (ino - 1) // IPG, (ino - 1) % IPG
+    return rd(gds[g]["it"] * S + idx * ISIZE, ISIZE)
+
+
+def walk_extents(x, ino):
+    exts, tree = [], []
+    ih = x[0x28:0x64]
+    if u16(ih, 0) != 0xF30A:
+        return exts, tree
+
+    def rec(buf, off, where):
+        if len(buf) < off + 12:
+            return
+        magic, ent, mxx, dd = u16(buf, off), u16(buf, off + 2), u16(buf, off + 4), u16(buf, off + 6)
+        if magic != 0xF30A or ent > mxx:
+            return
+        for i in range(ent):
+            o = off + 12 + i * 12
+            if dd == 0:
+                el = u16(buf, o + 4)
+                unw = el > 32768
+                if unw:
+                    el -= 32768
+                st = (u16(buf, o + 6) << 32) | u32(buf, o + 8)
+                exts.append((u32(buf, o), el, st, unw))
+            else:
+                lb = u32(buf, o + 4) | (u16(buf, o + 8) << 32)
+                if 1 <= lb < BLOCKS:
+                    tree.append(lb)
+                    rec(blk(lb), 0, "%s 索引块" % where)
+
+    rec(ih, 0, "inode %d" % ino)
+    return exts, tree
+
+
+# ---------------- 引用块集合（与 EXT4BASE 的 BITMAP 段同口径）与在用 inode ----------------
+alloc = []
+for g in range(NGROUPS):
+    if gds[g]["fl"] & 0x1:
+        continue        # INODE_UNINIT 组：inode 位图未初始化，无在用 inode
+    ibm = blk(gds[g]["ib"])
+    for i in range(IPG):
+        if (ibm[i >> 3] >> (i & 7)) & 1:
+            alloc.append(g * IPG + i + 1)
+
+used = set()
+for g in range(NGROUPS):
+    if is_sparse(g):
+        base = g * BPG
+        used.add(base)
+        used.add(base + 1)
+        used.update(range(base + 2, base + 2 + RSVD_GDT))
+for g in range(NGROUPS):
+    G = gds[g]
+    used.add(G["bb"])
+    used.add(G["ib"])
+    used.update(range(G["it"], G["it"] + ITBL))
+used = set(b for b in used if 0 <= b < BLOCKS)
+
+exts_by_ino = {}
+for ino in alloc:
+    x = inode_bytes(ino)
+    mode, flags = u16(x, 0), u32(x, 0x20)
+    if ino == 7:
+        dind = u32(x, 0x5C)     # i_block[13]：resize inode 的双间接块
+        if 0 < dind < BLOCKS:
+            used.add(dind)
+        continue
+    if ino == 8:
+        exts8, tree8 = walk_extents(x, 8)
+        exts_by_ino[8] = exts8
+        for tb in tree8:
+            used.add(tb)
+        for eb, el, st, unw in exts8:
+            used.update(range(st, min(st + el, BLOCKS)))
+        continue
+    if mode == 0:
+        continue
+    if flags & 0x80000:
+        exts, tree = walk_extents(x, ino)
+        exts_by_ino[ino] = exts
+        for tb in tree:
+            used.add(tb)
+        for eb, el, st, unw in exts:
+            used.update(range(st, min(st + el, BLOCKS)))
+    acl = u32(x, 0x68) | (u16(x, 0x76) << 32)
+    if 0 < acl < BLOCKS:
+        used.add(acl)
+
+# ---------------- FREE：空闲块（未分配空间）逐块全零 ----------------
+ST["used"] = len(used)
+for b in range(BLOCKS):
+    if b in used:
+        continue
+    ST["free"] += 1
+    g = b // BPG
+    uflag = gds[g]["fl"] & 0x2
+    if uflag:
+        ST["free_uninit"] += 1
+    else:
+        ST["free_init"] += 1
+    if mm[b * S:(b + 1) * S] != ZERO:
+        nz, first = nz_count(mm[b * S:(b + 1) * S])
+        add("FREE", "p2 空闲块 %d（组 %d，%s）非零：%d 字节非零（首偏移 +%d = 0x%02X）—— 未分配空间残留旧数据（未清零）"
+            % (b, g, "BLOCK_UNINIT 组" if uflag else "已初始化位图组", nz, first, mm[b * S + first]))
+
+# ---------------- JOURNAL：journal 正文块 1..16383 全零 ----------------
+JEXT = 16384
+exts8 = exts_by_ino.get(8)
+if (not exts8 or len(exts8) != 1 or exts8[0][0] != 0 or exts8[0][1] != JEXT or exts8[0][3]):
+    add("JOURNAL", "p2 journal（inode 8）布局不符合零残留基线：extent 数=%d 摘要=%s（期望逻辑 0..16383 单 extent、%d 块）"
+        % (len(exts8 or []), [(e[0], e[1], e[3]) for e in (exts8 or [])][:4], JEXT))
+else:
+    jstart = exts8[0][2]
+    ST["jstart"] = jstart
+    if jstart + JEXT > BLOCKS:
+        add("JOURNAL", "p2 journal 起始块 %d + %d 块越界（≥ %d）" % (jstart, JEXT, BLOCKS))
+    else:
+        for k in range(1, JEXT):
+            off = (jstart + k) * S
+            if mm[off:off + S] != ZERO:
+                nz, first = nz_count(mm[off:off + S])
+                ST["jnl"] += 1
+                add("JOURNAL", "p2 journal 正文块 %d（journal 内第 %d 块，物理块 %d）非零：%d 字节非零（首偏移 +%d = 0x%02X）—— 日志正文残留旧事务数据"
+                    % (k, k, jstart + k, nz, first, mm[off + first]))
+
+# ---------------- ITABLE：inode 表未用槽全零 ----------------
+for g in range(NGROUPS):
+    G = gds[g]
+    if G["fl"] & 0x1:
+        ST["iun_g"] += 1
+        for k in range(ITBL):
+            b = G["it"] + k
+            if blk(b) != ZERO:
+                off = b * S
+                nz, first = nz_count(mm[off:off + S])
+                add("ITABLE", "p2 INODE_UNINIT 组 %d 的 inode 表块 %d（组内第 %d/%d 块）非零：%d 字节非零（首偏移 +%d = 0x%02X）—— 未初始化 inode 表残留旧数据"
+                    % (g, b, k + 1, ITBL, nz, first, mm[off + first]))
+        ST["iun_blk"] += ITBL
+    else:
+        ibm = blk(G["ib"])
+        for i in range(IPG):
+            if (ibm[i >> 3] >> (i & 7)) & 1:
+                continue
+            ino = g * IPG + i + 1
+            slot = rd(G["it"] * S + i * ISIZE, ISIZE)
+            ST["un_slots"] += 1
+            if slot != b"\0" * ISIZE:
+                nz, first = nz_count(slot)
+                add("ITABLE", "p2 inode 表未用槽（组 %d inode %d，槽 #%d/%d）非零：%d/256 字节非零（首偏移 +%d = 0x%02X）—— 未分配 inode 槽残留旧 inode 数据"
+                    % (g, ino, i + 1, IPG, nz, first, slot[first]))
+
+
+# ---------------- SLACK：文件末块 i_size 之后尾隙 + 目录块空槽/名字填充全零 ----------------
+def find_phys(exts, lb):
+    for eb, el, st, unw in exts:
+        if eb <= lb < eb + el:
+            return st + (lb - eb)
+    return None
+
+
+for ino in alloc:
+    x = inode_bytes(ino)
+    mode, flags = u16(x, 0), u32(x, 0x20)
+    size = u32(x, 4) | (u32(x, 0x6C) << 32)
+    if ino in (7, 8) or mode == 0 or not (flags & 0x80000):
+        continue
+    ft = mode & 0xF000
+    exts = exts_by_ino.get(ino, [])
+    if ft == 0x8000:
+        rem = size % S
+        if rem == 0:
+            ST["faligned"] += 1
+            ST["faligned_inos"].append(ino)
+            continue
+        lb = size // S
+        pb = find_phys(exts, lb)
+        if pb is None or pb >= BLOCKS:
+            add("SLACK", "p2 文件 inode %d 末块（逻辑块 %d）找不到 extent 映射 —— 无法核对尾隙" % (ino, lb))
+            continue
+        ST["ftail_n"] += 1
+        ST["ftail_b"] += S - rem
+        ST["ftail_inos"].append(ino)
+        tail = mm[pb * S + rem:pb * S + S]
+        if tail != b"\0" * (S - rem):
+            nz, first = nz_count(tail)
+            add("SLACK", "p2 文件 inode %d（i_size=%d，末块 %d）尾隙非零：i_size 之后 %d B 中有 %d 字节非零（首偏移 +%d = 0x%02X）—— 块尾残留旧数据"
+                % (ino, size, pb, S - rem, nz, first, tail[first]))
+    elif ft == 0x4000:
+        for eb, el, st, unw in exts:
+            for k in range(el):
+                b = st + k
+                bl = blk(b)
+                ST["dirblk"] += 1
+                pos, trail = 0, 0
+                while pos < S:
+                    e_ino, rl, nl, ftt = struct.unpack_from("<IHBB", bl, pos)
+                    if pos == S - 12 and e_ino == 0 and rl == 12 and nl == 0 and ftt == 0xDE:
+                        trail = 1
+                        break
+                    if rl < 8 or rl % 4 or pos + rl > S:
+                        break
+                    if e_ino == 0:
+                        ST["dirempty"] += 1
+                        payload = bl[pos + 8:pos + rl]
+                        if nl != 0 or ftt != 0:
+                            add("SLACK", "p2 目录 inode %d 块 %d 偏移 %d 空槽（ino=0）name_len=%d file_type=%d，期望 0/0 —— 目录空槽结构异常" % (ino, b, pos, nl, ftt))
+                        elif payload != b"\0" * len(payload):
+                            nz, first = nz_count(payload)
+                            add("SLACK", "p2 目录 inode %d 块 %d 空槽（ino=0，rec_len=%d）负载非零：%d 字节（首偏移 +%d = 0x%02X）—— 目录块空槽残留旧数据"
+                                % (ino, b, rl, nz, pos + 8 + first, payload[first]))
+                        ST["dirpad"] += len(payload)
+                    else:
+                        ST["dirlive"] += 1
+                        if nl > rl - 8:
+                            add("SLACK", "p2 目录 inode %d 块 %d 偏移 %d 目录项 name_len=%d > rec_len−8=%d —— 目录项结构异常" % (ino, b, pos, nl, rl - 8))
+                        else:
+                            pad = bl[pos + 8 + nl:pos + rl]
+                            if pad != b"\0" * len(pad):
+                                nz, first = nz_count(pad)
+                                add("SLACK", "p2 目录 inode %d 块 %d 偏移 %d 目录项（ino %d，name=%r）名字后填充非零：%d 字节（首偏移 +%d = 0x%02X）—— 目录块填充残留旧数据"
+                                    % (ino, b, pos, e_ino, bl[pos + 8:pos + 8 + nl][:24], nz, pos + 8 + nl + first, pad[first]))
+                            ST["dirpad"] += len(pad)
+                    pos += rl
+                if not trail:
+                    add("SLACK", "p2 目录 inode %d 块 %d 末尾 12 B tail（ino=0/rec_len=12/name_len=0/file_type=0xDE）缺失或结构异常 —— 目录块尾未按定型格式收口" % (ino, b))
+
+# ---------------- OK 文案 ----------------
+if not F["FREE"]:
+    OKM["FREE"] = ("p2 空闲空间全零（零残留基线）：%d 个空闲块（= %d 块 − 已用 %d 块：已初始化位图组 %d + BLOCK_UNINIT 组 %d）逐块 4096 B、共 %d B（%.3f GiB）全零 —— 未分配块无旧文件/旧载荷残留"
+                   % (ST["free"], BLOCKS, ST["used"], ST["free_init"], ST["free_uninit"], ST["free"] * S, ST["free"] * S / 1024.0 ** 3))
+if not F["JOURNAL"]:
+    OKM["JOURNAL"] = ("p2 journal 数据区全零：inode 8 日志 %d 块（起始块 %d）中除块 0（JBD2 超级块，D1115 已核）外其余 %d 块（%d B = 64 MiB − 4 KiB）逐块 4096 B 全零 —— 无旧事务/日志正文残留"
+                      % (JEXT, ST["jstart"], JEXT - 1, (JEXT - 1) * S))
+if not F["ITABLE"]:
+    OKM["ITABLE"] = ("p2 inode 表未用槽全零：已初始化 inode 位图下未分配的 %d 个 inode 槽（每槽 %d B，共 %d B）+ %d 个 INODE_UNINIT 组的 inode 表 %d 块（%d 块/组 × %d，共 %d B = %d MiB）逐字节全零 —— 未分配 inode 槽/未初始化 inode 表无旧 inode 残留"
+                     % (ST["un_slots"], ISIZE, ST["un_slots"] * ISIZE, ST["iun_g"], ST["iun_blk"], ITBL, ST["iun_g"],
+                        ST["iun_blk"] * S, ST["iun_blk"] * S // (1024 * 1024)))
+if not F["SLACK"]:
+    OKM["SLACK"] = ("p2 块尾与目录空字节全零：%d 个非整块文件（inode %s）末块 i_size 之后共 %d B 尾隙全零（另 %d 个文件 inode %s i_size 为 4096 整数倍无尾隙）；"
+                    "%d 个目录块（inode 2/11/13/20）中 %d 个零 inode 空槽负载 + %d 个在用目录项名字后填充共 %d B 全零、每块末 12 B tail 结构正确 —— 无块尾/目录残余"
+                    % (ST["ftail_n"], "/".join(str(x) for x in ST["ftail_inos"]), ST["ftail_b"], ST["faligned"],
+                       "/".join(str(x) for x in ST["faligned_inos"]), ST["dirblk"], ST["dirempty"], ST["dirlive"], ST["dirpad"]))
+
+finish()
+PY
+while IFS=$'\t' read -r kind msg; do
+    case "$kind" in
+        FAIL) bad "$msg" ;;
+        OK) ok "$msg" ;;
+    esac
+done < "$ZRESID_REPORT"
 
 if [ "$FSCK" = 1 ]; then
     if FSCK_OUT=$(e2fsck -fn "$TMP/p2.ext4" 2>&1); then
