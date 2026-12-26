@@ -22,6 +22,13 @@
 # 镜像、/policy/partition.json、/SHA256SUMS（外加 mke2fs 自动建的 /lost+found）；旧版只按点名路径读内容，
 # p2 里多出来的旧构建残留/备份/额外目录（如 /images/efi.img.old、/backup/）不会被发现——本版用 debugfs
 # 递归枚举 p2 全树，逐路径核对缺失、多余、类型（file/dir/symlink）。
+# D1113 起再核对「GPT 布局基线」：共享校验器只验证 GPT 结构性自洽（CRC、主备一致、范围合法），
+# 不验证 GPT 是否等于当前 mkusb_gpt.py 的确定性产物：磁盘 GUID（"SHUYUANOSDISK001"）、分区唯一
+# GUID（…0001/…0002）、分区名（EFI / SHUYUAN_PAYLOAD）、属性 0、p1 首 LBA 2048（1 MiB 对齐）、
+# p1/p2 相邻、p2 末 LBA = 总扇区−34、可用区 34..p2_last、主表 LBA 2、备表 LBA 总扇区−33、MBR
+# 唯一 0xEE 表项（起始 LBA 1、扇区数 总扇区−1、其余 3 项零、0..445 零、55AA），以及两段间隙
+# 零填充（LBA 34..2048 与 p1 FAT 文件系统尾到 p2 首）——旧构建器/别的工具产出的「结构合法但
+# 元数据不同」的镜像旧版全绿放行，本版按 mkusb_gpt.py 的构造公式逐字段 + 整段逐字节核对。
 #
 # 环境变量（与 build-install-usb-image.sh 同风格；显式空值视为错误）：
 #   IMAGE        正式安装 U 盘镜像（默认 $REPO_ROOT/release/installer/shuyuan-install-usb.img）
@@ -272,6 +279,274 @@ for v in P1_OFF P1_BYTES P2_OFF P2_BYTES; do
     esac
 done
 ok "GPT 分区：p1 ESP @$P1_OFF ($P1_BYTES B)，p2 payload @$P2_OFF ($P2_BYTES B)"
+
+# ---- GPT 布局基线（D1113）----
+# 共享校验器只验证 GPT 结构性自洽；这里按 mkusb_gpt.py 的构造公式核对整层「构建器确定性元数据」：
+# 几何、主/备头、两个分区项、MBR、以及元数据区外的两段间隙零填充（LBA 34..2048；p1 FAT 文件系统尾到 p2 首）。
+GPTBASE_REPORT="$TMP/gpt-baseline.report"
+python3 - "$IMAGE" "$GPTBASE_REPORT" <<'PY' || die "GPT 布局基线核对脚本失败"
+import os, struct, sys, uuid
+
+img, out = sys.argv[1], sys.argv[2]
+S = 512
+total = os.stat(img).st_size // S
+if total < 68:
+    sys.exit("镜像过小（%d 扇区），无法核对 GPT 布局基线" % total)
+
+f = open(img, "rb")
+
+
+def rd(off, n):
+    f.seek(off)
+    b = f.read(n)
+    if len(b) != n:
+        sys.exit("读取镜像元数据越界: off=%d len=%d" % (off, n))
+    return b
+
+
+mbr = rd(0, S)
+h1 = rd(S, S)
+ents = rd(2 * S, 128 * 128)
+h2 = rd((total - 1) * S, S)
+bents = rd((total - 33) * S, 128 * 128)
+
+ESP_TYPE = uuid.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B").bytes_le
+LNX_TYPE = uuid.UUID("0FC63DAF-8483-4772-8E79-3D69D8477DE4").bytes_le
+DISK_GUID = uuid.UUID("53485559-5541-4E4F-5344-49534B303031").bytes_le
+UNIQ_ESP = uuid.UUID(int=0x53590000000000000000000000000001).bytes_le
+UNIQ_PAY = uuid.UUID(int=0x53590000000000000000000000000002).bytes_le
+
+
+def u32(b, o):
+    return struct.unpack_from("<I", b, o)[0]
+
+
+def u64(b, o):
+    return struct.unpack_from("<Q", b, o)[0]
+
+
+def gs(b):
+    return str(uuid.UUID(bytes_le=b))
+
+
+def hdr(b):
+    return {"rev": u32(b, 8), "hsz": u32(b, 12), "crc": u32(b, 16), "my": u64(b, 24),
+            "alt": u64(b, 32), "fu": u64(b, 40), "lu": u64(b, 48), "disk": b[56:72],
+            "ent": u64(b, 72), "num": u32(b, 80), "esz": u32(b, 84), "ecrc": u32(b, 88)}
+
+
+H1 = hdr(h1)
+H2 = hdr(h2)
+E = [ents[i * 128:(i + 1) * 128] for i in range(128)]
+
+
+def nm(e):
+    return e[56:128].decode("utf-16-le", "replace").split("\x00", 1)[0]
+
+
+p1f, p1l = u64(E[0], 32), u64(E[0], 40)
+p2f, p2l = u64(E[1], 32), u64(E[1], 40)
+p1s = p1l - p1f + 1
+p2s = p2l - p2f + 1
+
+F = {"GEO": [], "HDR": [], "ENT": [], "MBR": [], "PAD": []}
+
+
+def fail(cat, msg):
+    F[cat].append(msg)
+
+
+# ---- 几何：mkusb_gpt.py geometry() ----
+if p1f != 2048:
+    fail("GEO", "GPT p1 首 LBA 是 %d，mkusb_gpt.py 固定为 2048（1 MiB 对齐）" % p1f)
+elif p1s % 2048 != 0:
+    fail("GEO", "GPT p1 大小 %d 扇区不是 2048 扇区（1 MiB）的整数倍" % p1s)
+if p2f != p1l + 1:
+    fail("GEO", "GPT p2 首 LBA %d 与 p1 末 LBA %d 不相邻（mkusb_gpt.py 令 p2_first = p1_last + 1）" % (p2f, p1l))
+if p2s <= 0 or p2s % 2048 != 0:
+    fail("GEO", "GPT p2 大小 %d 扇区不是 2048 扇区（1 MiB）的整数倍" % p2s)
+if p2l != total - 34:
+    fail("GEO", "GPT p2 末 LBA %d ≠ 总扇区 %d − 34（镜像尾部应为 32 扇区备份分区表 + 1 扇区备份头）" % (p2l, total))
+if H1["fu"] != 34 or H2["fu"] != 34:
+    fail("GEO", "GPT firstUsableLBA 主头 %d / 备头 %d，期望 34（主分区表 LBA 2 起 32 扇区之后）" % (H1["fu"], H2["fu"]))
+if H1["lu"] != p2l or H2["lu"] != p2l:
+    fail("GEO", "GPT lastUsableLBA 主头 %d / 备头 %d，期望 p2 末 LBA %d（mkusb_gpt.py 令 last_usable = p2_last）" % (H1["lu"], H2["lu"], p2l))
+if H1["ent"] != 2:
+    fail("GEO", "GPT 主分区表 LBA 是 %d，期望 2" % H1["ent"])
+if H2["ent"] != total - 33:
+    fail("GEO", "GPT 备份分区表 LBA 是 %d，期望 总扇区−33 = %d" % (H2["ent"], total - 33))
+
+# ---- GPT 主/备头 ----
+if H1["rev"] != 0x00010000 or H2["rev"] != 0x00010000:
+    fail("HDR", "GPT 头 revision 主头 0x%08x / 备头 0x%08x，期望 0x00010000" % (H1["rev"], H2["rev"]))
+if H1["hsz"] != 92 or H2["hsz"] != 92:
+    fail("HDR", "GPT headerSize 主头 %d / 备头 %d，期望 92" % (H1["hsz"], H2["hsz"]))
+if any(h1[20:24]) or any(h2[20:24]):
+    fail("HDR", "GPT 头 reserved 字段非零（主头 %d 字节 / 备头 %d 字节），期望全零" % (
+        sum(1 for x in h1[20:24] if x), sum(1 for x in h2[20:24] if x)))
+if any(h1[92:]) or any(h2[92:]):
+    fail("HDR", "GPT 头 92..511 填充区非零（主头 %d 字节 / 备头 %d 字节），期望全零" % (
+        sum(1 for x in h1[92:] if x), sum(1 for x in h2[92:] if x)))
+if H1["disk"] != DISK_GUID or H2["disk"] != DISK_GUID:
+    fail("HDR", "GPT 磁盘 GUID 主头 %s / 备头 %s，期望 mkusb_gpt.py 固定值 53485559-5541-4E4F-5344-49534B303031（\"SHUYUANOSDISK001\"）" % (
+        gs(H1["disk"]), gs(H2["disk"])))
+if H1["my"] != 1 or H1["alt"] != total - 1:
+    fail("HDR", "GPT 主头 MyLBA/AlternateLBA = %d/%d，期望 1/%d" % (H1["my"], H1["alt"], total - 1))
+if H2["my"] != total - 1 or H2["alt"] != 1:
+    fail("HDR", "GPT 备头 MyLBA/AlternateLBA = %d/%d，期望 %d/1" % (H2["my"], H2["alt"], total - 1))
+if H1["num"] != 128 or H2["num"] != 128:
+    fail("HDR", "GPT 分区项数量 主头 %d / 备头 %d，期望 128" % (H1["num"], H2["num"]))
+if H1["esz"] != 128 or H2["esz"] != 128:
+    fail("HDR", "GPT 分区项大小 主头 %d / 备头 %d，期望 128" % (H1["esz"], H2["esz"]))
+
+# ---- GPT 分区项 ----
+exp_p1l = 2048 + p1s - 1
+exp_p2f = exp_p1l + 1
+exp_p2l = total - 34
+
+
+def chk_part(idx, label, tguid, uguid, want_name, first, last):
+    e = E[idx]
+    if e[:16] != tguid:
+        fail("ENT", "GPT entry%d（%s）类型 GUID 是 %s，期望 %s" % (idx, label, gs(e[:16]), gs(tguid)))
+    if e[16:32] != uguid:
+        fail("ENT", "GPT entry%d（%s）唯一 GUID 是 %s，期望 mkusb_gpt.py 固定值 %s" % (idx, label, gs(e[16:32]), gs(uguid)))
+    a_first, a_last, attrs = u64(e, 32), u64(e, 40), u64(e, 48)
+    if a_first != first or a_last != last:
+        fail("ENT", "GPT entry%d（%s）LBA 范围 %d..%d，期望 %d..%d" % (idx, label, a_first, a_last, first, last))
+    if attrs != 0:
+        fail("ENT", "GPT entry%d（%s）属性位 0x%x 非零，期望 0" % (idx, label, attrs))
+    got = nm(e)
+    if got != want_name:
+        fail("ENT", "GPT entry%d 分区名是「%s」，期望「%s」" % (idx, got, want_name))
+    enc = want_name.encode("utf-16-le")
+    pad = e[56 + len(enc):128]
+    if any(pad):
+        fail("ENT", "GPT entry%d 分区名填充区非零（「%s」之后 %d 字节非零），期望全零" % (idx, want_name, sum(1 for x in pad if x)))
+
+
+chk_part(0, "ESP", ESP_TYPE, UNIQ_ESP, "EFI", 2048, exp_p1l)
+chk_part(1, "payload", LNX_TYPE, UNIQ_PAY, "SHUYUAN_PAYLOAD", exp_p2f, exp_p2l)
+
+unused = [i for i in range(2, 128) if any(E[i])]
+if unused:
+    fail("ENT", "GPT 未用分区项 2..128 有 %d 项非零（首个 entry%d），期望全零（mkusb_gpt.py 只写 entry0/entry1）" % (
+        len(unused), unused[0]))
+
+
+def build_ent(name, tguid, uguid, first, last):
+    e = bytearray(128)
+    e[0:16] = tguid
+    e[16:32] = uguid
+    struct.pack_into("<QQQ", e, 32, first, last, 0)
+    enc = name.encode("utf-16-le")
+    e[56:56 + len(enc)] = enc
+    return bytes(e)
+
+
+exp_ents = (build_ent("EFI", ESP_TYPE, UNIQ_ESP, 2048, exp_p1l)
+            + build_ent("SHUYUAN_PAYLOAD", LNX_TYPE, UNIQ_PAY, exp_p2f, exp_p2l)
+            + bytes(126 * 128))
+if not F["ENT"] and ents != exp_ents:
+    fail("ENT", "GPT 主分区表 != mkusb_gpt.py 重算结果（存在未归类的字节差异）")
+if not F["ENT"] and bents != exp_ents:
+    fail("ENT", "GPT 备份分区表 != mkusb_gpt.py 重算结果（存在未归类的字节差异）")
+
+# ---- MBR ----
+exp_mbr = bytearray(512)
+exp_mbr[446:462] = bytes([0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF]) + struct.pack("<II", 1, min(total - 1, 0xFFFFFFFF))
+exp_mbr[510:512] = b"\x55\xaa"
+exp_mbr = bytes(exp_mbr)
+if mbr[:446] != bytes(446):
+    fail("MBR", "MBR 引导代码区 0..445 有 %d 字节非零，期望全零（mkusb_gpt.py 不写引导代码）" % sum(1 for x in mbr[:446] if x))
+if mbr[446:510] != exp_mbr[446:510]:
+    diffs = []
+    for i in range(4):
+        a = mbr[446 + 16 * i:446 + 16 * (i + 1)]
+        b = exp_mbr[446 + 16 * i:446 + 16 * (i + 1)]
+        if a != b:
+            diffs.append("entry%d 实际 %s 期望 %s" % (i, a.hex(), b.hex()))
+    fail("MBR", "MBR 保护分区表 446..509 与 mkusb_gpt.py 不符（期望唯一 0xEE 表项：起始 LBA 1、扇区数 %d = 总扇区−1、CHS 00/02/00→FF/FF/FF，其余 3 项全零）：%s" % (
+        total - 1, "；".join(diffs)))
+if mbr[510:512] != b"\x55\xaa":
+    fail("MBR", "MBR 尾签名是 %s，期望 55aa" % mbr[510:512].hex())
+if not F["MBR"] and mbr != exp_mbr:
+    fail("MBR", "MBR != mkusb_gpt.py 重算结果（存在未归类的字节差异）")
+
+# ---- 间隙零填充 ----
+def scan_zero(off, n):
+    nz = 0
+    first = None
+    done = 0
+    while done < n:
+        f.seek(off + done)
+        b = f.read(min(8 << 20, n - done))
+        if not b:
+            break
+        if b.count(0) != len(b):
+            for i, x in enumerate(b):
+                if x:
+                    nz += 1
+                    if first is None:
+                        first = off + done + i
+        done += len(b)
+    return nz, first
+
+
+gap_off, gap_len = 34 * S, (2048 - 34) * S
+nz, first = scan_zero(gap_off, gap_len)
+if nz:
+    fail("PAD", "GPT 间隙 LBA 34..2048（偏移 %d..%d，%d B）有 %d 字节非零（首个在偏移 %d）—— mkusb_gpt.py 产物该段应全零" % (
+        gap_off, gap_off + gap_len - 1, gap_len, nz, first))
+
+p1_off = 2048 * S
+bpb = rd(p1_off, S)
+bps = struct.unpack_from("<H", bpb, 11)[0]
+tot16 = struct.unpack_from("<H", bpb, 19)[0]
+tot32 = struct.unpack_from("<I", bpb, 32)[0]
+fs_sectors = tot16 if tot16 else tot32
+fs_bytes = fs_sectors * bps
+p2_off = p2f * S
+if bps == 0 or fs_bytes <= 0 or p1_off + fs_bytes > p2_off:
+    fail("PAD", "无法从 p1 的 FAT BPB 算出文件系统大小（bps=%d fs_sectors=%d → %d B；p1 末偏移 %d），p1 尾零填充未核对" % (
+        bps, fs_sectors, fs_bytes, p2_off))
+else:
+    tail_off = p1_off + fs_bytes
+    tail_len = p2_off - tail_off
+    nz2, first2 = scan_zero(tail_off, tail_len)
+    if nz2:
+        fail("PAD", "p1 分区 FAT 文件系统尾到 p2 首（偏移 %d..%d，%d B = %d MiB）有 %d 字节非零（首个在偏移 %d）—— mkusb_gpt.py 产物该段应全零" % (
+            tail_off, p2_off - 1, tail_len, tail_len // (1 << 20), nz2, first2))
+
+lines = []
+for cat in ("GEO", "HDR", "ENT", "MBR", "PAD"):
+    for m in F[cat]:
+        lines.append("FAIL\t" + m)
+if not F["GEO"]:
+    lines.append("OK\tGPT 几何 == mkusb_gpt.py：p1 首 LBA 2048、p1 末 LBA %d、p2 首 LBA %d（与 p1 相邻）、p2 末 LBA %d = 总扇区 %d − 34（p1 %d MiB / p2 %d MiB）、可用区 34..%d、主表 LBA 2、备表 LBA %d" % (
+        p1l, p2f, p2l, total, p1s // 2048, p2s // 2048, p2l, total - 33))
+if not F["HDR"]:
+    lines.append("OK\tGPT 主/备头 == mkusb_gpt.py：revision 0x00010000、headerSize 92、92..511 填充全零、磁盘 GUID 53485559-5541-4E4F-5344-49534B303031（\"SHUYUANOSDISK001\"）、128 项 × 128 B、主头 CRC 0x%08X / 备头 CRC 0x%08X" % (
+        H1["crc"], H2["crc"]))
+if not F["ENT"]:
+    lines.append("OK\tGPT 分区项 == mkusb_gpt.py：entry0 ESP 类型 + 唯一 GUID 53590000-0000-0000-0000-000000000001 + 名「EFI」+ 属性 0 + LBA %d..%d；entry1 Linux 类型 + 唯一 GUID 53590000-0000-0000-0000-000000000002 + 名「SHUYUAN_PAYLOAD」+ 属性 0 + LBA %d..%d；未用 126 项全零" % (
+        2048, exp_p1l, exp_p2f, exp_p2l))
+if not F["MBR"]:
+    lines.append("OK\tMBR == mkusb_gpt.py：0..445 全零 + 唯一 0xEE 保护表项（起始 LBA 1、扇区数 %d = 总扇区−1、CHS 00/02/00→FF/FF/FF）+ 其余 3 项全零 + 55AA" % (total - 1))
+if not F["PAD"]:
+    lines.append("OK\tGPT 元数据区外间隙零填充：LBA 34..2048 共 %d B + p1 FAT 文件系统尾（偏移 %d）到 p2 首（偏移 %d）共 %d B（%d MiB）全部为 0" % (
+        gap_len, 2048 * S + fs_bytes, p2_off, p2_off - (2048 * S + fs_bytes), (p2_off - (2048 * S + fs_bytes)) // (1 << 20)))
+nfail = sum(len(F[c]) for c in F)
+lines.append("SUMMARY\t%d\t%d" % (nfail, len(lines) - nfail))
+with open(out, "w", encoding="utf-8") as fo:
+    fo.write("\n".join(lines) + "\n")
+PY
+while IFS=$'\t' read -r kind msg; do
+    case "$kind" in
+        FAIL) bad "$msg" ;;
+        OK) ok "$msg" ;;
+    esac
+done < "$GPTBASE_REPORT"
 
 # ---- ESP（p1）内容新鲜度 ----
 ESP_SPEC="$IMAGE@@$P1_OFF"
