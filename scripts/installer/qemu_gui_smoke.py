@@ -47,6 +47,18 @@ confirm 幕重启后由新前端按 /run/sy-ui.state 重绘确认页，Enter 仍
   随后在失败幕按 Enter（默认焦点【重新检测】）验证 option=redetect → init.sh exec /init 重新检测
   回到 disks 幕并再次失败；再 Tab 到【安全退出】按 Enter 验证 option=exit → user chose safe exit
   → QEMU 掉电退出。该模式不安装、不跑 stage2。
+
+可选 --multi-disk-check（图形多盘分支，与 --small-disk-check / --4kn-check / --ui-kill-* 互斥）：
+  接入两枚等大的空白 NVMe：nvme0=诱饵（不会被选）→ /dev/nvme0n1，nvme1=目标 → /dev/nvme1n1
+  （与 qemu_install_smoke.py --multi-disk 同盘序）。多盘不允许猜盘：disks 幕列出两张候选盘卡 + 锁定
+  「安装 U 盘」行（SY_UI_STATE scene=disks target=0 progress=0 disks=3，无默认选中）。未选盘时按 Enter（默认焦点【刷新】）只触发
+  refresh 重新探测（不产生选择）；Tab 跳过被禁用的【一键立国】落到【细看疆界】，Enter 只开详情浮层，
+  不发 install。鼠标点第二张盘卡 → select=1 → selected target (ui click): /dev/nvme1n1、target=2；
+  鼠标点【一键立国】→ 容量预检 → 确认幕（内置硬盘 2）→ 键盘 Enter（默认焦点【止 / 返回】）只取消，
+  回到 disks 幕且选择被清空（target 回到 0）；再次点选第二张盘才可再进确认幕，鼠标点【准 / 继续】
+  → 装到 /dev/nvme1n1（sy-efi-grub 把 grub.cfg 的 nvme0n1 等长改写成 nvme1n1）→ done → Tab+Enter
+  立即重启 → SY_REBOOT_REQUESTED device=/dev/nvme1n1。宿主侧验 target 盘（inspect_target_image
+  nvme1n1）、诱饵盘整盘全零未写，stage2 以同样双盘盘序启动并到达二阶段 init（nvme1n1p2/p3/p7）。
 """
 import argparse
 import json
@@ -330,38 +342,142 @@ def log_button_center(w=SCREEN_W, h=SCREEN_H):
     return x0 + lw // 2, y0 + (px + 10) // 2
 
 
-def build_stage1_args(usb, target, sock_path, fourkn=False):
-    nvme = "nvme,drive=nvme0,serial=syos0001"
-    if fourkn:
-        # QEMU nvme 支持 logical_block_size=4096：让内核看到 4Kn 命名空间（同 qemu_install_smoke.py --4kn-check）。
-        nvme += ",logical_block_size=4096,physical_block_size=4096"
-    return [
+# sy-yingshi-ui.c text_width_px(): per glyph adv * px / line (integer division).
+# The atlas (sy-yingshi-font.h) stores full-width CJK advance 30 in the 30 px small table
+# (SMALL_LINE=46) and 54 in the 54 px large table (LARGE_LINE=82); all UI labels mirrored
+# below are pure CJK, so one advance value covers every glyph of the label.
+UI_SMALL_LINE = 46
+UI_LARGE_LINE = 82
+UI_ADV_SMALL = 30
+UI_ADV_LARGE = 54
+
+
+def ui_text_width(label, px):
+    """Mirror sy-yingshi-ui.c text_width_px() for the all-CJK labels used by the disks scene."""
+    if px >= 38:
+        return sum(UI_ADV_LARGE * px // UI_LARGE_LINE for _ in label)
+    return sum(UI_ADV_SMALL * px // UI_SMALL_LINE for _ in label)
+
+
+def disks_layout(n_disks, w=SCREEN_W, h=SCREEN_H):
+    """Mirror sy-yingshi-ui.c draw_scene_disks() + layout_build() geometry for the disks scene.
+
+    Returns {"cards": [(x0, y0, x1, y1), ...], "refresh": rect, "install": rect, "detail": rect}.
+    Verified against D1091/D1092 1280x800 screenshots: 刷新 [887,1029], 一键立国 [1045,1200] at
+    y 667..726, 细看疆界 [105,167] at y 552..582, single-disk card y 294..408."""
+    M = w // 16
+    px0, py0, px1, py1 = M, h * 33 // 100, w - M, h * 76 // 100
+    pad = h // 32
+    compact = n_disks >= 5
+    bottom_reserve = h // 20 if compact else h // 16
+    gap = h // 120 if compact else h // 80
+    cards = []
+    if n_disks > 0:
+        avail = (py1 - py0) - pad * 2 - bottom_reserve - gap * (n_disks - 1)
+        ch = avail // n_disks
+        ch = min(ch, h // 7)
+        ch = max(ch, h // 13)
+        total = ch * n_disks + gap * (n_disks - 1)
+        y = py0 + (py1 - py0 - bottom_reserve - total) // 2 + 2
+        for _ in range(n_disks):
+            cards.append((px0 + pad, y, px1 - pad, y + ch))
+            y += ch + gap
+    # layout_buttons_row(ids={刷新, 一键立国}, ybtn, align_right=1): widths from text + w/14, floor w/9.
+    btn_px = max(18, min(28, h // 30))
+    m = w // 16
+    gapx = w // 80
+    widths = []
+    for label in ("刷新", "一键立国"):
+        bw = ui_text_width(label, btn_px) + w // 14
+        if bw < w // 9:
+            bw = w // 9
+        widths.append(bw)
+    total = widths[0] + widths[1] + gapx
+    x = w - m - total
+    bh = max(38, btn_px + h // 24)
+    ybtn = h - h // 6
+    refresh = (x, ybtn, x + widths[0], ybtn + bh)
+    install = (x + widths[0] + gapx, ybtn, x + total, ybtn + bh)
+    spx = max(13, min(21, h // 44))
+    d_y0 = h * 74 // 100 - bottom_reserve + (bottom_reserve - (spx + 12)) // 2
+    d_x0 = px0 + pad
+    detail = (d_x0, d_y0, d_x0 + ui_text_width("细看疆界", spx) + 18, d_y0 + spx + 12)
+    return {"cards": cards, "refresh": refresh, "install": install, "detail": detail}
+
+
+def rect_center(rect):
+    return (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
+
+
+def file_all_zero(path, chunk=16 * 1024 * 1024):
+    """True when the whole regular file reads back as NUL bytes (bytes.count runs in C)."""
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(chunk)
+            if not b:
+                return True
+            if b.count(0) != len(b):
+                return False
+
+
+def build_stage1_args(usb, target, sock_path, fourkn=False, decoy=None):
+    args = [
         "-M", "virt", "-smp", "2", "-m", "1024", "-cpu", "la464-loongarch-cpu",
         "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
         "-qmp", "unix:%s,server=on,wait=off" % sock_path,
         "-device", "qemu-xhci,id=xhci",
         "-drive", "if=none,id=usbstick,format=raw,file=" + usb,
         "-device", "usb-storage,drive=usbstick,bus=xhci.0",
-        "-drive", "if=none,id=nvme0,format=raw,file=" + target,
-        "-device", nvme,
+    ]
+    if decoy:
+        # 多盘：nvme0=诱饵（不会选中）→ nvme0n1，nvme1=目标 → nvme1n1（同 qemu_install_smoke.py --multi-disk 盘序）
+        args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + decoy,
+            "-device", "nvme,drive=nvme0,serial=syos0000",
+            "-drive", "if=none,id=nvme1,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme1,serial=syos0001",
+        ]
+    else:
+        nvme = "nvme,drive=nvme0,serial=syos0001"
+        if fourkn:
+            # QEMU nvme 支持 logical_block_size=4096：让内核看到 4Kn 命名空间（同 qemu_install_smoke.py --4kn-check）。
+            nvme += ",logical_block_size=4096,physical_block_size=4096"
+        args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + target,
+            "-device", nvme,
+        ]
+    args += [
         "-device", "bochs-display",
         "-device", "usb-kbd,bus=xhci.0",
         "-device", "usb-tablet,bus=xhci.0",
     ]
+    return args
 
 
-def build_stage2_args(target):
-    return [
+def build_stage2_args(target, decoy=None):
+    args = [
         "-M", "virt", "-smp", "3", "-m", "1024", "-cpu", "la464-loongarch-cpu",
         "-bios", EFI_FW, "-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot",
+    ]
+    if decoy:
+        # 盘序必须与 stage1 相同（nvme0=诱饵、nvme1=目标），目标盘才会枚举成 nvme1n1 与改写后的 grub.cfg 相符。
+        args += [
+            "-drive", "if=none,id=nvme0,format=raw,file=" + decoy,
+            "-device", "nvme,drive=nvme0,serial=syos0000",
+            "-drive", "if=none,id=nvme1,format=raw,file=" + target,
+            "-device", "nvme,drive=nvme1,serial=syos0001",
+        ]
+        return args
+    args += [
         "-drive", "if=none,id=nvme0,format=raw,file=" + target,
         "-device", "nvme,drive=nvme0,serial=syos0001",
     ]
+    return args
 
 
-def run_stage2(target, work_dir, timeout):
+def run_stage2(target, work_dir, timeout, diskname="nvme0n1", decoy=None):
     log_path = os.path.join(work_dir, "stage2.log")
-    args = build_stage2_args(target)
+    args = build_stage2_args(target, decoy=decoy)
     sess = QemuSession(args, log_path, os.path.join(work_dir, "stage2-unused.sock"))
     try:
         reached = sess.wait_for("Start init second stage", timeout)
@@ -371,9 +487,12 @@ def run_stage2(target, work_dir, timeout):
     checks = {
         "kernel_6_6_76": "Linux version 6.6.76" in text,
         "target_grub_or_kernel_loaded": ("Loading Linux" in text) or ("Linux version 6.6.76" in text),
-        "nvme_p2_usr_no_fail": ("nvme0n1p2" in text) and ("Mount device /dev/block/nvme0n1p2 to /usr failed" not in text),
-        "nvme_p3_vendor_no_fail": ("nvme0n1p3" in text) and ("Mount device /dev/block/nvme0n1p3 to /vendor failed" not in text),
-        "nvme_p7_data_no_fail": ("nvme0n1p7" in text) and ("Mount device /dev/block/nvme0n1p7 to /data failed" not in text),
+        "nvme_p2_usr_no_fail": (diskname + "p2" in text) and (
+            "Mount device /dev/block/%sp2 to /usr failed" % diskname not in text),
+        "nvme_p3_vendor_no_fail": (diskname + "p3" in text) and (
+            "Mount device /dev/block/%sp3 to /vendor failed" % diskname not in text),
+        "nvme_p7_data_no_fail": (diskname + "p7" in text) and (
+            "Mount device /dev/block/%sp7 to /data failed" % diskname not in text),
         "second_stage_reached": reached,
     }
     for k, v in checks.items():
@@ -527,6 +646,272 @@ def run_gui_negative(args, usb, work, shots, target, target_bytes, kind):
     return 0
 
 
+def run_gui_multi_disk(args, usb, work, shots, target, decoy, target_bytes):
+    """图形多盘冒烟：两枚 NVMe（诱饵 nvme0 + 目标 nvme1）走完整四幕营室安装。
+
+    多盘不允许猜盘：disks 幕 target=0（【一键立国】禁用）；键盘 Enter 只刷新、Tab+Enter 只翻到
+    【细看疆界】；鼠标点第二张盘卡才 select=1 → target=2；确认幕键盘 Enter（默认焦点【止 / 返回】）
+    只取消 → 重新探测且选择被清空（target 回到 0）；必须重点第二张盘才能再进确认幕；鼠标点【准 / 继续】
+    → 装到 /dev/nvme1n1（grub.cfg 等长改写）→ done → 立即重启；诱饵盘整盘全零未写；
+    stage2 以同样双盘盘序启动并到达二阶段 init（nvme1n1p2/p3/p7）。"""
+    sectors = target_bytes // 512
+    mib = sectors // 2048
+    cand = "candidate target: /dev/%s sectors=%d (%dMiB)"
+    print("GUI multi-disk smoke: usb=%s (%d bytes) target=%s (%.1f GiB) decoy=%s (%.1f GiB)" % (
+        args.usb, usb, target, target_bytes / float(1024 ** 3), decoy, target_bytes / float(1024 ** 3)),
+        flush=True)
+    log_path = os.path.join(work, "stage1.log")
+    sock_path = os.path.join(work, "qmp.sock")
+    sess = QemuSession(build_stage1_args(args.usb, target, sock_path, decoy=decoy), log_path, sock_path)
+    checks = {}
+    fatal = None
+    # UI 卡片数 = 2 枚候选盘 + 1 行锁定的「安装 U 盘」（build_ui_disk_lines 追加 locked 项）→ ndisks=3。
+    # 第 2 张卡（下标 1）才是第二枚候选盘「内置硬盘 2」，下标 2 是锁定的 U 盘行。
+    lay = disks_layout(3)
+    card0, card1 = lay["cards"][0], lay["cards"][1]
+    c1x, c1y = rect_center(card1)
+    bx, by = rect_center(lay["install"])
+    dx, dy = rect_center(lay["detail"])
+    print("mirrored geometry: card0=%s card1=%s 一键立国=%s 细看疆界=%s" % (card0, card1, lay["install"], lay["detail"]),
+          flush=True)
+    try:
+        if not sess.wait_for("GUI mode enabled", 120):
+            fail("installer did not enter GUI mode; serial tail:\n" + sess.serial_tail(40))
+        print("stage1 GUI enabled", flush=True)
+        sess.connect_qmp(15)
+        # 幕一 营室启卷 → 幕二 疆界勘定（payload SHA-256 校验在 TCG 下较慢）
+        if not sess.wait_scene("disks", args.select_timeout):
+            fail("did not reach disks scene in %ss; serial tail:\n%s" % (args.select_timeout, sess.serial_tail(40)))
+        print("scene disks reached (two disks)", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "01-disks-two-disks", "MD2")
+        txt = sess.text()
+        checks["md_both_candidates_logged"] = (
+            (cand % ("nvme0n1", sectors, mib)) in txt and (cand % ("nvme1n1", sectors, mib)) in txt)
+        checks["md_no_default_selected"] = "single NVMe disk default-selected in UI" not in txt
+        checks["md_disks_state_no_selection"] = "SY_UI_STATE scene=disks target=0 progress=0 disks=3" in txt
+        checks["md_no_confirm_before_select"] = ("confirm page shown" not in txt) and ("SY_UI_EVENT install" not in txt)
+
+        # 未选盘：焦点默认在【刷新】，Enter 只触发 refresh 重新探测；绝不能产生选择/进确认幕/开始安装。
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("refresh requested from ui", 20, mark):
+            fail("Enter on disks (default focus 刷新) did not trigger refresh; serial tail:\n" + sess.serial_tail(40))
+        if not sess.wait_for(cand % ("nvme1n1", sectors, mib), 60, mark):
+            fail("refresh did not re-probe target disks; serial tail:\n" + sess.serial_tail(40))
+        time.sleep(0.5)
+        since = sess.text_since(mark)
+        checks["md_refresh_event_logged"] = (
+            "ui disks event: [refresh]" in since) and ("refresh requested from ui" in since)
+        checks["md_refresh_reprobed_both"] = (
+            (cand % ("nvme0n1", sectors, mib)) in since) and ((cand % ("nvme1n1", sectors, mib)) in since)
+        checks["md_refresh_keeps_no_selection"] = (
+            ("confirm page shown" not in since) and ("SY_UI_EVENT install" not in since)
+            and ("selected target (ui click)" not in since) and ("SY_UI_STATE scene=install" not in since))
+        print("refresh re-probed both disks; selection still empty", flush=True)
+
+        # 未选盘：Tab 跳过被禁用的【一键立国】落到【细看疆界】，Enter 只开详情浮层，不发任何事件。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        sess.qmp.key("ret")
+        time.sleep(0.8)
+        snapshot(sess, shots, "02-disks-unselected-tab-detail", "MD2")
+        since = sess.text_since(mark)
+        checks["md_unselected_tab_enter_no_install"] = (
+            ("SY_UI_EVENT" not in since) and ("confirm page shown" not in since)
+            and ("selected target (ui click)" not in since))
+        print("unselected Tab+Enter opened details only (no SY_UI_EVENT)", flush=True)
+        # 再点一次【细看疆界】（此时标签为 收起疆界，宽度相同）关掉浮层；不能因此选中任何盘。
+        mark = sess.mark()
+        sess.qmp.click(dx, dy, settle=0.6)
+        time.sleep(0.4)
+        since = sess.text_since(mark)
+        checks["md_detail_toggle_no_select"] = (
+            ("SY_UI_EVENT" not in since) and ("selected target (ui click)" not in since))
+
+        # 鼠标点第二张盘卡 → select=1 → /dev/nvme1n1；状态行 target=2（下标 1 + 1）。
+        mark = sess.mark()
+        sess.qmp.click(c1x, c1y, settle=0.6)
+        if not sess.wait_for("selected target (ui click): /dev/nvme1n1", 20, mark):
+            fail("pointer click on second disk card did not select /dev/nvme1n1; serial tail:\n" + sess.serial_tail(40))
+        if not sess.wait_for("SY_UI_STATE scene=disks target=2 progress=0 disks=3", 20, mark):
+            fail("UI did not repaint disks scene with target=2 after select; serial tail:\n" + sess.serial_tail(40))
+        print("second disk card clicked -> selected /dev/nvme1n1", flush=True)
+        time.sleep(0.6)
+        snapshot(sess, shots, "03-disks-selected-second", "MD2")
+        since = sess.text_since(mark)
+        checks["md_select_event_logged"] = "ui disks event: [select=1]" in since
+        checks["md_select_second_logged"] = "selected target (ui click): /dev/nvme1n1" in since
+        checks["md_select_state_target_2"] = "SY_UI_STATE scene=disks target=2 progress=0 disks=3" in since
+        checks["md_select_no_device_write"] = "partitioning /dev/" not in sess.text()
+
+        # 鼠标点【一键立国】→ 容量预检 → 确认幕（内置硬盘 2）。
+        mark = sess.mark()
+        sess.qmp.click(bx, by, settle=0.6)
+        if not sess.wait_scene("confirm", 30, mark):
+            fail("clicking 一键立国 after selecting the second disk did not reach confirm scene; serial tail:\n"
+                 + sess.serial_tail(40))
+        print("scene confirm reached for /dev/nvme1n1", flush=True)
+        time.sleep(0.6)
+        snapshot(sess, shots, "04-confirm-second-disk", "MD3")
+        since = sess.text_since(mark)
+        checks["md_install_button_emits_install"] = "SY_UI_EVENT install" in since
+        checks["md_confirm_page_for_nvme1"] = "confirm page shown for /dev/nvme1n1 (waiting for physical click on 准)" in since
+        checks["md_confirm_state_target_2"] = "SY_UI_STATE scene=confirm target=2 progress=0 disks=3" in since
+        checks["md_confirm_capacity_ok"] = ("target capacity ok: %d MiB >= required 8256 MiB" % mib) in since
+        checks["md_no_install_scene_before_confirm_click"] = "SY_UI_STATE scene=install" not in since
+
+        # 确认幕默认焦点【止 / 返回】：键盘 Enter 只能取消；多盘下回到选盘幕时选择必须被清空（target=0），
+        # 必须重新点选硬盘才能再次进入确认幕、才可能开始安装。
+        mark = sess.mark()
+        sess.qmp.key("ret")
+        if not sess.wait_for("confirm: user chose 止/返回, returning to disk selection", 15, mark):
+            fail("keyboard Enter on confirm did not trigger 止/返回; serial tail:\n" + sess.serial_tail(40))
+        if not sess.wait_scene("disks", 30, mark):
+            fail("止/返回 did not return to disks scene; serial tail:\n" + sess.serial_tail(40))
+        print("confirm Enter -> 止/返回 -> disks scene", flush=True)
+        time.sleep(0.8)
+        snapshot(sess, shots, "05-disks-after-stop-none-selected", "MD3")
+        since = sess.text_since(mark)
+        checks["md_stop_event_logged"] = "ui confirm event: [stop]" in since
+        checks["md_stop_never_confirms"] = "confirm: received physical click event" not in since
+        checks["md_stop_clears_selection"] = "SY_UI_STATE scene=disks target=0 progress=0 disks=3" in since
+        checks["md_stop_never_installs"] = (
+            ("SY_UI_STATE scene=install" not in since) and ("SY_INSTALL_OK" not in since)
+            and ("partitioning /dev/" not in since) and ("sy-gpt:" not in since))
+
+        # 重新点选第二张盘 → 才能再进确认幕。
+        mark = sess.mark()
+        sess.qmp.click(c1x, c1y, settle=0.6)
+        if not sess.wait_for("selected target (ui click): /dev/nvme1n1", 20, mark):
+            fail("re-selecting the second disk after 止/返回 failed; serial tail:\n" + sess.serial_tail(40))
+        if not sess.wait_for("SY_UI_STATE scene=disks target=2 progress=0 disks=3", 20, mark):
+            fail("UI did not repaint disks scene with target=2 after re-select; serial tail:\n" + sess.serial_tail(40))
+        print("second disk re-selected after stop", flush=True)
+        time.sleep(0.6)
+        snapshot(sess, shots, "06-disks-reselected-second", "MD3")
+        mark = sess.mark()
+        sess.qmp.click(bx, by, settle=0.6)
+        if not sess.wait_scene("confirm", 30, mark):
+            fail("second click on 一键立国 did not reach confirm scene; serial tail:\n" + sess.serial_tail(40))
+        time.sleep(0.6)
+        cx2, cy2, rect2 = confirm_button_center()
+        print("clicking confirm button center=(%d,%d) rect=%s" % (cx2, cy2, rect2), flush=True)
+        mark = sess.mark()
+        sess.qmp.click(cx2, cy2, settle=0.6)
+        if not sess.wait_scene("install", 30, mark):
+            fail("pointer click on 准 / 继续 did not enter install scene; serial tail:\n" + sess.serial_tail(40))
+        checks["md_confirm_mouse_click_starts_install"] = True
+        print("scene install reached via physical pointer click", flush=True)
+        time.sleep(1.0)
+        snapshot(sess, shots, "07-install-start", "MD3")
+
+        # 进度单调采样（同正向分支），直到 done 幕或失败幕。
+        prog_seen = []
+        deadline = time.time() + args.install_timeout
+        seen_state_idx = 0
+        done = False
+        shot_mid = False
+        while time.time() < deadline:
+            txt = sess.text()
+            lines = [ln for ln in txt.splitlines() if ln.startswith("SY_UI_STATE scene=install ")]
+            for ln in lines[seen_state_idx:]:
+                try:
+                    prog_seen.append(int(ln.split("progress=")[1].split()[0]))
+                except Exception:
+                    pass
+            seen_state_idx = len(lines)
+            if "SY_UI_STATE scene=done " in txt:
+                done = True
+                break
+            if "SY_UI_STATE scene=fail " in txt:
+                fail("installer entered fail scene; serial tail:\n" + sess.serial_tail(50))
+            if not shot_mid and prog_seen and max(prog_seen) >= 30:
+                time.sleep(0.3)
+                snapshot(sess, shots, "08-install-mid", "MD3")
+                shot_mid = True
+            if sess.p.poll() is not None:
+                break
+            time.sleep(0.5)
+        checks["md_install_reached_done_scene"] = done
+        checks["md_install_progress_monotonic"] = bool(prog_seen) and all(
+            b >= a for a, b in zip(prog_seen, prog_seen[1:]))
+        checks["md_install_progress_advanced"] = bool(prog_seen) and max(prog_seen) >= 90
+        print("install progress samples: %s" % prog_seen, flush=True)
+        if not done:
+            fail("install did not reach done scene within %ss; serial tail:\n%s" % (args.install_timeout, sess.serial_tail(50)))
+        time.sleep(0.8)
+        snapshot(sess, shots, "09-done", "MD4")
+        done_state = sess.text()
+        checks["md_done_state_target_2_progress_100"] = "SY_UI_STATE scene=done target=2 progress=100 disks=3" in done_state
+
+        # Tab: 暂不重启 → 立即重启 ; Enter → reboot 事件 → sy-reboot → QEMU 掉电退出(-no-reboot)。
+        mark = sess.mark()
+        sess.qmp.key("tab")
+        time.sleep(0.5)
+        snapshot(sess, shots, "10-done-focus-reboot", "MD4")
+        sess.qmp.key("ret")
+        reboot_req = sess.wait_for("SY_REBOOT_REQUESTED device=/dev/nvme1n1", 20, mark)
+        checks["md_done_enter_requests_reboot_nvme1"] = reboot_req
+        print("reboot requested for /dev/nvme1n1: %s" % reboot_req, flush=True)
+        time.sleep(2.0)
+        if sess.p.poll() is None:
+            try:
+                sess.p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        checks["md_qemu_reset_or_exit_after_sy_reboot"] = sess.p.poll() is not None
+        print("qemu exited after reboot request: %s (rc=%s)" % (sess.p.poll() is not None, sess.p.poll()), flush=True)
+        full = sess.text()
+        checks["md_install_ok_nvme1"] = "SY_INSTALL_OK device=/dev/nvme1n1 verified=sha256 partitions=7" in full
+        checks["md_grub_retarget_line"] = "p1: retarget grub.cfg nvme0n1 -> nvme1n1" in full
+        checks["md_grub_retarget_log"] = "sy-efi-grub: patched=6 p2=2 p3=2 p7=2 verify=ok" in full
+        checks["md_two_card_selects"] = full.count("selected target (ui click): /dev/nvme1n1") == 2
+        checks["md_two_confirms_one_stop"] = (
+            full.count("confirm page shown for /dev/nvme1n1") == 2
+            and full.count("SY_UI_STATE scene=confirm target=2 progress=0 disks=3") == 2
+            and full.count("confirm: user chose 止/返回, returning to disk selection") == 1
+            and full.count("confirm: received physical click event") == 1)
+        checks["md_install_after_confirm_click"] = (
+            full.find("confirm: received physical click event") != -1
+            and full.find("SY_UI_STATE scene=install ") > full.find("confirm: received physical click event"))
+        checks["md_serial_no_install_fail"] = "SY_INSTALL_FAIL" not in full
+        checks["md_serial_no_fail_scene"] = "SY_UI_STATE scene=fail" not in full
+        checks["md_no_failure_report"] = "SY_LOG_SAVED" not in full
+        checks["md_no_watchdog_restart"] = "SY_UI_RESTART scene=" not in full
+        checks["md_no_ui_dead_fatal"] = "SY_UI_DEAD_FATAL" not in full
+    except GuiSmokeError as exc:
+        fatal = str(exc)
+    finally:
+        sess.stop()
+    if fatal:
+        print("ERROR: %s" % fatal, file=sys.stderr, flush=True)
+        print("---- stage1 serial tail ----\n" + sess.serial_tail(80), flush=True)
+        return 1
+
+    print("== post-install host checks on the selected target (/dev/nvme1n1) ==", flush=True)
+    post = smoke.inspect_target_image(target, "nvme1n1")
+    checks.update(post)
+    decoy_gpt = smoke.inspect_target_image(decoy).get("target_gpt_primary", False)
+    checks["md_only_one_disk_installed"] = (not decoy_gpt) and bool(post.get("target_gpt_primary"))
+    checks["md_decoy_untouched_all_zero"] = (not decoy_gpt) and file_all_zero(decoy)
+    print("decoy (nvme0n1): gpt_primary=%s full-file zero scan=%s" % (
+        decoy_gpt, checks["md_decoy_untouched_all_zero"]), flush=True)
+    for k, v in checks.items():
+        print("check %-36s %s" % (k, "PASS" if v else "FAIL"), flush=True)
+    if not all(checks.values()):
+        return 1
+
+    print("== stage 2: target-only NVMe boot (same two-disk order: nvme0=decoy, nvme1=target) ==", flush=True)
+    if not run_stage2(target, work, args.boot_timeout, diskname="nvme1n1", decoy=decoy):
+        return 1
+    print("QEMU_GUI_MULTI_DISK_CHECK_OK (two-disk GUI flow: no default selection, click-select second disk, "
+          "止/返回 clears selection, install to nvme1n1 with grub.cfg retarget, decoy untouched, two-disk "
+          "stage2 reaches second-stage init; QEMU closed loop only; 3A6000 real-board unverified)", flush=True)
+    return 0
+
+
 def execute(args):
     neg_modes = [name for name, on in (("small-disk", args.small_disk_check), ("4kn", args.fourkn_check)) if on]
     if len(neg_modes) > 1:
@@ -534,9 +919,15 @@ def execute(args):
     neg_kind = neg_modes[0] if neg_modes else None
     if neg_kind and (args.ui_kill_test or args.ui_kill_done_fatal):
         fail("--small-disk-check / --4kn-check cannot be combined with --ui-kill-test / --ui-kill-done-fatal")
+    if args.multi_disk_check and (neg_kind or args.ui_kill_test or args.ui_kill_done_fatal):
+        fail("--multi-disk-check cannot be combined with --small-disk-check / --4kn-check / "
+             "--ui-kill-test / --ui-kill-done-fatal")
     if neg_kind:
         # 负向分支的目标盘尺寸固定（小盘 4 GiB / 4Kn 10 GiB），忽略 --target-gib。
         args.target_gib = NEGATIVE_MODES[neg_kind]["target_gib"]
+    if args.multi_disk_check and int(args.target_gib * 1024) < 8256:
+        # 多盘分支要走到确认幕/安装：目标盘必须过 8256 MiB 容量预检（否则只会落 E-DISK-SMALL 失败幕）。
+        fail("--multi-disk-check needs --target-gib >= 8.0625 (target must pass the 8256 MiB capacity preflight)")
     usb = smoke.validate_regular_file(args.usb, "--usb")
     work = smoke.validate_work_dir(args.work_dir)
     os.makedirs(work, exist_ok=True)
@@ -545,6 +936,17 @@ def execute(args):
     shots = os.path.abspath(args.screens_dir) if args.screens_dir else work
     target = os.path.join(work, "target.img")
     target_bytes = int(args.target_gib * 1024 * 1024 * 1024)
+    if target_bytes < 512 or target_bytes % 512:
+        fail("target disk size must be at least 512 bytes and 512-byte aligned")
+    if args.multi_disk_check:
+        # 多盘分支强制重建两块等大的空白盘：target.img → nvme1（目标）、decoy.img → nvme0（诱饵）。
+        decoy = os.path.join(work, "decoy.img")
+        for img in (target, decoy):
+            if os.path.exists(img):
+                os.unlink(img)
+            with open(img, "wb") as f:
+                f.truncate(target_bytes)
+        return run_gui_multi_disk(args, usb, work, shots, target, decoy, target_bytes)
     if (args.recreate_target or neg_kind) and os.path.exists(target):
         os.unlink(target)
     if not os.path.exists(target) or os.path.getsize(target) != target_bytes:
@@ -823,6 +1225,13 @@ def main(argv=None):
                     help="graphical negative branch: attach a 10 GiB NVMe target with logical_block_size=4096; "
                          "Tab+Enter 一键立国 must fail the LBA preflight into the fail scene (E-DISK-4KN) with "
                          "a USB failure report and an untouched target; then 重新检测 / 安全退出 as in --small-disk-check")
+    ap.add_argument("--multi-disk-check", action="store_true",
+                    help="two-disk graphical branch: attach a blank decoy NVMe (nvme0) and a blank target NVMe "
+                         "(nvme1); disks scene shows both with no default selection (target=0) and keyboard cannot "
+                         "start install; click the second card (select=1) then 一键立国 -> confirm for /dev/nvme1n1; "
+                         "keyboard Enter on confirm (止/返回) must re-probe and clear the selection; re-select, "
+                         "confirm, click 准 -> install to /dev/nvme1n1 with grub.cfg retargeted and the decoy disk "
+                         "untouched; stage2 boots both disks in the same order and reaches second-stage init")
     args = ap.parse_args(argv)
     try:
         return execute(args)
